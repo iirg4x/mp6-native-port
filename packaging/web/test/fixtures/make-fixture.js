@@ -15,7 +15,8 @@
 //   sound/MP6_Str.pdt           <- wanted (exact match)
 //   sound/other.bin               <- NOT wanted (sound/ has no prefix rule, only two exact files)
 //
-// 12 FST entries total: root + 4 directories + 7 files.
+// The optional player fixture also includes the board and message archives
+// required by the web game. All contents are synthetic.
 
 import {
     GAME_ID_OFFSET,
@@ -67,10 +68,14 @@ function file(name, content) {
  * index order, for direct comparison against parseFst()/openIsoSource()
  * output.
  */
-export function buildSyntheticIso() {
+export function buildSyntheticIso({ player = false, gap = 0 } = {}) {
     const tree = dir("", [
         dir("dll", [file("bootDll.rel", new Uint8Array(94772).fill(73))]),
-        dir("data", [file("title.bin", makeContent("title.bin", 40))]),
+        dir("data", [
+            file("title.bin", makeContent("title.bin", 40)),
+            ...(player ? [file("board.bin", makeContent("board.bin", 32))] : []),
+        ]),
+        ...(player ? [dir("mess", [file("messdata.bin", makeContent("messdata.bin", 32))])] : []),
         dir("data2", [file("x.bin", makeContent("data2/x.bin", 24))]),
         dir("movie", [file("foo.thp", makeContent("movie/foo.thp", 32))]),
         file("opening.bnr", makeContent("opening.bnr", 16)),
@@ -127,7 +132,7 @@ export function buildSyntheticIso() {
     const fstEntriesLength = numEntries * FST_ENTRY_SIZE;
     const fstSize = fstEntriesLength + stringTable.length;
     const fstOffset = 0x2000 + 2416640;
-    let dataCursor = align4(fstOffset + fstSize);
+    let dataCursor = align4(fstOffset + fstSize) + gap;
     for (const f of allFileNodes) {
         f.discOffset = dataCursor;
         dataCursor = align4(dataCursor + f.content.length);

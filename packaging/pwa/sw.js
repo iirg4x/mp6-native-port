@@ -36,19 +36,40 @@ async function remoteVersion(ms) {
   const res = await fetchWithin(scoped('version.json'), ms, { cache: 'no-store' });
   if (!res.ok) throw new Error('version.json ' + res.status);
   const info = await res.json();
-  return { v: String(info.v), bytes: Number(info.bytes) || 0 };
+  const files = info.files || null;
+  if (files && (!files['index.html'] || !files['mp6native.wasm'] ||
+      Object.entries(files).some(([name, hash]) =>
+        !/^[A-Za-z0-9_-][A-Za-z0-9_./-]*$/.test(name) || name.includes('..') ||
+        !/^[a-f0-9]{64}$/.test(hash)))) throw Error('Invalid offline file list');
+  return { v: String(info.v), bytes: Number(info.bytes) || 0, files };
 }
 
 async function tell(msg) {
-  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg);
+  for (const c of await self.clients.matchAll({ includeUncontrolled: true })) {
+    if (c.url.startsWith(self.registration.scope)) c.postMessage(msg);
+  }
 }
 
 // Download every engine file of build v into its cache, reporting progress.
-async function download({ v, bytes: total }) {
+async function matches(response, expected) {
+  if (!expected) return true;
+  const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', await response.arrayBuffer()));
+  return Array.from(sum, b => b.toString(16).padStart(2, '0')).join('') === expected;
+}
+
+async function installed(v) {
+  const marker = await (await caches.open(META)).match('complete');
+  return !!marker && (await marker.text()) === v;
+}
+
+async function download({ v, bytes: total, files }, notify = true) {
   const cache = await caches.open(PREFIX + v);
   let done = 0;
-  for (const path of ENGINE) {
-    if (await cache.match(scoped(path))) continue;
+  // The previous worker could mark a version current after downloading
+  // just the core engine. Fill and verify its missing importer modules too.
+  for (const path of files ? Object.keys(files) : ENGINE) {
+    const existing = await cache.match(scoped(path));
+    if (existing && await matches(existing, files?.[path])) continue;
     // The timeout covers the whole body, not just the headers: a stalled
     // read used to hang this download (and every later update check of this
     // worker) for good. 20 s without a byte aborts it.
@@ -67,10 +88,17 @@ async function download({ v, bytes: total }) {
       stall = setTimeout(() => abort.abort(), 20000);
       chunks.push(value);
       done += value.length;
-      if (done - last > 1 << 20) { last = done; tell({ mp6Update: 'progress', v, done, total: Math.max(total, done) }); }
+      if (notify && done - last > 1 << 20) { last = done; tell({ mp6Update: 'progress', v, done, total: Math.max(total, done) }); }
     }
-    await cache.put(scoped(path), new Response(new Blob(chunks), { headers: res.headers }));
+    const blob = new Blob(chunks);
+    if (!(await matches(blob, files?.[path]))) throw Error('Incomplete update ' + path);
+    // These are already decoded bytes, even when the server used gzip.
+    const headers = new Headers(res.headers);
+    headers.delete('content-encoding');
+    headers.set('content-length', String(blob.size));
+    await cache.put(scoped(path), new Response(blob, { headers }));
   }
+  await (await caches.open(META)).put('complete', new Response(v));
 }
 
 // Drop engine caches other than the current build and the one just before
@@ -88,9 +116,8 @@ function checkForUpdate() {
     // that is waiting to boot hears the answer at once.
     try { remote = await remoteVersion(5000); } catch { tell({ mp6Update: 'offline' }); return; }
     const v = remote.v, old = await currentVersion();
-    if (v === old) { tell({ mp6Update: 'current', v }); return; }
+    if (v === old && await installed(v)) { tell({ mp6Update: 'current', v }); return; }
     tell({ mp6Update: 'downloading', v });
-    const t0 = Date.now();
     try {
       await download(remote);
     } catch (e) {
@@ -104,18 +131,17 @@ function checkForUpdate() {
   return checking;
 }
 
+let previousVersion = null;
 self.addEventListener('install', (event) => {
-  // The first install needs one full download; later service-worker updates
-  // keep the build that is already cached.
+  // Read the version manifest even if the old worker reports a current
+  // build. Its cache could predate the RVZ worker and supporting modules.
   event.waitUntil((async () => {
-    try {
-      if (!(await currentVersion())) {
-        const remote = await remoteVersion(15000);
-        await download(remote);
-        await setCurrent(remote.v);
-      }
-    } catch (e) {
-      throw e;
+    const old = await currentVersion();
+    previousVersion = old;
+    const remote = await remoteVersion(15000);
+    if (!old || remote.v !== old || !await installed(remote.v)) {
+      await download(remote, !!old && old !== remote.v);
+      await setCurrent(remote.v);
     }
     await self.skipWaiting();
   })());
@@ -124,10 +150,10 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const v = await currentVersion();
-    // Older service workers' caches (and builds before the current one).
-    for (const k of await caches.keys())
-      if (k !== META && k !== PREFIX + v) await caches.delete(k);
+    // Other apps may share this origin. Only prune our own versions.
+    if (previousVersion) await prune([v, previousVersion]);
     await self.clients.claim();
+    if (previousVersion && previousVersion !== v) await tell({ mp6Update: 'ready', v });
   })());
 });
 

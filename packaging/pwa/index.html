@@ -55,12 +55,12 @@
 <canvas id="canvas" tabindex="-1"></canvas>
 <div id="setup">
   <h1>Starlit Party</h1>
-  <p id="setup-text">Choose your own Mario Party 6 (USA) disc image (.iso). It is copied into this
-     app's private storage on this device, so you only do this once. Nothing is uploaded.</p>
-  <label for="iso-input" id="pick">Choose ISO</label>
+  <p id="setup-text" role="status">Choose your own Mario Party 6 (USA) disc as an ISO, GCM, RVZ or ZIP.
+     Your game stays on this device. Nothing is uploaded.</p>
+  <button id="pick" type="button">Choose disc</button>
   <input type="file" id="iso-input" hidden>
-  <progress id="progress" max="1" value="0"></progress>
-  <button class="link" id="forget" hidden>Remove the stored ISO</button>
+  <progress aria-label="Import progress" id="progress" max="1" value="0"></progress>
+  <button class="link" id="forget" hidden>Remove saved disc</button>
 </div>
 <div id="loading"><h1>Starlit Party</h1><div id="load-stage">Starting</div>
   <div id="load-bar"><div id="load-fill"></div></div></div>
@@ -140,8 +140,6 @@
       return v;
     };
   }
-  const ISO_NAME = 'mp6.iso';
-  const GAME_ID = 'GP6E01';
 
   var Module = {
     canvas: document.getElementById('canvas'),
@@ -351,84 +349,59 @@
     document.body.appendChild(s);
   }
 
-  // Check a picked image before replacing the stored disc. A valid game
-  // ID and file table alone do not guarantee the startup graphics exist.
-  async function discProblem(blob) {
-    const incomplete = 'This image is incomplete. Choose a complete USA disc image to load the game graphics.';
-    try {
-      const boot = await blob.slice(0, 0x440).arrayBuffer();
-      if (new TextDecoder('latin1').decode(boot.slice(0, 6)) !== GAME_ID) {
-        return 'Choose a plain Mario Party 6 (USA, GP6E01) .iso file. Compressed images are unsupported here.';
-      }
-      if (boot.byteLength !== 0x440) return incomplete;
-      const header = new DataView(boot);
-      const dol = header.getUint32(0x420);
-      const fst = header.getUint32(0x424);
-      const length = header.getUint32(0x428);
-      if (dol < 0x440 || dol + 2322728 > fst || length < 12 || fst + length > blob.size) return incomplete;
-      const font = new Uint8Array(await blob.slice(dol + 2202624, dol + 2210816).arrayBuffer());
-      return font.length === 8192 && font.some(b => b !== 0) ? '' : incomplete;
-    } catch {
-      return 'Could not read the disc. Choose a file stored on this device.';
-    }
+  const pick = document.getElementById('pick');
+  const input = document.getElementById('iso-input');
+  const forget = document.getElementById('forget');
+  let importing = false;
+
+  function problem(error) {
+    if (error?.name === 'Error' && error.message) return error.message;
+    if (error?.name === 'TypeError') return 'Could not load the disc reader. Reopen the app while online.';
+    return 'Could not read this disc. Make sure the file is fully downloaded to this device.';
   }
 
-  async function storedIso() {
-    try {
-      const dir = await navigator.storage.getDirectory();
-      const file = await (await dir.getFileHandle(ISO_NAME)).getFile();
-      return (await discProblem(file)) ? null : file;
-    } catch {
-      return null;
-    }
-  }
-
-  // Copy the picked image into the origin-private file system in chunks,
-  // showing progress. Returns the stored File, or null if this browser
-  // cannot write there (the picked file is then used for this session only).
-  async function storeIso(file) {
-    let dir, writable;
-    try {
-      dir = await navigator.storage.getDirectory();
-      const handle = await dir.getFileHandle(ISO_NAME, { create: true });
-      if (!handle.createWritable) return null;
-      writable = await handle.createWritable();
-    } catch {
-      return null;
-    }
-    progressEl.style.display = 'block';
-    const CHUNK = 16 * 1024 * 1024;
-    try {
-      for (let off = 0; off < file.size; off += CHUNK) {
-        await writable.write(await file.slice(off, off + CHUNK).arrayBuffer());
-        progressEl.value = Math.min(1, (off + CHUNK) / file.size);
-        setupText.textContent = `Copying the disc image into the app… ${Math.floor(progressEl.value * 100)}%`;
-      }
-      await writable.close();
-    } catch (e) {
-      try { await writable.abort(); await dir.removeEntry(ISO_NAME); } catch {}
-      throw e;
-    }
-    return storedIso();
+  function showPicker(message) {
+    loadingEl.style.display = 'none';
+    setupEl.style.display = 'flex';
+    progressEl.style.display = 'none';
+    input.value = '';
+    pick.hidden = false;
+    forget.hidden = !params.has('forget');
+    if (message) setupText.textContent = message;
   }
 
   async function onPick(file) {
-    if (!file) return;
-    const problem = await discProblem(file);
-    if (problem) {
-      setupText.textContent = problem;
-      document.getElementById('iso-input').value = '';
-      return;
-    }
-    document.getElementById('pick').style.display = 'none';
-    if (navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    let blob = null;
+    if (!file || importing) return;
+    importing = true;
+    pick.hidden = forget.hidden = true;
+    setupText.textContent = 'Checking the disc…';
+    progressEl.removeAttribute('value');
+    progressEl.style.display = 'block';
     try {
-      blob = await storeIso(file);
-    } catch (e) {
-      setupText.textContent = 'Could not store the image (' + e.message + '); running it from the picked file.';
+      const { importImage } = await import('./pwa/disc/storage.js');
+      const { source, saved } = await importImage(file, (label, fraction) => {
+        progressEl.value = fraction;
+        setupText.textContent = label + '… ' + Math.floor(fraction * 100) + '%';
+      });
+      input.value = '';
+      // A refresh after a successful replacement should start the game.
+      if (params.has('replace') || params.has('forget')) {
+        const url = new URL(location.href);
+        url.searchParams.delete('replace');
+        url.searchParams.delete('forget');
+        try { history.replaceState(history.state, '', url); } catch { /* Navigation is optional. */ }
+      }
+      if (!saved) {
+        saveStatus.textContent = 'Playing from the file. Choose it again next time. Game saves are separate.';
+        saveStatus.hidden = false;
+        setTimeout(() => { if (!saveUnavailable) saveStatus.hidden = true; }, 7000);
+      }
+      startEngine(source);
+    } catch (error) {
+      showPicker(problem(error));
+    } finally {
+      importing = false;
     }
-    startEngine({ kind: 'iso', blob: blob || file });
   }
 
   // One launch per update, without delaying the start: the cached build boots
@@ -451,22 +424,30 @@
     }
     updateInBackground();
     stage('Opening your game disc', 0.02);
-    const stored = await storedIso();
-    if (stored) {
-      startEngine({ kind: 'iso', blob: stored });
-      return;
+    pick.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => onPick(input.files[0]));
+    if (params.has('forget') || params.has('replace')) return showPicker();
+    try {
+      const { storedImage } = await import('./pwa/disc/storage.js');
+      const source = await storedImage();
+      if (source) return startEngine(source);
+      showPicker();
+    } catch (error) {
+      showPicker(problem(error));
     }
-    loadingEl.style.display = 'none';
-    setupEl.style.display = 'flex';
-    document.getElementById('iso-input').addEventListener('change', (e) => onPick(e.target.files[0]));
   }
 
-
-  document.getElementById('forget').addEventListener('click', async () => {
-    try { await (await navigator.storage.getDirectory()).removeEntry(ISO_NAME); } catch {}
-    location.reload();
+  forget.addEventListener('click', async () => {
+    if (importing) return;
+    if (!confirm('Remove the saved disc from this device? Your in-game saves will stay.')) return;
+    try {
+      const { forgetImage } = await import('./pwa/disc/storage.js');
+      await forgetImage();
+      location.replace(location.pathname);
+    } catch (error) {
+      showPicker(problem(error));
+    }
   });
-  if (params.has('forget')) document.getElementById('forget').hidden = false;
 
   // The service worker starts the app from its cached build and downloads
   // newer builds in the background; this shows that download's progress.
@@ -488,6 +469,11 @@
     };
     const restart = async (manual = false) => {
       if (restarting) return;
+      if (importing) {
+        updateEl.disabled = true;
+        note('Update ready for next launch.', 5000);
+        return;
+      }
       if (saveUnavailable) {
         updateEl.disabled = true;
         note('Update ready for next launch.', 6000);

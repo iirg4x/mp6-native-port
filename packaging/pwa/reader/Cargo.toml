@@ -1,0 +1,14 @@
+[package]
+name = "starlit_disc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "rvz.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+nod = { path = "../nod", default-features = false, features = [
+    "compress-bzip2-static", "compress-lzma-static", "compress-zstd-static",
+] }

@@ -95,7 +95,10 @@ function readName(bytes, stringTableOffset, nameOffset) {
         throw new Error(`FST string table offset ${start} is out of range (table starts at ${stringTableOffset})`);
     }
     let end = start;
-    while (end < bytes.length && bytes[end] !== 0) end++;
+    while (end < bytes.length && bytes[end] !== 0) {
+        if (end - start >= 1024) throw new Error("FST name too long");
+        end++;
+    }
     if (end >= bytes.length) {
         throw new Error(`FST entry name starting at ${start} is not NUL-terminated within the buffer`);
     }
@@ -127,7 +130,7 @@ export function parseFst(bytes) {
         throw new Error("FST entry 0 is not a directory -- this is not a valid fst.bin");
     }
     const numEntries = root.field2;
-    if (numEntries === 0 || numEntries * FST_ENTRY_SIZE > bytes.length) {
+    if (numEntries === 0 || numEntries > 65536 || numEntries * FST_ENTRY_SIZE > bytes.length) {
         throw new Error(
             `FST claims ${numEntries} entries, which does not fit in a ${bytes.length}-byte buffer`
         );
@@ -137,7 +140,8 @@ export function parseFst(bytes) {
     const files = [];
     const dirs = [];
 
-    function walk(dirIndex, prefix) {
+    function walk(dirIndex, prefix, depth = 0) {
+        if (depth > 256) throw new Error("FST directory nesting limit exceeded");
         const dirEntry = readRawEntry(view, dirIndex);
         const end = dirEntry.field2;
         let i = dirIndex + 1;
@@ -147,14 +151,18 @@ export function parseFst(bytes) {
             }
             const entry = readRawEntry(view, i);
             const name = readName(bytes, stringTableOffset, entry.nameOffset);
+            if (!name || name === "." || name === ".." || /[\\/\x00-\x1f]/.test(name)) {
+                throw new Error("Invalid FST entry name");
+            }
             const path = prefix ? `${prefix}/${name}` : name;
+            if (path.length > 1024) throw new Error("FST path too long");
             if (entry.isDir) {
                 const childEnd = entry.field2;
-                if (childEnd <= i || childEnd > numEntries) {
+                if (childEnd <= i || childEnd > end || entry.field1 !== dirIndex) {
                     throw new Error(`FST directory entry ${i} ("${path}") has an invalid end index ${childEnd}`);
                 }
                 dirs.push({ index: i, path });
-                walk(i, path);
+                walk(i, path, depth + 1);
                 i = childEnd;
             } else {
                 files.push({ index: i, path, offset: entry.field1, size: entry.field2 });

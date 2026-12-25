@@ -16,9 +16,7 @@ the browser (src/host/host_emscripten.c).
 import argparse
 import concurrent.futures
 import glob
-import base64
 import hashlib
-import json
 import os
 import re
 import shlex
@@ -572,35 +570,9 @@ def main():
     if not args.headless:
         if args.configuration == "release":
             finalize_web_player(tree, stem)
-        for name in ("index.html", "manifest.webmanifest", "sw.js"):
-            shutil.copy2(os.path.join(NATIVE_ROOT, "packaging", "pwa", name), os.path.join(tree, name))
-        shutil.copytree(os.path.join(NATIVE_ROOT, "packaging", "pwa", "icons"), os.path.join(tree, "icons"),
-                        dirs_exist_ok=True)
-        # The home-screen icon: iOS's Add to Home Screen showed its letter
-        # fallback instead of fetching icons/icon-180.png from this server, so
-        # the page carries the 180x180 icon inline (nothing to fetch) and the
-        # default /apple-touch-icon.png path iOS probes exists as well.
-        touch_icon = os.path.join(NATIVE_ROOT, "packaging", "pwa", "icons", "icon-180.png")
-        shutil.copy2(touch_icon, os.path.join(tree, "apple-touch-icon.png"))
-        with open(touch_icon, "rb") as f:
-            touch_uri = "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
-        page = os.path.join(tree, "index.html")
-        with open(page, encoding="utf-8") as f:
-            html = f.read()
-        link = '<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">'
-        if link not in html:
-            raise SystemExit("index.html: apple-touch-icon link not found")
-        with open(page, "w", encoding="utf-8", newline="\n") as f:
-            f.write(html.replace(link, f'<link rel="apple-touch-icon" sizes="180x180" href="{touch_uri}">'))
-        # The service worker serves the installed app from its cache and
-        # checks this in the background: a new value means a new build.
-        digest = hashlib.sha256()
-        for name in ("index.html", "manifest.webmanifest", "mp6native.js", "mp6native.wasm", "mp6native.data"):
-            with open(os.path.join(tree, name), "rb") as f:
-                digest.update(hashlib.sha256(f.read()).digest())
-        with open(os.path.join(tree, "version.json"), "w", encoding="utf-8") as f:
-            json.dump({"v": digest.hexdigest()[:16],
-                       "bytes": sum(os.path.getsize(os.path.join(tree, n)) for n in ("mp6native.js", "mp6native.wasm", "mp6native.data"))}, f)
+        import build_web_reader
+        import package_pwa
+        package_pwa.stage(tree, build_web_reader.build(EMSCRIPTEN, jobs=min(args.j, 4)))
     print(f"Built {out}")
     return 0
 
