@@ -1,0 +1,7 @@
+--- a/src/REL/m605DLL/particle_effect.cpp
++++ b/src/REL/m605DLL/particle_effect.cpp
+@@ -66,2 +66,2 @@
+-    // The stored Particle part is passed to the hook without adjusting the pointer.
+-    OrangeParticles *effect = static_cast<OrangeParticles *>(particle->work);
++    Particle *owner = static_cast<Particle *>(particle->work);
++    OrangeParticles *effect = static_cast<OrangeParticles *>(owner);

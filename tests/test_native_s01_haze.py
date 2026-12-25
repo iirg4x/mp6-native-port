@@ -15,7 +15,7 @@ class S01Haze(unittest.TestCase):
         relative = 'src/REL/s01Dll/s01.c'
         source = (Path(apply_patches.require_pinned_decomp()) / relative).read_text()
         source = apply_patches.apply_unified_diff(source,
-            (ROOT / 'compat/decomp' / (relative + '.patch')).read_text())
+            (ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')).read_text())
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as tmp:
             directory = Path(tmp)
             (directory / 's01_haze_subject.inc').write_text(

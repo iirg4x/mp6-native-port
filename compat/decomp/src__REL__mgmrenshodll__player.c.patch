@@ -1,0 +1,10 @@
+--- a/src/REL/mgmrenshodll/player.c
++++ b/src/REL/mgmrenshodll/player.c
+@@ -0,0 +1 @@
++#include "mp6_widescreen.h"
+@@ -1253,0 +1255,5 @@
++        /* The finish marker has left the frame. Keep its idle bob out
++         * of the wide margins while the celebration plays. */
++        extern OMOBJ *lbl_1_bss_FC;
++        if (MgModePlayNum == 100 && lbl_1_bss_FC)
++            mp6_widescreen_alley_finish(lbl_1_bss_FC->mdlId[17]);

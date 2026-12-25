@@ -1,0 +1,105 @@
+--- a/src/REL/m615DLL/game.c
++++ b/src/REL/m615DLL/game.c
+@@ -11 +11 @@
+-#include "include/dolphin/types.h"
++#include "dolphin/types.h"
+@@ -24,0 +25 @@
++#include "mp6_widescreen.h"
+@@ -29,15 +30,15 @@
+-#include "include/game/audio.h"
+-
+-#include "include/game/data.h"
+-
+-#include "include/game/memory.h"
+-
+-#include "include/datadir_enum.h"
+-
+-#include "include/game/frand.h"
+-
+-#include "include/string.h"
+-
+-#include "include/game/gamework.h"
+-
+-#include "include/game/gamemes.h"
++#include "game/audio.h"
++
++#include "game/data.h"
++
++#include "game/memory.h"
++
++#include "datadir_enum.h"
++
++#include "game/frand.h"
++
++#include "string.h"
++
++#include "game/gamework.h"
++
++#include "game/gamemes.h"
+@@ -225,2 +226,2 @@
+-void fn_1_AF3C(void *callback, HU3D_PARTICLE *work);
+-void fn_1_AFB0(void *particle, HU3D_PARTICLE *work);
++void fn_1_AF3C(HU3D_MODEL *model, HU3D_PARTICLE *work, Mtx matrix);
++void fn_1_AFB0(HU3D_MODEL *model, HU3D_PARTICLE *work, Mtx matrix);
+@@ -228 +229 @@
+-void fn_1_B4F8(HU3D_MODEL *model, HU3D_PARTICLE *particle, void *matrix);
++void fn_1_B4F8(HU3D_MODEL *model, HU3D_PARTICLE *particle, Mtx matrix);
+@@ -325 +326 @@
+-    fn_1_2F0(0xA, 4, fn_1_A010);
++    fn_1_2F0(0xA, sizeof(OMOBJ *), fn_1_A010);
+@@ -330 +331 @@
+-        lbl_1_bss_38[setupPlayer] = fn_1_2F0(0x1E, 0x48, fn_1_DA90);
++        lbl_1_bss_38[setupPlayer] = fn_1_2F0(0x1E, sizeof(M615MovementWork), fn_1_DA90);
+@@ -556,0 +558,2 @@
++    /* Widescreen: the checker floor carries on under the wider brick frame. */
++    mp6_widescreen_extend_sides((* childObjectSlot)->mdlId[0], "bga", 0);
+@@ -586,0 +590,26 @@
++/* Widescreen: the brick frame is one block wide, with nothing beside it.
++ * Build the wall on outward from the same block, a touch behind the frame so
++ * a struck frame block still shifts in front of its neighbour. Scenery only:
++ * these blocks have no collision box. */
++static void mp6_m615_wall_margins(s16 blockModel)
++{
++    Point3d position;
++    s32 column;
++    s32 row;
++    s32 side;
++    s16 model;
++
++    for (side = -1; side <= 1; side += 2) {
++        for (column = 1; column <= 5; column++) {
++            for (row = 0; row < 8; row++) {
++                model = fn_80025D4C(blockModel);
++                fn_80026B8C(model, 5);
++                position.x = side * (936.65f + 170.0f * column);
++                position.y = 85.0f + 170.0f * row;
++                position.z = -5.0f;
++                fn_80026790(model, &position);
++            }
++        }
++    }
++}
++
+@@ -621,0 +651 @@
++    mp6_m615_wall_margins(modelId);
+@@ -709 +739 @@
+-        lbl_1_bss_2C[index] = fn_1_2F0(0xA, 0x58, fn_1_B71C);
++        lbl_1_bss_2C[index] = fn_1_2F0(0xA, sizeof(M615EffectWork), fn_1_B71C);
+@@ -788 +818 @@
+-void fn_1_AF3C(void *callback, HU3D_PARTICLE *work)
++void fn_1_AF3C(HU3D_MODEL *model, HU3D_PARTICLE *work, Mtx matrix)
+@@ -806 +836 @@
+-void fn_1_AFB0(void *particle, HU3D_PARTICLE *work)
++void fn_1_AFB0(HU3D_MODEL *model, HU3D_PARTICLE *work, Mtx matrix)
+@@ -902 +932 @@
+-void fn_1_B4F8(HU3D_MODEL *model, HU3D_PARTICLE *particle, void *matrix)
++void fn_1_B4F8(HU3D_MODEL *model, HU3D_PARTICLE *particle, Mtx matrix)
+@@ -998 +1028 @@
+-    fn_800326D0(firstParticleId, (HU3D_PARTICLE_HOOK)fn_1_AF3C);
++    fn_800326D0(firstParticleId, fn_1_AF3C);
+@@ -1013 +1043 @@
+-    fn_800326D0(secondParticleId, (HU3D_PARTICLE_HOOK)fn_1_AFB0);
++    fn_800326D0(secondParticleId, fn_1_AFB0);
+@@ -1043 +1073 @@
+-    fn_800326D0(fourthParticleId, (HU3D_PARTICLE_HOOK)fn_1_B4F8);
++    fn_800326D0(fourthParticleId, fn_1_B4F8);

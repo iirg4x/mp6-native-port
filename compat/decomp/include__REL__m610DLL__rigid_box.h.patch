@@ -1,0 +1,10 @@
+--- a/include/REL/m610DLL/rigid_box.h
++++ b/include/REL/m610DLL/rigid_box.h
+@@ -57,0 +58 @@
++    MP6_REL_ALLOCATORS
+@@ -64 +65 @@
+-    std::vector<Segment> segments;
++    RelVector<Segment> segments;
+@@ -82 +83 @@
+-    std::map<int, int> sounds;
++    RelMap<int, int> sounds;

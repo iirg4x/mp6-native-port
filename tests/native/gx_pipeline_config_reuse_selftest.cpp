@@ -46,6 +46,10 @@ static u32 gPopulateCalls = 0;
 namespace gfx {
 u32 current_frame() { return gFrame; }
 u32 get_sample_count() { return gSamples; }
+// The motion-vector variant (temporal upscalers) keys the memo too; off here.
+bool recording_motion_pass() { return false; }
+// Likewise the material target of ray-traced lighting.
+bool recording_material_pass() { return false; }
 } // namespace gfx
 
 // This deterministic provider deliberately grows/shrinks the value so a miss

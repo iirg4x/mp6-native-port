@@ -1,0 +1,18 @@
+--- a/src/REL/m677DLL/bubble_falls_model.cpp
++++ b/src/REL/m677DLL/bubble_falls_model.cpp
+@@ -3,0 +4 @@
++#include "mp6_gxarray_registry.h"
+@@ -23 +24 @@
+-static float shadowFadeHeight = cmToWorld(1000.0f);
++static float shadowFadeHeight = 1000.0f;
+@@ -25 +26 @@
+-static float bubbleLightRangePerScale = cmToWorld(20.0f);
++static float bubbleLightRangePerScale = 20.0f;
+@@ -30 +31 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -285,2 +286,2 @@
+-    GXSetArray(GX_VA_POS, (void *) bubbleShadowVertices, 3);
+-    GXSetArray(GX_VA_CLR0, (void *) bubbleShadowVertexColors, 2);
++    mp6_gxarray_bind_span(GX_VA_POS, bubbleShadowVertices, sizeof(bubbleShadowVertices), 3);
++    mp6_gxarray_bind_span(GX_VA_CLR0, bubbleShadowVertexColors, sizeof(bubbleShadowVertexColors), sizeof(u16));

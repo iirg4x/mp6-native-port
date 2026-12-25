@@ -1,0 +1,26 @@
+--- a/src/REL/m622DLL/texture_capture_owner.cpp
++++ b/src/REL/m622DLL/texture_capture_owner.cpp
+@@ -61,0 +62 @@
++#include "mp6_widescreen.h"
+@@ -82 +83 @@
+-    GXInitTexObj(&textures[0], firstBuffer.begin(),
++    GXInitTexObj(&textures[0], firstBuffer.data(),
+@@ -84 +85 @@
+-    GXInitTexObj(&textures[1], secondBuffer.begin(),
++    GXInitTexObj(&textures[1], secondBuffer.data(),
+@@ -86,2 +87,2 @@
+-    lbl_1_bss_F8 = firstBuffer.begin();
+-    lbl_1_bss_FC = secondBuffer.begin();
++    lbl_1_bss_F8 = firstBuffer.data();
++    lbl_1_bss_FC = secondBuffer.data();
+@@ -95 +96 @@
+-    GXSetTexCopySrc(0U, 0U, 0x280U, 0x1E0U);
++    GXSetTexCopySrc(0U, 0U, mp6_widescreen_render_width(), 0x1E0U); /* PC: the whole wide frame */
+@@ -102 +103 @@
+-    GXSetTexCopySrc(0U, 0U, 0x280U, 0x1E0U);
++    GXSetTexCopySrc(0U, 0U, mp6_widescreen_render_width(), 0x1E0U); /* PC: the whole wide frame */
+@@ -150 +151 @@
+-    C_MTXLightPerspective(projectionMatrix, fieldOfView, 1.2f,
++    C_MTXLightPerspective(projectionMatrix, fieldOfView, 1.2f * mp6_widescreen_scale_factor(),
+@@ -219,0 +221 @@
++        GXEnd();

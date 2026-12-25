@@ -37,62 +37,123 @@ public final class Mp6Speech {
 
     private static final Handler sMain = new Handler(Looper.getMainLooper());
     private static SpeechRecognizer sRecognizer;
-    private static String[] sPhrases = new String[0];
-    private static boolean sContinuous;
-    private static boolean sWanted;   // the game is listening
-    private static boolean sRunning;  // a startListening() is in flight
-    private static int sSession;
+    // The game thread invalidates callbacks immediately, before the posted
+    // stop reaches the UI thread. All other state belongs to the UI thread.
+    private static volatile Request sRequested;
+    private static Request sActive;
+    private static Listener sListener;
+    private static boolean sResumed;
+
+    private static final class Request {
+        final String[] phrases;
+        final boolean continuous;
+        boolean finishing;
+
+        Request(String[] phrases, boolean continuous) {
+            this.phrases = phrases != null ? phrases : new String[0];
+            this.continuous = continuous;
+        }
+    }
 
     private Mp6Speech() {}
 
-    private static Context context() {
-        return SDL.getContext();
-    }
-
-    /** Cheap, prompt-free: is there a recognition service at all? */
     public static boolean available() {
-        Context ctx = context();
+        Context ctx = SDL.getContext();
         return ctx != null && SpeechRecognizer.isRecognitionAvailable(ctx);
     }
 
-    public static void start(final String[] phrases, final boolean continuous) {
+    public static void start(String[] phrases, boolean continuous) {
+        Request request = new Request(phrases, continuous);
+        sRequested = request;
         sMain.post(() -> {
-            sPhrases = phrases != null ? phrases : new String[0];
-            sContinuous = continuous;
-            sWanted = true;
-            sSession++;
-            listen();
+            if (request != sRequested) return;
+            releaseRecognizer();
+            sActive = request;
+            listen(request);
         });
     }
 
-    /** Talk button released: end the utterance and deliver its result. */
+    /** Talk button released: end this utterance and deliver its result. */
     public static void finish() {
+        Request request = sRequested;
+        if (request == null) return;
         sMain.post(() -> {
-            if (sRecognizer != null && sRunning) sRecognizer.stopListening();
-            sContinuous = false;
+            if (!current(request) || request.finishing) return;
+            request.finishing = true;
+            if (sListener == null) {
+                noAnswer(request);
+                return;
+            }
+            try {
+                sRecognizer.stopListening();
+            } catch (RuntimeException e) {
+                noAnswer(request);
+            }
         });
     }
 
     public static void stop() {
+        sRequested = null;
         sMain.post(() -> {
-            sWanted = false;
-            sSession++;
-            if (sRecognizer != null) sRecognizer.cancel();
-            sRunning = false;
+            sActive = null;
+            releaseRecognizer();
         });
     }
 
-    private static void listen() {
-        Context ctx = context();
-        if (ctx == null || !sWanted) return;
-        if (sRecognizer == null) {
-            try {
-                sRecognizer = SpeechRecognizer.createSpeechRecognizer(ctx);
-            } catch (RuntimeException e) {
-                nativeError("Speech recognition is not available on this device");
-                return;
-            }
-            sRecognizer.setRecognitionListener(new Listener());
+    // Activity callbacks already run on the UI thread. Never bind a service
+    // just because the game resumed, or restart a completed one-shot answer.
+    static void resume() {
+        sResumed = true;
+        if (sActive != null) listen(sActive);
+    }
+
+    static void pause() {
+        sResumed = false;
+        releaseRecognizer();
+        if (sActive != null && sActive.finishing) noAnswer(sActive);
+    }
+
+    static void destroy() {
+        sResumed = false;
+        sRequested = sActive = null;
+        releaseRecognizer();
+    }
+
+    private static boolean current(Request request) {
+        return request == sActive && request == sRequested;
+    }
+
+    private static void releaseRecognizer() {
+        // Detach first. Some services post a last callback during cancellation.
+        sListener = null;
+        SpeechRecognizer recognizer = sRecognizer;
+        sRecognizer = null;
+        if (recognizer == null) return;
+        try {
+            recognizer.cancel();
+        } catch (RuntimeException ignored) {
+            // A service that already disconnected still needs destroy().
+        }
+        try {
+            recognizer.destroy();
+        } catch (RuntimeException ignored) {
+            // There is no live handle to reuse after a service disconnect.
+        }
+    }
+
+    private static void noAnswer(Request request) {
+        if (!current(request)) return;
+        sActive = null;
+        releaseRecognizer();
+        nativeResult(new String[0], null, true);
+    }
+
+    private static void listen(Request request) {
+        if (!sResumed || !current(request) || request.finishing || sListener != null) return;
+        Context ctx = SDL.getContext();
+        if (ctx == null) {
+            noAnswer(request);
+            return;
         }
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -101,16 +162,19 @@ public final class Mp6Speech {
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.getPackageName());
-        if (Build.VERSION.SDK_INT >= 33 && sPhrases.length > 0) {
+        if (Build.VERSION.SDK_INT >= 33 && request.phrases.length > 0) {
             intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
-                    new ArrayList<>(Arrays.asList(sPhrases)));
+                    new ArrayList<>(Arrays.asList(request.phrases)));
         }
         try {
+            if (sRecognizer == null) sRecognizer = SpeechRecognizer.createSpeechRecognizer(ctx);
+            sListener = new Listener(request);
+            sRecognizer.setRecognitionListener(sListener);
             sRecognizer.startListening(intent);
-            sRunning = true;
         } catch (RuntimeException e) {
-            sRunning = false;
-            nativeStopped("startListening failed: " + e.getMessage());
+            if (!current(request)) return;
+            nativeError("Speech recognition is not available on this device");
+            noAnswer(request);
         }
     }
 
@@ -123,17 +187,29 @@ public final class Mp6Speech {
         nativeResult(alternatives, scores != null && scores.length == alternatives.length ? scores : null, isFinal);
     }
 
-    /** After an utterance: keep going in continuous mode. */
-    private static void utteranceDone(final int session) {
-        sRunning = false;
-        if (sWanted && sContinuous) {
-            sMain.post(() -> {
-                if (session == sSession && sWanted && !sRunning) listen();
-            });
-        }
-    }
-
     private static final class Listener implements RecognitionListener {
+        private final Request request;
+
+        Listener(Request request) {
+            this.request = request;
+        }
+
+        private boolean listening() {
+            return this == sListener && current(request) && sResumed;
+        }
+
+        private void complete(Bundle results) {
+            if (!listening()) return;
+            sListener = null;
+            deliver(results, true);
+            if (request.continuous && !request.finishing) {
+                sMain.post(() -> listen(request));
+            } else {
+                sActive = null;
+                releaseRecognizer();
+            }
+        }
+
         @Override public void onReadyForSpeech(Bundle params) {}
         @Override public void onBeginningOfSpeech() {}
         @Override public void onRmsChanged(float rmsdB) {}
@@ -142,42 +218,28 @@ public final class Mp6Speech {
         @Override public void onEvent(int eventType, Bundle params) {}
 
         @Override public void onPartialResults(Bundle partialResults) {
-            if (sWanted) deliver(partialResults, false);
+            if (listening()) deliver(partialResults, false);
         }
 
         @Override public void onResults(Bundle results) {
-            final int session = sSession;
-            if (sWanted) deliver(results, true);
-            utteranceDone(session);
+            complete(results);
         }
 
         @Override public void onError(int error) {
-            final int session = sSession;
-            if (!sWanted) {
-                sRunning = false;
-                return;
-            }
+            if (!listening()) return;
             switch (error) {
                 case SpeechRecognizer.ERROR_NO_MATCH:
                 case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                    nativeResult(new String[0], null, true); // heard nothing usable
-                    utteranceDone(session);
+                    complete(null);
                     return;
                 case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                    sRunning = false;
                     nativeError("Microphone permission is off for Starlit Party");
-                    return;
-                case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                    sRunning = false;
-                    if (sRecognizer != null) {
-                        sRecognizer.destroy();
-                        sRecognizer = null;
-                    }
-                    nativeStopped("recognizer busy");
+                    noAnswer(request);
                     return;
                 default:
-                    sRunning = false;
-                    nativeStopped("recognizer error " + error);
+                    sActive = null;
+                    releaseRecognizer();
+                    nativeStopped("Speech recognition stopped");
             }
         }
     }

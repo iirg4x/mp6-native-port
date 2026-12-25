@@ -50,6 +50,7 @@ extern TextureWithSampler g_frameBufferResolved;
 extern TextureWithSampler g_depthBuffer;
 extern wgpu::RenderPipeline g_CopyPipeline;
 extern wgpu::RenderPipeline g_CopyPremultipliedAlphaPipeline;
+extern wgpu::RenderPipeline g_CopyWindowUiPipeline;
 extern wgpu::BindGroup g_CopyBindGroup;
 extern wgpu::Instance g_instance;
 extern wgpu::AdapterInfo g_adapterInfo;
@@ -77,7 +78,37 @@ AuroraPostAA get_post_aa() noexcept;
 Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                     uint32_t content_height) noexcept;
 const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
+// [MP6] Render worker: present `image` (an upscaler's output, viewport-sized)
+// instead of the EFB until cleared with null. rcas: sharpen it with FSR 1's
+// RCAS in the present pass (the second half of FSR 1).
+void set_present_override(const TextureWithSampler* image, bool rcas) noexcept;
+// Render-worker snapshot for the opt-in post-upscale frame dump.
+void capture_debug_present_source(const wgpu::CommandEncoder& encoder);
+const TextureWithSampler& debug_present_source() noexcept;
+// [MP6] Render worker, after set_present_override: runs the bloom chain on
+// what the present pass will read (post.cpp). end_present_post after submit.
+void prepare_present_post(const wgpu::CommandEncoder& encoder);
+void end_present_post() noexcept;
+// [MP6] HDR output (Windows, display in HDR mode). set_hdr: any thread.
+// apply_hdr: main thread between frames, reconfigures the swapchain. While
+// hdr_active, the present pass draws into hdr_compose_target (the usual
+// format) and encode_hdr converts it into the RGBA16Float swapchain image.
+void set_hdr(bool enabled) noexcept;
+bool hdr_supported() noexcept;
+bool hdr_active() noexcept;
+void apply_hdr();
+const TextureWithSampler& hdr_compose_target();
+void encode_hdr(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& target);
+// [MP6] The DXGI adapter Dawn was asked for by LUID (Windows D3D12 only).
+bool adapter_luid(uint32_t& lowPart, int32_t& highPart) noexcept;
+// [MP6] Dawn can import NT shared textures and fences (temporal upscalers).
+extern bool g_sharedHandleInterop;
 bool can_resample_present_direct(const Viewport& viewport);
+// [MP6] MP6_FXAA_FLAT_SKIP_AB pixel check: resampling draws use the FXAA
+// shortcut flipped while set.
+void set_present_flat_skip_ab(bool flipped) noexcept;
+// [MP6] The same frame composed without bloom (present dump twin).
+void set_present_bloom_off_twin(bool off) noexcept;
 void draw_resampled_present(const wgpu::RenderPassEncoder& pass, const Viewport& viewport);
 void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                 const Vec4<float>& clearColorValue, float clearDepthValue);

@@ -1,0 +1,11 @@
+--- a/src/REL/mgmrenshodll/main.c
++++ b/src/REL/mgmrenshodll/main.c
+@@ -35,0 +36,3 @@
++extern void fn_1_D2BC(void);
++extern void fn_1_1E9C(void);
++extern void fn_1_D3A8(void);
+@@ -375,0 +379 @@
++    stop = 1;
+@@ -412,2 +415,0 @@
+-    /* stop is read without initialization; the 25-step limit applies only if this loop is
+-     * entered. */

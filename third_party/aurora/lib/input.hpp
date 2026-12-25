@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include "aurora/button_sample.h"
 #include "dolphin/pad.h" // For PADDeaZones and PADButtonMapping
 #include "SDL3/SDL_gamepad.h"
 #include "SDL3/SDL_keyboard.h"
@@ -34,6 +35,8 @@ struct GameController {
   uint16_t m_rumbleIntensityHigh = 32767;
   bool m_forceDeviceRumble = false;
   bool m_mappingLoaded = false;
+  AuroraButtonSample m_buttons{};
+  uint64_t m_pressedLatchNs = 0;
   constexpr bool operator==(const GameController& other) const {
     return m_controller == other.m_controller && m_index == other.m_index;
   }
@@ -45,6 +48,8 @@ struct GameController {
 };
 
 GameController* get_controller_for_player(uint32_t player) noexcept;
+// [MP6] Preserve short taps between PADRead samples.
+void latch_button_down(Uint32 instance, Uint8 button) noexcept;
 Sint32 get_instance_for_player(uint32_t player) noexcept;
 SDL_JoystickID add_controller(SDL_JoystickID which) noexcept;
 void remove_controller(Uint32 instance) noexcept;

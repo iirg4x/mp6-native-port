@@ -12,6 +12,9 @@
 
 namespace aurora::card {
 
+// Writes pending card saves to disk now (bounded wait); call before _exit.
+void flushAll();
+
 class FileIO {
   std::string m_path;
   bool m_ready = false;

@@ -1,0 +1,19 @@
+--- a/include/REL/m663dll.h
++++ b/include/REL/m663dll.h
+@@ -2,0 +3,2 @@
++
++#include <stdint.h>
+@@ -11,0 +14 @@
++s32 fn_1_6804(void);
+@@ -14,2 +17,2 @@
+-s32 fn_1_94E0(COL_NARROW_PARAM *first, COL_NARROW_PARAM *request);
+-void fn_1_959C(MGACTOR *slot, int mode);
++int fn_1_94E0(COL_NARROW_PARAM *first, COL_NARROW_PARAM *request);
++void fn_1_959C(MGACTOR *slot, intptr_t mode);
+@@ -17,0 +21,6 @@
++s16 fn_1_A464(void);
++int fn_1_A4A8(void);
++int fn_1_BCC8(void);
++s16 fn_1_BD14(void);
++s32 fn_1_BD58(void);
++s32 fn_1_BFC0(void);

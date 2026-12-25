@@ -1,0 +1,7 @@
+--- a/include/REL/m652DLL/racer_control.h
++++ b/include/REL/m652DLL/racer_control.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS
+@@ -48 +49 @@
+-    std::vector<RouteStep> steps;
++    RelVector<RouteStep> steps;

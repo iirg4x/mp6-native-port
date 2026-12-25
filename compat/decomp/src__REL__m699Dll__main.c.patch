@@ -1,0 +1,235 @@
+--- a/src/REL/m699Dll/main.c
++++ b/src/REL/m699Dll/main.c
+@@ -40,2 +40,2 @@
+-extern u8 lbl_1_data_1C[];
+-extern u8 lbl_1_data_28[];
++extern HuVecF lbl_1_data_1C;
++extern HuVecF lbl_1_data_28;
+@@ -49 +49 @@
+-extern void fn_1_1A68(OMOBJMAN *, s32, f32, f32, f32, f32, void *);
++extern void fn_1_1A68(OMOBJMAN *, u32, f32, f32, f32, f32, void *);
+@@ -74 +74 @@
+-    fn_1_1380(lbl_1_bss_188, lbl_1_data_1C, lbl_1_data_28, lbl_1_data_34);
++    fn_1_1380(lbl_1_bss_188, &lbl_1_data_1C, &lbl_1_data_28, lbl_1_data_34);
+@@ -231 +231 @@
+-extern f32 lbl_1_bss_0[][4];
++extern CameraFitSphere lbl_1_bss_0[];
+@@ -236,5 +236,5 @@
+-        f32 *slot = lbl_1_bss_0[lbl_1_bss_140++];
+-        slot[0] = x;
+-        slot[1] = y;
+-        slot[2] = z;
+-        slot[3] = w;
++        CameraFitSphere *slot = &lbl_1_bss_0[lbl_1_bss_140++];
++        slot->center.x = x;
++        slot->center.y = y;
++        slot->center.z = z;
++        slot->radius = w;
+@@ -247,2 +247,2 @@
+-    f32 *record_first;
+-    f32 *record_second;
++    CameraFitSphere *record_first;
++    CameraFitSphere *record_second;
+@@ -252,5 +252,5 @@
+-        record_first = lbl_1_bss_0[lbl_1_bss_140++];
+-        record_first[0] = 0.0f;
+-        record_first[1] = 0.0f;
+-        record_first[2] = 600.0f;
+-        record_first[3] = 0.0f;
++        record_first = &lbl_1_bss_0[lbl_1_bss_140++];
++        record_first->center.x = 0.0f;
++        record_first->center.y = 0.0f;
++        record_first->center.z = 600.0f;
++        record_first->radius = 0.0f;
+@@ -259,41 +259,11 @@
+-        record_second = lbl_1_bss_0[lbl_1_bss_140++];
+-        record_second[0] = 0.0f;
+-        record_second[1] = 2000.0f;
+-        record_second[2] = -6000.0f;
+-        record_second[3] = 0.0f;
+-    }
+-}
+-
+-typedef struct M699CameraMotionEntry_s {
+-    u8 unk_0[0x0C]; /* No code names this field. */
+-    Vec position;
+-    Vec rotationValues;
+-    f32 targetDistance;
+-    Vec center;
+-    u8 unk_34[0x34]; /* No code names this field. */
+-    f32 rotation;
+-    u8 unk_6C[0x2C]; /* No code names this field. */
+-    s32 state;
+-    s32 timer;
+-    f32 progress;
+-    u8 unk_A4[8]; /* No code names this field. */
+-    Vec targetPosition;
+-} M699CameraMotionEntry;
+-
+-typedef struct M699CameraMotionWork_s {
+-    s32 cameraId;
+-    u32 unknown_004;
+-    f32 fov;
+-    u8 unk_C[0x14]; /* No code names this field. */
+-    M699CameraMotionEntry entries[16];
+-} M699CameraMotionWork;
+-
+-typedef struct M699CameraMotionDefaults_s {
+-    Vec firstPoint;
+-    Vec secondPoint;
+-    f32 fitFovRadians;
+-    s32 unknown_01C;
+-    s32 unknown_020;
+-    s32 unknown_024;
+-    s32 unknown_028;
+-} M699CameraMotionDefaults;
++        record_second = &lbl_1_bss_0[lbl_1_bss_140++];
++        record_second->center.x = 0.0f;
++        record_second->center.y = 2000.0f;
++        record_second->center.z = -6000.0f;
++        record_second->radius = 0.0f;
++    }
++}
++
++
++
++
+@@ -309 +279 @@
+-extern f64 fn_1_30DC(f32 *position, void *spheres, s32 count, Vec *result);
++extern f64 fn_1_30DC(CameraFitParams *params, CameraFitSphere *spheres, s32 count, Vec *result);
+@@ -315,2 +285,2 @@
+-    Vec *position = &entry->position;
+-    Vec *entryTarget = &entry->center;
++    Vec *position = &entry->view.center;
++    Vec *entryTarget = &entry->previousView.center;
+@@ -321 +291 @@
+-    M699CameraMotionDefaults defaults = {
++    CameraFitParams defaults = {
+@@ -335 +305 @@
+-    switch (entry->state) {
++    switch (entry->motionState) {
+@@ -337,3 +307,3 @@
+-        entry->state++;
+-        entry->timer = 0;
+-        entry->progress = 0.02f;
++        entry->motionState++;
++        entry->motionTimer = 0;
++        entry->motionProgress = 0.02f;
+@@ -343,3 +313,3 @@
+-        if (++entry->timer >= 0x5A) {
+-            entry->state++;
+-            entry->timer = 0;
++        if (++entry->motionTimer >= 0x5A) {
++            entry->motionState++;
++            entry->motionTimer = 0;
+@@ -351 +321 @@
+-        defaults.fitFovRadians = MTXDegToRad(entry->rotation);
++        defaults.fov = MTXDegToRad(entry->fov);
+@@ -353 +323 @@
+-                    MTXDegToRad(position[1].x));
++                    MTXDegToRad(entry->view.rot.x));
+@@ -355 +325 @@
+-                    MTXDegToRad(position[1].y));
++                    MTXDegToRad(entry->view.rot.y));
+@@ -357 +327 @@
+-                    MTXDegToRad(position[1].z));
++                    MTXDegToRad(entry->view.rot.z));
+@@ -360,3 +330,3 @@
+-        PSMTXMultVecSR(rotation, &defaults.firstPoint, &defaults.firstPoint);
+-        PSMTXMultVecSR(rotation, &defaults.secondPoint, &defaults.secondPoint);
+-        fraction = (f32)fn_1_30DC(&defaults.firstPoint.x, lbl_1_bss_0,
++        PSMTXMultVecSR(rotation, &defaults.direction, &defaults.direction);
++        PSMTXMultVecSR(rotation, &defaults.up, &defaults.up);
++        fraction = (f32)fn_1_30DC(&defaults, lbl_1_bss_0,
+@@ -364 +334 @@
+-        PSVECScale(&defaults.firstPoint, &transformedPoint, fraction);
++        PSVECScale(&defaults.direction, &transformedPoint, fraction);
+@@ -367 +337 @@
+-            (0.3 * (f64)entry->progress *
++            (0.3 * (f64)entry->motionProgress *
+@@ -370 +340 @@
+-            (0.3 * (f64)entry->progress *
++            (0.3 * (f64)entry->motionProgress *
+@@ -373 +343 @@
+-            (0.3 * (f64)entry->progress *
++            (0.3 * (f64)entry->motionProgress *
+@@ -375,5 +345,5 @@
+-        position[2].x = (f32)((f64)position[2].x +
+-            (0.3 * (f64)entry->progress *
+-             (f64)(fraction - position[2].x)));
+-        if ((entry->progress += 0.02) > 1.0) {
+-            entry->progress = 1.0f;
++        entry->view.zoom = (f32)((f64)entry->view.zoom +
++            (0.3 * (f64)entry->motionProgress *
++             (f64)(fraction - entry->view.zoom)));
++        if ((entry->motionProgress += 0.02) > 1.0) {
++            entry->motionProgress = 1.0f;
+@@ -382,4 +352,4 @@
+-            entry->state++;
+-            entry->timer = 0;
+-            entry->progress = 0.5f;
+-            entry->targetPosition = *fn_1_14778(fn_1_14F80() ^ 1);
++            entry->motionState++;
++            entry->motionTimer = 0;
++            entry->motionProgress = 0.5f;
++            entry->motionTarget = *fn_1_14778(fn_1_14F80() ^ 1);
+@@ -390,2 +360,2 @@
+-            (0.3 * (f64)entry->progress *
+-             (f64)(entry->targetPosition.x - position->x)));
++            (0.3 * (f64)entry->motionProgress *
++             (f64)(entry->motionTarget.x - position->x)));
+@@ -393,2 +363,2 @@
+-            (0.3 * (f64)entry->progress *
+-             (f64)(entry->targetPosition.y - position->y)));
++            (0.3 * (f64)entry->motionProgress *
++             (f64)(entry->motionTarget.y - position->y)));
+@@ -396,7 +366,7 @@
+-            (0.3 * (f64)entry->progress *
+-             (f64)(entry->targetPosition.z - position->z)));
+-        position[2].x = (f32)((f64)position[2].x +
+-            ((1200.0 - (f64)position[2].x) *
+-             (0.3 * (f64)entry->progress)));
+-        if (entry->timer < 0x1E) {
+-            distance = (f32)((f64)(f32)entry->timer / 30.0);
++            (0.3 * (f64)entry->motionProgress *
++             (f64)(entry->motionTarget.z - position->z)));
++        entry->view.zoom = (f32)((f64)entry->view.zoom +
++            ((1200.0 - (f64)entry->view.zoom) *
++             (0.3 * (f64)entry->motionProgress)));
++        if (entry->motionTimer < 0x1E) {
++            distance = (f32)((f64)(f32)entry->motionTimer / 30.0);
+@@ -408,4 +378,4 @@
+-        if (++entry->timer >= 0x5A) {
+-            entry->state--;
+-            entry->timer = 0;
+-            entry->progress = 0.1f;
++        if (++entry->motionTimer >= 0x5A) {
++            entry->motionState--;
++            entry->motionTimer = 0;
++            entry->motionProgress = 0.1f;
+@@ -419,2 +389,2 @@
+-    fn_1_24C4(work->cameraId, fn_1_2A98(), &result,
+-              work->fov, 1500.0f);
++    fn_1_24C4((s32)work->cameras, fn_1_2A98(), &result,
++              work->shadowFov, 1500.0f);
+@@ -469,2 +439,3 @@
+-u8 *fn_1_10B8(u8 *base) {
+-    return base + 0x8D0000;
++/* Pack the module directory and file number into a numeric resource ID. */
++s32 fn_1_10B8(s32 resource) {
++    return resource + 0x8D0000;
+@@ -500 +471 @@
+-u32 fn_1_1154(u32 id)
++s32 fn_1_1154(u32 id)
+@@ -541 +512 @@
+-int fn_1_1268() {
++s32 fn_1_1268(void) {
+@@ -551,2 +522,3 @@
+-u8 lbl_1_data_1C[12] = { 0, 0, 0, 0, 68, 72, 0, 0, 0, 0, 0, 0 };
+-u8 lbl_1_data_28[12] = "";
++/* The light vectors are native floats. The original big-endian 0x44480000 is 800. */
++HuVecF lbl_1_data_1C = { 0.0f, 800.0f, 0.0f };
++HuVecF lbl_1_data_28 = { 0.0f, 0.0f, 0.0f };
+@@ -572 +544 @@
+-f32 lbl_1_bss_0[20][4];
++CameraFitSphere lbl_1_bss_0[20];

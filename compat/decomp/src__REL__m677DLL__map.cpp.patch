@@ -1,0 +1,56 @@
+--- a/src/REL/m677DLL/map.cpp
++++ b/src/REL/m677DLL/map.cpp
+@@ -9,0 +10 @@
++#include "mp6_widescreen.h"
+@@ -12,0 +14,40 @@
++}
++
++// Move the right floor notch's shared corner and its four copies of the seam UV.
++// The native floor uses one continuous atlas, so adjust S with the position.
++static void extendFloorNotch(OwnedModel &model)
++{
++    const float wider = mp6_widescreen_scale_factor() - 4.0f / 3.0f;
++    const float offset = fminf(100.0f, fmaxf(0.0f, wider * 240.0f));
++    char floorName[] = "floor";
++    HSF_OBJECT *floor = model.getObject(floorName);
++    if (!floor || !floor->mesh.vertex || !floor->mesh.st)
++        return;
++
++    constexpr int cornerIndex = 285;
++    constexpr int uvIndices[] = {4, 133, 216, 450};
++    HSF_BUFFER *positions = floor->mesh.vertex;
++    HSF_BUFFER *uv = floor->mesh.st;
++    if (positions->count <= cornerIndex || uv->count <= uvIndices[3] ||
++        !positions->data || !uv->data)
++        return;
++
++    HuVecF &corner = positions->positions[cornerIndex];
++    const float targetX = 800.0f + offset;
++    if (corner.x == targetX || corner.y != 0.0f || corner.z != -300.0f ||
++        corner.x < 800.0f || corner.x > 900.0f)
++        return;
++
++    constexpr float nativeS = 0.921053f;
++    constexpr float outerS = 0.973684f;
++    const float currentS = nativeS + (corner.x - 800.0f) * ((outerS - nativeS) / 100.0f);
++    for (int index : uvIndices) {
++        if (uv->coordinates[index].x != currentS || uv->coordinates[index].y != 0.297297f)
++            return;
++    }
++
++    corner.x = targetX;
++    const float targetS = nativeS + (targetX - 800.0f) * ((outerS - nativeS) / 100.0f);
++    for (int index : uvIndices)
++        uv->coordinates[index].x = targetS;
++    GXInvalidateVtxCache();
+@@ -25,0 +67,5 @@
++    // Continue the six front floor tiles behind the stair rail with mirrored UVs.
++    mp6_widescreen_extend_mirror_tiled_rim(secondModel, "floor", 2, 1000.0f, 270.0f, 0.01f);
++    // Continue the diagonal brick wall into the ultrawide margin.
++    mp6_widescreen_extend_mirror_tiled_rim(firstModel, "wall", 2, 1000.0f, 160.0f, 0.01f);
++    extendFloorNotch(secondModel);
+@@ -54,0 +101 @@
++    extendFloorNotch(secondModel);
+@@ -60 +107 @@
+-    static char *lightNames[] = { "light1", "light2" };
++    char *const lightNames[] = { "light1", "light2" };

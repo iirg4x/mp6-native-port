@@ -20,6 +20,7 @@ CALLS = re.compile(r'\b(?:Hu3DCamera(?:Create|Kill|PerspectiveSet|ViewportSet|Sc
                    r'Hu3DFbCopy(?:Exec|LayerSet)|'
                    r'(?:C_)?MTX(?:Ortho|Perspective|LightPerspective)|'
                    r'GXSet(?:Viewport(?:Jitter|Render)?|Scissor(?:Render)?|TexCopySrc|TexCopyDst)|'
+                   r'GX2SetEfbCoverageViewport|'
                    r'HuSpr(?:GrpPosSet|PosSet|GrpScaleSet|ScaleSet|ScissorSet)|'
                    r'HuWin(?:Create|CreateF|PosSet|ScaleSet)|esp(?:PosSet|ScaleSet)|'
                    r'GameMesPosSet|Hu3DModelScaleSet|mbObjScaleSet|'
@@ -82,7 +83,7 @@ def inventory():
     result = []
     for rel, _ in selected:
         source = (decomp / rel).read_text(encoding='utf-8')
-        patch = ROOT / 'compat/decomp' / (rel + '.patch')
+        patch = ROOT / 'compat/decomp' / (rel.replace('/', '__') + '.patch')
         if patch.exists():
             source = apply_patches.apply_unified_diff(source, patch.read_text(encoding='utf-8'), label=rel)
         owner = '/'.join(Path(rel).parts[1:-1])
@@ -95,6 +96,8 @@ def port_inventory():
     # stages patched dependency sources). Include both host platform variants.
     paths = set(build.PLATFORM_SOURCES_COMMON + build.PLATFORM_AURORA_ONLY)
     paths.update((build.MAIN_NATIVE, 'src/host/host_android.c'))
+    # Offscreen coverage maps the installed camera in Aurora before emitting physical rectangles.
+    paths.add('third_party/aurora/lib/dolphin/gx/GXAurora.cpp')
     return [dict(source=rel, owner='port/'+'/'.join(Path(rel).parts[1:-1]),
                  patched=False, calls=list(calls((ROOT/rel).read_text(encoding='utf-8'))))
             for rel in sorted(paths)]

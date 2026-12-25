@@ -1,0 +1,14 @@
+--- a/include/REL/framework/phase_duration_statics.h
++++ b/include/REL/framework/phase_duration_statics.h
+@@ -8,0 +9,2 @@
++/* PC: m652 player.cpp includes this inside extern "C"; a template needs C++ linkage. */
++extern "C++" {
+@@ -9,0 +12 @@
++}
+@@ -11,3 +14,3 @@
+-static long introDelay = secondsToFrames(2L);
+-static long startDelay = secondsToFrames(3.5);
+-static long finishDelay = secondsToFrames(3.5);
++static long introDelay = 60 * 2L;
++static long startDelay = 60 * 3.5;
++static long finishDelay = 60 * 3.5;

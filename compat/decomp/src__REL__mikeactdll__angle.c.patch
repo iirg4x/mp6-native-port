@@ -1,0 +1,36 @@
+--- a/src/REL/mikeactdll/angle.c
++++ b/src/REL/mikeactdll/angle.c
+@@ -5,0 +6 @@
++#include <string.h>
+@@ -93 +94 @@
+-    object->data = HuMemDirectMallocNum(HEAP_HEAP, 0x5C, 0x10000000);
++    object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(MikeActPlayerRecord), 0x10000000);
+@@ -95 +96 @@
+-    memset(record, 0, 0x5C);
++    memset(record, 0, sizeof(MikeActPlayerRecord));
+@@ -189 +190 @@
+-void fn_1_4528(MGACTOR *context, int callbackArgument)
++void fn_1_4528(MGACTOR *context, intptr_t callbackArgument)
+@@ -600 +601,3 @@
+-void fn_1_4528(MGACTOR *, int);
++void fn_1_4528(MGACTOR *, intptr_t);
++void fn_1_C2E4(s16 playerNo, HuVecF *effectData);
++void fn_1_C318(short state);
+@@ -764 +767 @@
+-                return;
++                return 0;
+@@ -767 +770 @@
+-                return;
++                return 0;
+@@ -790 +793 @@
+-        return;
++        return 0;
+@@ -808 +811 @@
+-    return;
++    return 0;
+@@ -1295 +1298 @@
+-            fn_1_C318(player->playerNo - 1, 0, 0);
++            fn_1_C318(player->playerNo - 1);
+@@ -1303 +1306 @@
+-    fn_1_C2E4(player->playerNo - 1, & position, 1);
++    fn_1_C2E4(player->playerNo - 1, & position);

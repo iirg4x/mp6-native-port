@@ -1,0 +1,8 @@
+--- a/src/REL/m652DLL/camera_arc_motion.cpp
++++ b/src/REL/m652DLL/camera_arc_motion.cpp
+@@ -81 +81 @@
+-    absoluteAngle = __fabsf(halfAngle);
++    absoluteAngle = fabsf(halfAngle);
+@@ -128 +128 @@
+-    fn_80080520(player, padX, padY,
++    fn_80080520(static_cast<MGPLAYER *>(player), padX, padY,

@@ -45,16 +45,17 @@ _GRADLE_WRAPPER_FILES = {
         "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f",
 }
 _GRADLE_VERIFICATION_METADATA_SHA256 = "6bb9bd73b1ae442c10c34a8d65c8691478190ad1382aad1682303ad6db9ac3c9"
-_ANDROID_LINT_BASELINE_SHA256 = "6909e65ce01ae87d3a7bef49177602126f75c52b7071c34027f817f688894f6a"
+_ANDROID_LINT_BASELINE_SHA256 = "f559d5f3442145e8e30770a1bf15d33319dd55ade2172ca4ed6c9f299fae4f01"
 _ANDROID_COMPILE_SDK = "android-36"
 _ANDROID_BUILD_TOOLS_VERSION = "35.0.0"
 _ANDROID_NDK_VERSION = "27.3.13750724"
 _ANDROID_NATIVE_MANIFEST_VERSION = 2
 _ANDROID_NATIVE_OPTIMIZATION = {"debug": "-O0", "release": "-O2"}
-_ANDROID_RELEASE_SAFETY_FLAGS = ["-fno-strict-aliasing"]
+_ANDROID_RELEASE_SAFETY_FLAGS = ["-fno-strict-aliasing", "-DNDEBUG"]
 # tools/build.py build_android: release replays Unlocked FPS frames through
 # Aurora's retained replay, as the Windows release does.
-_ANDROID_RELEASE_FEATURE_FLAGS = ["-DMP6_AURORA_RETAINED_REPLAY=1"]
+_ANDROID_RELEASE_FEATURE_FLAGS = ["-DMP6_AURORA_RETAINED_REPLAY=1", "-DMP6_FRAME_THREAD=1",
+                                  "-DAURORA_PLAYER_BUILD=1"]
 _ANDROID_NATIVE_TARGET = "aarch64-linux-android28"
 _ANDROID_PLATFORM_FILES = {
     "android.jar": {"bytes": 27768026, "sha256": "d9eb9da824d9e247a352f570f01e1169e725b2954bca9e283a71786c59b59f9a"},
@@ -781,7 +782,76 @@ def verify_apk_version_metadata(native_root, sdk_root, apk, version, code,
     return True
 
 
-def inspect_apk(native_root, apk):
+_TOOL_STYLES = {"assets/res/rml/console.rcss", "assets/res/rml/stats.rcss"}
+
+
+def _verify_player_payload(zf, names, *, release=False):
+    """Fail closed if a previous development build leaked into the player."""
+    blocked = _TOOL_STYLES.intersection(names)
+    blocked.update(n for n in names if n.startswith("assets/dev/"))
+    if blocked:
+        raise common.SetupError(f"Player APK contains developer assets: {sorted(blocked)}")
+    # Match project-specific markers only. The vendor libraries have their
+    # own error and graphics APIs, independent of the game's recorder.
+    native = (b"mp6_perf_frame", b"mp6_console_note_present", b"aurora_gpu_capture_drain",
+              b"aurora_frame_timing_read", b"MP6_GPU_DRAW_TIMES", b"MP6_AUDIO_WAV_DUMP",
+              b"MP6_RML_TIMINGS", b"Record Diagnostic", b"Diagnostic Files",
+              b"MP6_RML_UPDATE_TIMINGS", b"MP6_AO_AB", b"MP6_BACKGROUND_QA",
+              b"MP6_AO_TILES", b"MP6_AO_CAP_PX", b"MP6_AO_CHARACTERS", b"MP6_AO_FULL_DEPTH",
+              b"MP6_AO_FULL_TARGET", b"MP6_AO_XEGTAO", b"MP6_AO_SEPARATE_XEGTAO_DEPTH",
+              b"MP6_WINDOW_SIZE", b"VIWaitForRetrace ticks (limit", b"[SAVESTATE] F5",
+              b"[SAVESTATE] F8", b"[MP6-WINDOW]",
+              b"MP6_SAMPLE_PROFILE", b"MP6_OM_CENSUS", b"MP6_W01_LEAF_TRACE",
+              b"MP6_STATUS_DIAG", b"MP6_TEST_HATENA_ATTR", b"MP6_TEST_FRAND_SEED",
+              b"mp6_diag_", b"mp6_input_script_", b"[HEAPTRACE]", b"gpu_pass_timestamps",
+              b"MP6_GPU_DRAW_TAGS", b"MP6_BLOOM_PASS_LABELS", b"MP6_MIC_SCRIPT",
+              b"MP6_NATIVE_MESH_CHECK", b"MP6_PARTICLE_HULL_CHECK", b"MP6_AUTO_START_TICKS",
+              b"[MP6-SLOW-CALL]", b"[MP6-FT] deferred ticks=", b"[MP6-DOF-SURFACE]",
+              b"mp6shell: windowed boot", b"mp6_hwcast_saturation_report", b"aurora::system_info",
+              b"mp6_aurora_scan_log_for_", b"g_mergedDrawCallCount",
+              b"mp6_coro_slots_peak", b"mp6_host_rss_bytes", b"aurora_replay_refusals",
+              b"MP6_SCENE_POST_SHOW_MOTION", b"MP6_SCENE_POST_WRITE_ALL", b"MP6_SCENE_POST_NO_MOTION",
+              b"MP6_SCENE_POST_DOF_TAPS", b"MP6_SCENE_POST_MB_TAPS", b"MP6_UPSCALE_SHOW_MOTION",
+              b"MP6_EFB_UNIFORM_DEPTH_CHECK_CONTROL", b"[MP6-GPU-DRAWS]",
+              b"MP6_HSF_STUB", b"MP6_DRAW_VISIBILITY", b"MP6_CLEAR_FOLD_CONTROL",
+              b"MP6_GX_UBER", b"MP6_UBER_VERIFY", b"aurora_gx_set_uber_mode",
+              b"aurora_pipeline_seed_status", b"aurora_pipeline_seed_ok",
+              b"Error: Not Found %s for ObjPosGet",
+              b"[MP6-SKIP-READ]", b"[MP6-AO] unavailable:", b"[MP6-AO] XeGTAO unavailable:",
+              b"[MP6-SCENE-POST]",
+              b"mp6_display_follow_count", b"[MP6-AO] XeGTAO scratch", b"[MP6-DISPLAY] swapchain follow:",
+              b"Performance Profiler", b"GPU Boost Test", b"video.gpu_boost_test",
+              b"video.bloom_chain_test", b"[CONTENT] ", b"[MIC] ")
+    java = (b"Mp6DiagnosticProvider", b"diagnosticDevice", b"starlit-diagnostic-")
+    # Only the optimized variant strips the vendor's log calls. Guard both
+    # sides of the optimization, including JNI lookups that R8 cannot see.
+    required = set()
+    if release:
+        java += (b"Landroid/util/Log;", b"printStackTrace", b"Mp6ContentImport")
+        required.update((b"Lcom/mp6/game/Mp6Activity;", b"Lcom/mp6/game/Mp6Speech;",
+                         b"Lorg/libsdl/app/SDLActivity;", b"mp6TreeImportStart",
+                         b"nativeResult", b"onNativeKeyDown"))
+    for name in names:
+        if name.startswith("lib/") and name.endswith(".so"):
+            markers = native
+        elif name.endswith(".dex"):
+            markers = java
+        elif name == "AndroidManifest.xml":
+            words = ("Mp6DiagnosticProvider", "android.permission.INTERNET")
+            markers = tuple(w.encode(enc) for w in words for enc in ("utf-8", "utf-16le"))
+        else:
+            continue
+        data = zf.read(name)
+        if required and name.endswith(".dex"):
+            required = {marker for marker in required if marker not in data}
+        for marker in markers:
+            if marker in data:
+                raise common.SetupError(f"Player APK contains a developer entry in {name}: {marker!r}")
+    if required:
+        raise common.SetupError(f"Release APK missing Android entry points: {sorted(required)}")
+
+
+def inspect_apk(native_root, apk, *, developer=False, release=False):
     """Validate the exact native/resource manifest Gradle packaged."""
     expected_libs = {"lib/arm64-v8a/libmain.so", "lib/arm64-v8a/libmp6game.so"}
     staged_lib_root = os.path.join(
@@ -794,6 +864,10 @@ def inspect_apk(native_root, apk):
         for root, _dirs, files in os.walk(res_root)
         for name in files if name != ".DS_Store"
     }
+    expected_asset_paths.pop("assets/res/menu/README.md", None)
+    if not developer:
+        for name in _TOOL_STYLES:
+            expected_asset_paths.pop(name, None)
     expected_assets = set(expected_asset_paths)
 
     def zip_identity(zf, name):
@@ -846,6 +920,8 @@ def inspect_apk(native_root, apk):
                     raise common.SetupError(
                         f"APK launcher-resource bytes differ from the source tree: {entry}"
                     )
+            if not developer:
+                _verify_player_payload(zf, names, release=release)
             bad = zf.testzip()
             if bad:
                 raise common.SetupError(f"APK ZIP CRC validation failed at {bad}")
@@ -917,7 +993,8 @@ def build_apk(native_root, variant="debug"):
     # allow two seconds while still excluding any file that predated cleanup.
     if os.stat(apk).st_mtime_ns + 2_000_000_000 < started_ns:
         raise common.SetupError(f"Gradle selected an APK older than this build invocation: {apk}")
-    inspect_apk(native_root, apk)
+    developer = False
+    inspect_apk(native_root, apk, developer=developer, release=variant == "release")
     verify_apk_version_metadata(native_root, sdk_root, apk, version, version_code)
     common.ok(f"built {apk}")
     return apk

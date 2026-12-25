@@ -1,0 +1,26 @@
+--- a/src/REL/micquizishidll/quiz_mix.c
++++ b/src/REL/micquizishidll/quiz_mix.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -114 +115 @@
+-s32 fn_1_31548(s32 mode);
++void fn_1_31548(s32 mode);
+@@ -184,0 +186 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "front", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -588 +590 @@
+-s32 fn_1_31548(s32 mode) {
++void fn_1_31548(s32 mode) {
+@@ -891,9 +893,4 @@
+-    if (lbl_1_bss_1C00->result == 0) {
+-        selectedValue = lbl_1_bss_1C00->recognizedWord;
+-    } else if (lbl_1_bss_1C00->result == -1) {
+-        return -2;
+-    } else if (lbl_1_bss_1C00->result == -2) {
+-        return -2;
+-    } else if (lbl_1_bss_1C00->result == -4) {
+-        return -3;
+-    }
++    if (!lbl_1_bss_1C00 || lbl_1_bss_1C00->result != 0) {
++        return lbl_1_bss_1C00 && lbl_1_bss_1C00->result == -4 ? -3 : -2;
++    }
++    selectedValue = lbl_1_bss_1C00->recognizedWord;

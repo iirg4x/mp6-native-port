@@ -1,0 +1,4 @@
+--- a/src/REL/m625Dll/camera.c
++++ b/src/REL/m625Dll/camera.c
+@@ -5,0 +6 @@
++#include "game/hu3d.h"

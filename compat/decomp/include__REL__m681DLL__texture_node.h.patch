@@ -1,0 +1,9 @@
+--- a/include/REL/m681DLL/texture_node.h
++++ b/include/REL/m681DLL/texture_node.h
+@@ -5 +4,0 @@
+-#include <vector>
+@@ -8,0 +8 @@
++    MP6_REL_ALLOCATORS
+@@ -12,2 +11,0 @@
+-    std::vector<signed char> textureBuffer;
+-    GXTexObj textureObject;

@@ -1,0 +1,183 @@
+--- a/src/REL/w01Dll/world01.c
++++ b/src/REL/w01Dll/world01.c
+@@ -4,0 +5,52 @@
++
++/* PORT FIX -- float-argument ABI, implicit-declaration class (the class
++ * tools/abi_warning_audit.py exists for; this TU was simply not in its
++ * ABI_CRITICAL_SOURCES set, so it was never audited).
++ *
++ * world01.c calls three functions that NO header it includes declares:
++ *   mbMtxRotAxisRad(Mtx, u8, float)     src/board/math.c, called at
++ *                                       fn_1_12D58 (the ambient falling-leaf
++ *                                       draw) with particle->angle
++ *   mbHermiteCalcV(HuVecF*, HuVecF*, HuVecF*, HuVecF*, HuVecF*, float)
++ *                                       src/board/math.c:514
++ *   __fabs(double) -> double            MSL, declared only in the
++ *                                       PowerPC_EABI_Support math.h this TU
++ *                                       does not reach
++ * Without a prototype, C's default argument promotions send every `float`
++ * argument as a DOUBLE, and an undeclared function is assumed to return
++ * `int`. On PowerPC EABI that is harmless -- every float argument travels in
++ * f1..f8 as a double anyway and the callee's own frsp narrows it, and
++ * __fabs's result comes back in f1 either way -- which is exactly why the
++ * shipped game never noticed. On x86_64 the caller writes a double into
++ * XMM0 and the callee reads a float32 out of the SAME register, i.e. the
++ * LOW 32 bits of the double's bit pattern.
++ *
++ * That is not "slightly wrong", it is catastrophic and it was visible on
++ * screen: a float widened to double has its low 29 mantissa bits zero, so
++ * the low 32 bits can only ever be one of eight values, and
++ * mbMtxRotAxisRad's angle therefore collapses to one of {0, +/-0.0,
++ * +/-1.084e-19, +/-2.0, +/-3.689e19} regardless of the real angle. Through
++ * board/math.c's cos/sin lookup table those eight collapse to exactly THREE
++ * rotations -- (cos,sin) = (1,0), (-0.416,+0.909), (-0.416,-0.909) -- and
++ * the board's ambient leaves consequently snapped between three fixed poses
++ * from frame to frame instead of fluttering. Measured directly: with
++ * MP6_W01_LEAF_TRACE the integrator's own angle moves at most 8.59 deg per
++ * tick (matching an exact float32 replay of fn_1_1330C), while the drawn
++ * matrix jumped between precisely those three states, and the captured
++ * frames showed the leaf holding one silhouette for 4-6 frames and flipping
++ * to a foreshortened sliver for exactly one -- the long-standing "board
++ * leaf strobe".
++ *
++ * Declaring the three functions here restores the intended (and
++ * PowerPC-observed) behavior; it changes nothing about the decomp's own
++ * code. Kept in this TU rather than in a decomp-overrides header because
++ * world01.c includes none of the headers that would naturally carry them
++ * (game/board/guide.h declares the *Deg* siblings, and this TU does not
++ * include it). */
++void mbMtxRotAxisRad(Mtx m, u8 axis, float rad);
++void mbHermiteCalcV(HuVecF *a, HuVecF *b, HuVecF *c, HuVecF *d, HuVecF *dst,
++                    float t);
++double __fabs(double x);
++
++#include "mp6_build.h"
++
+@@ -31,0 +84,2 @@
++#include "mp6_grounding.h"
++#include "mp6_widescreen.h"
+@@ -132,1 +186,2 @@
+-typedef float (*W01CurveEval)();
++/* Native callbacks must preserve float arguments and full-width pointers. */
++typedef float (*W01CurveEval)(HuVecF *, HuVecF *, HuVecF *, HuVecF *, float);
+@@ -554,0 +610,36 @@
++static float mp6W01BezierEval(HuVecF *a, HuVecF *b, HuVecF *c,
++    HuVecF *unused, float t)
++{
++    (void)unused;
++    return fn_1_14A90(a, b, c, t);
++}
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++
++#pragma pop
++
+@@ -728,0 +820,7 @@
++    /* Continue only the true outer terrain/backdrop boundaries for overview
++     * and off-center edge/Boo cameras. haikei10 and haikei17 are interior
++     * lawn plates; their extensions overlap authored haikei1/11/12/14
++     * neighbors at nearly identical depth. Register before AO snapshots. */
++    mp6_widescreen_extend_terrain_outer_sides(mbObjModelIDGet(modelIds[0]), "haikei15", 0.0f, 2.0f, 1);
++    mp6_widescreen_extend_terrain_outer_sides(mbObjModelIDGet(modelIds[0]), "sora2", 0.0f, 2.0f, 1);
++    mp6_ground_w01_begin(mbObjModelIDGet(modelIds[0]));
+@@ -735,0 +834,1 @@
++        mp6_ground_w01_scenery(mbObjModelIDGet((&modelIds[1])[modelIndex]));
+@@ -739,0 +839,1 @@
++    mp6_ground_w01_scenery(mbObjModelIDGet((&modelIds[1])[modelIndex]));
+@@ -787,0 +888,1 @@
++    mp6_ground_end();
+@@ -1235,2 +1336,2 @@
+-    s32 playerMasuId;
+-    s32 masuId;
++    s32 playerMasuId = -1; /* native fix -- see this hunk's note below */
++    s32 masuId = -1;
+@@ -1297,3 +1398,4 @@
+-        // The initial pass reads the current player's space without rechecking whether a player is
+-        // active.
+-        work->lastMasuId = lbl_80265750[playerNo].masuId;
++        /* native fix: playerNo is GwSystem.turnPlayerNo, which is -1 for the
++         * whole board opening; GwPlayer[-1] is an out-of-bounds read. */
++        work->lastMasuId =
++            (playerNo >= 0) ? lbl_80265750[playerNo].masuId : -1;
+@@ -1313,1 +1415,1 @@
+-    finalLength = w01CurveLen((W01CurveEval)(u32)fn_1_14A90, &work->startPos,
++    finalLength = w01CurveLen(mp6W01BezierEval, &work->startPos,
+@@ -1320,1 +1422,1 @@
+-            t = w01CurveT((W01CurveEval)(u32)fn_1_14A90, &work->startPos,
++            t = w01CurveT(mp6W01BezierEval, &work->startPos,
+@@ -1609,1 +1711,1 @@
+-    finalLength = w01CurveLen((W01CurveEval)(u32)fn_1_14A90, &work->startPos,
++    finalLength = w01CurveLen(mp6W01BezierEval, &work->startPos,
+@@ -1616,1 +1718,1 @@
+-            t = w01CurveT((W01CurveEval)(u32)fn_1_14A90, &work->startPos,
++            t = w01CurveT(mp6W01BezierEval, &work->startPos,
+@@ -1906,1 +2008,8 @@
+-    HuVecF targetPos;
++    /* MP6_NATIVE_PORT: the PSVECSubtract eleven lines below reads targetPos
++     * before anything assigns it (-Werror=uninitialized-const-pointer). Its
++     * output `delta` is DEAD -- the `for (time = 0; time < 18; time++)` loop
++     * that follows assigns targetPos from work->unk38[0] and recomputes
++     * delta on its first iteration, before any read of it -- so a zero
++     * initialiser removes the undefined read without changing one value the
++     * function goes on to use. */
++    HuVecF targetPos = { 0.0f, 0.0f, 0.0f };
+@@ -4182,0 +4292,7 @@
++        /* Closes this iteration's GXBegin(displayData[0], GX_VTXFMT0, count)
++         * -- the sub-primitive loop never ends any primitive, so each pass
++         * was auto-closed by the NEXT GXBegin and the last stayed open inside
++         * fn_1_C7DC's GXBeginDisplayList bracket (fatal class, same as
++         * board/effect.c). Anchors to the for-loop close after GXColor1u32.
++         * Empty inline on hardware (GXVert.h). */
++        GXEnd();
+@@ -4233,0 +4350,6 @@
++    /* Closes the GXBegin(GX_QUADS, 4) eight lines up, whose fourth and
++     * last position/texcoord pair is the line this anchors to, before
++     * the GXEndDisplayList() just below. Empty inline on hardware
++     * (GXVert.h); needed for Aurora's byte accounting inside a
++     * display-list bracket -- see src/board/effect.c.patch. */
++    GXEnd();
+@@ -4463,2 +4585,2 @@
+-            * (((W01CurveEval)(u32)fn_1_14BF0)(&a, &b, &c, &d, t)
+-                + ((W01CurveEval)(u32)fn_1_14BF0)(&a, &b, &c, &d, 1.0)));
++            * (fn_1_14BF0(&a, &b, &c, &d, t)
++                + fn_1_14BF0(&a, &b, &c, &d, 1.0)));
+@@ -4468,1 +4590,1 @@
+-                lengthSum += ((W01CurveEval)(u32)fn_1_14BF0)(&a, &b, &c, &d,
++                lengthSum += fn_1_14BF0(&a, &b, &c, &d,
+@@ -4667,1 +4789,1 @@
+-        t = W01CurveNewton((W01CurveEval)(u32)fn_1_14BF0,
++        t = W01CurveNewton(fn_1_14BF0,
+@@ -5337,0 +5460,1 @@
++    mp6_ground_w01_tree(mbObjModelIDGet(work->modelId[0]));
+@@ -6042,0 +6166,6 @@
++    /* Closes the GXBegin(GX_QUADS, 4) eight lines up, whose fourth and
++     * last position/texcoord pair is the line this anchors to, before
++     * the GXEndDisplayList() just below. Empty inline on hardware
++     * (GXVert.h); needed for Aurora's byte accounting inside a
++     * display-list bracket -- see src/board/effect.c.patch. */
++    GXEnd();

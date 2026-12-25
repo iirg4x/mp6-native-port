@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/model_pair.h
++++ b/include/REL/m681DLL/model_pair.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

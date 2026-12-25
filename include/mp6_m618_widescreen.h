@@ -8,9 +8,17 @@ static HU3D_MODELID portWideWalls[4][2];
 static u16 portWallCameras[4][2];
 static HU3D_MODELID portWideBackdrops[4][3];
 static u16 portBackdropCameras[4][3];
+/* Section each player's camera is leaving: the section changes at once, but
+ * the camera eases over to it for a second or more. */
+static int portLastSection[4];
+static int portLeavingSection[4];
 
 static void portWideWallsInit(void)
 {
+    for (int player = 0; player < 4; ++player) {
+        portLastSection[player] = 0;
+        portLeavingSection[player] = -1;
+    }
     for (int stage = 0; stage < 4; ++stage) {
         for (int part = 0; part < 3; ++part) {
             portWideBackdrops[stage][part] = HU3D_MODELID_NONE;
@@ -67,13 +75,40 @@ static void portWidePairUpdate(HU3D_MODELID wide, HU3D_MODELID native, u16 desir
     Hu3DModelCameraSet(wide, visible);
 }
 
+/* Has this player's camera reached the box fn_1_4BE0 holds it to in its
+ * current section? Until then it still frames the section it left. */
+static int portCameraSettled(int player)
+{
+    static const float box[4][3] = {
+        { 700.0f, 1800.0f, -200.0f }, { 700.0f, 2600.0f, -200.0f },
+        { 1100.0f, 1500.0f, -10.0f }, { 800.0f, 2300.0f, -370.0f },
+    };
+    int stage = lbl_1_bss_114[player].stageSection;
+    float x = lbl_1_bss_4CC[player].center.x - lbl_1_data_48[stage].x;
+    float y = lbl_1_bss_4CC[player].center.y - lbl_1_data_48[stage].y;
+    return x >= box[stage][0] - 350.0f && x <= box[stage][1] + 350.0f &&
+           y >= box[stage][2] + 100.0f + 75.0f - 50.0f;
+}
+
 static void portWideWallsUpdate(void)
 {
+    int wide = mp6_widescreen_enabled() && mp6_widescreen_scale_factor() > 1.0f;
+    for (int player = 0; player < 4; ++player) {
+        int stage = lbl_1_bss_114[player].stageSection;
+        if (stage != portLastSection[player]) {
+            portLeavingSection[player] = portLastSection[player];
+            portLastSection[player] = stage;
+        }
+        if (portLeavingSection[player] >= 0 && portCameraSettled(player))
+            portLeavingSection[player] = -1;
+    }
     for (int stage = 0; stage < 4; ++stage) {
         u16 cameras = 0;
-        if (mp6_widescreen_enabled() && mp6_widescreen_scale_factor() > 1.0f) {
+        if (wide) {
             for (int player = 0; player < 4; ++player) {
-                if (lbl_1_bss_114[player].stageSection == stage) cameras |= lbl_1_data_28[player];
+                if (lbl_1_bss_114[player].stageSection == stage ||
+                    portLeavingSection[player] == stage)
+                    cameras |= lbl_1_data_28[player];
             }
         }
         for (int side = 0; side < 2; ++side) {

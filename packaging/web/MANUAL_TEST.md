@@ -33,8 +33,8 @@ real disc): everything below. Serve `packaging/web/` locally
 ## Packager -- disc source (Step 1)
 
 - [ ] Pick a real Mario Party 6 (USA) `.iso`: shows the green "Confirmed
-      Mario Party 6 (USA)" line with the right file count/size (527 files,
-      ~399 MiB, per the feature report's measured numbers) within a couple
+      Mario Party 6 (USA)" line with the right file count/size (646 files,
+      about 734 MiB including instruction movies) within a couple
       of seconds, without the tab's memory ballooning (Task Manager /
       Activity Monitor should NOT show anything like the disc's 1.3GB
       size -- chunked reads mean this should stay in the tens-of-MB range

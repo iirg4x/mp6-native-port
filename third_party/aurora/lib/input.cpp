@@ -16,6 +16,17 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dbt.h>
+#endif
+
 using namespace std::string_view_literals;
 
 namespace aurora::input {
@@ -242,6 +253,7 @@ void save_port_preferences() {
 
 enum class IdentityMatch {
   None,
+  Model,
   Fallback,
   Exact,
 };
@@ -251,8 +263,8 @@ IdentityMatch identity_match(const ControllerIdentity& saved, const ControllerId
     return IdentityMatch::None;
   }
   if (saved.guid == current.guid) {
-    return saved.serial.empty() || serial_matches(saved.serial, current.serial) ? IdentityMatch::Exact
-                                                                                : IdentityMatch::None;
+    if (saved.serial.empty()) return IdentityMatch::Model;
+    return serial_matches(saved.serial, current.serial) ? IdentityMatch::Exact : IdentityMatch::None;
   }
   if (!serial_matches(saved.serial, current.serial)) {
     return IdentityMatch::None;
@@ -270,12 +282,6 @@ IdentityMatch identity_match(const ControllerIdentity& saved, const ControllerId
              : IdentityMatch::None;
 }
 
-bool is_instance_claimed(const std::array<Uint32, PAD_MAX_CONTROLLERS>& claimedControllers, size_t claimedCount,
-                         Uint32 instance) {
-  return std::find(claimedControllers.begin(), claimedControllers.begin() + claimedCount, instance) !=
-         claimedControllers.begin() + claimedCount;
-}
-
 void apply_port_preferences() noexcept {
   ensure_port_preferences_loaded();
   if (!std::any_of(g_portPreferences.begin(), g_portPreferences.end(),
@@ -283,52 +289,50 @@ void apply_port_preferences() noexcept {
     return;
   }
 
-  for (auto& [instance, controller] : g_GameControllers) {
-    const int32_t player = SDL_GetGamepadPlayerIndex(controller.m_controller);
-    if (player >= 0 && player < PAD_MAX_CONTROLLERS && g_portPreferences[player].state != PortPreferenceState::Unset) {
-      // Keep SDL's default player assignment from taking explicitly configured ports
-      SDL_SetGamepadPlayerIndex(controller.m_controller, -1);
+  // Resolve all four ports before changing SDL indices. An earlier generic
+  // entry for a model must not take a later player's serial-numbered pad.
+  // Zero is SDL's invalid instance ID.
+  std::array<Uint32, PAD_MAX_CONTROLLERS> desired{};
+  for (auto tier : {IdentityMatch::Exact, IdentityMatch::Fallback, IdentityMatch::Model}) {
+    // Keep compatible live assignments first. In particular, disconnecting
+    // one of two identical pads must not move the other player into its port.
+    for (bool keep : {true, false}) {
+      for (uint32_t port = 0; port < desired.size(); ++port) {
+        const auto& pref = g_portPreferences[port];
+        if (desired[port] || pref.state != PortPreferenceState::Controller ||
+            pref.identity.serial.empty() != (tier == IdentityMatch::Model)) {
+          continue;
+        }
+        Uint32 best = 0;
+        for (const auto& [instance, controller] : g_GameControllers) {
+          if ((best && instance >= best) || std::find(desired.begin(), desired.end(), instance) != desired.end()) {
+            continue;
+          }
+          if (keep && SDL_GetGamepadPlayerIndex(controller.m_controller) != static_cast<int32_t>(port)) {
+            continue;
+          }
+          if (identity_match(pref.identity, controller_identity(controller)) == tier) {
+            best = instance;
+          }
+        }
+        desired[port] = best;
+      }
     }
   }
 
-  std::array<Uint32, PAD_MAX_CONTROLLERS> claimedControllers{};
-  size_t claimedCount = 0;
-  for (uint32_t port = 0; port < g_portPreferences.size(); ++port) {
-    const auto& preference = g_portPreferences[port];
-    if (preference.state != PortPreferenceState::Controller) {
-      continue;
+  // Vacate conflicting slots first. Assigning over an occupied index would
+  // otherwise cause SDL to move the displaced pad to another player's port.
+  for (const auto& [instance, controller] : g_GameControllers) {
+    const int32_t port = SDL_GetGamepadPlayerIndex(controller.m_controller);
+    if (port >= 0 && port < PAD_MAX_CONTROLLERS && g_portPreferences[port].state != PortPreferenceState::Unset &&
+        desired[port] != instance) {
+      SDL_SetGamepadPlayerIndex(controller.m_controller, -1);
     }
-
-    Uint32 fallbackInstance = 0;
-    GameController* fallbackController = nullptr;
-    for (auto& [instance, controller] : g_GameControllers) {
-      if (is_instance_claimed(claimedControllers, claimedCount, instance)) {
-        continue;
-      }
-
-      switch (identity_match(preference.identity, controller_identity(controller))) {
-      case IdentityMatch::Exact:
-        SDL_SetGamepadPlayerIndex(controller.m_controller, static_cast<int32_t>(port));
-        claimedControllers[claimedCount++] = instance;
-        fallbackController = nullptr;
-        break;
-      case IdentityMatch::Fallback:
-        // Prefer any later exact match before claiming a fallback candidate
-        if (fallbackController == nullptr) {
-          fallbackInstance = instance;
-          fallbackController = &controller;
-        }
-        continue;
-      case IdentityMatch::None:
-        continue;
-      }
-      break;
-    }
-
-    if (fallbackController != nullptr) {
-      SDL_SetGamepadPlayerIndex(fallbackController->m_controller, static_cast<int32_t>(port));
-      claimedControllers[claimedCount++] = fallbackInstance;
-    }
+  }
+  for (int32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
+    if (!desired[port]) continue;
+    auto* pad = g_GameControllers.find(desired[port])->second.m_controller;
+    if (SDL_GetGamepadPlayerIndex(pad) != port) SDL_SetGamepadPlayerIndex(pad, port);
   }
 }
 } // namespace
@@ -403,6 +407,13 @@ SDL_JoystickID add_controller(SDL_JoystickID which) noexcept {
   }
 
   return -1;
+}
+
+void latch_button_down(Uint32 instance, Uint8 button) noexcept {
+  if (auto it = g_GameControllers.find(instance); it != g_GameControllers.end() && button < 64) {
+    it->second.m_buttons.pressed |= uint64_t{1} << button;
+    it->second.m_pressedLatchNs = SDL_GetTicksNS();
+  }
 }
 
 void remove_controller(Uint32 instance) noexcept {
@@ -493,6 +504,47 @@ void persist_controller_for_player(uint32_t player, const GameController* contro
   save_port_preferences();
 }
 
+#ifdef _WIN32
+namespace {
+// mp6: SDL's HIDAPI listens to every device interface class Windows announces
+// (DEVICE_NOTIFY_ALL_INTERFACE_CLASSES) and answers each arrival or removal
+// by enumerating every HID and USB device (cfgmgr32, and SetupAPI through
+// libusb) on the thread that pumps events, which is the game thread: 20-150 ms
+// a time. Network media devices (SWD\DAFUPnPProvider) dropping off and on made
+// two bursts of such hitches in one play session. Only a HID or USB device
+// interface can be a controller, so the others never reach SDL's counter.
+WNDPROC g_hidapiDetectProc = nullptr;
+
+LRESULT CALLBACK hidapi_detect_filter(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+  static constexpr GUID kHid = {0x4D1E55B2, 0xF16F, 0x11CF, {0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30}};
+  static constexpr GUID kUsbDevice = {0xA5DCBF10, 0x6530, 0x11D2, {0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED}};
+  if (message == WM_DEVICECHANGE && (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE) &&
+      lParam != 0 && reinterpret_cast<const DEV_BROADCAST_HDR*>(lParam)->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE) {
+    const GUID& cls = reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_A*>(lParam)->dbcc_classguid;
+    if (!IsEqualGUID(cls, kHid) && !IsEqualGUID(cls, kUsbDevice)) {
+      return TRUE;
+    }
+  }
+  return CallWindowProcA(g_hidapiDetectProc, hwnd, message, wParam, lParam);
+}
+
+// SDL_Init(SDL_INIT_JOYSTICK) creates the window on this thread.
+void filter_hidapi_device_changes() {
+  HWND hwnd = nullptr;
+  while ((hwnd = FindWindowExA(HWND_MESSAGE, hwnd, "SDL_HIDAPI_DEVICE_DETECTION", nullptr)) != nullptr) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == GetCurrentProcessId()) {
+      g_hidapiDetectProc = reinterpret_cast<WNDPROC>(
+          SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(hidapi_detect_filter)));
+      return;
+    }
+  }
+  Log.warn("SDL's HIDAPI device-change window not found; every device change will rescan controllers");
+}
+} // namespace
+#endif
+
 void initialize() noexcept {
   if (background_qa()) {
     Log.info("{}", background_qa_marker);
@@ -511,6 +563,9 @@ void initialize() noexcept {
 #endif
   ASSERT(SDL_Init(haptic | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_SENSOR),
          "Failed to initialize SDL subsystems: {}", SDL_GetError());
+#ifdef _WIN32
+  filter_hidapi_device_changes();
+#endif
 }
 
 struct MouseScrollStatus {

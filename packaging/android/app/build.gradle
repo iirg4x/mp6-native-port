@@ -20,9 +20,11 @@ def syncMp6Assets = tasks.register('syncMp6Assets', Sync) {
     from(new File(mp6RepoDir, 'res')) {
         into 'res'
         exclude '**/.DS_Store'
+        exclude 'rml/console.rcss', 'rml/stats.rcss', 'menu/README.md'
     }
     into mp6GeneratedAssetsDir
 }
+
 
 // versionCode must be monotonic across releases and independent of Git history
 // depth (shallow/source-archive builds cannot safely derive it from rev-list).
@@ -75,7 +77,8 @@ android {
             minifyEnabled false
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'player-rules.pro'
         }
     }
 
@@ -83,6 +86,13 @@ android {
         main {
             // A4: launcher resources (see syncMp6Assets above).
             assets.srcDirs = [mp6GeneratedAssetsDir]
+        }
+        // Release never inherits a developer manifest, even after a debug build.
+        release {
+            java.srcDirs += ['src/player/java']
+        }
+        debug {
+            java.srcDirs += ['src/player/java']
         }
     }
 
@@ -111,8 +121,8 @@ android {
     lint {
         abortOnError true
         checkReleaseBuilds true
-        // Reviewed snapshot of inherited SDL Android glue findings. New or
-        // moved issues remain fatal; regenerate only after code review.
+        // Four existing manifest compatibility warnings only. No Java
+        // findings or permission errors are allowed in the baseline.
         baseline = file('lint-baseline.xml')
     }
 }

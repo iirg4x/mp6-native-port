@@ -1,0 +1,5 @@
+--- a/include/REL/m673DLL/scene_model.h
++++ b/include/REL/m673DLL/scene_model.h
+@@ -13 +13 @@
+-    std::auto_ptr<OwnedModel> model; // Owns the model drawn by the scene object.
++    std::unique_ptr<OwnedModel> model; // Owns the model drawn by the scene object.

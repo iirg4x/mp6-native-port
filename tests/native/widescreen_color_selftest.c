@@ -4,6 +4,7 @@
 #include <string.h>
 #include "game/hu3d.h"
 #include "mp6_widescreen.h"
+#include "mp6_rt_scene.h"
 #include "edge_types.inc"
 
 static HU3D_MODEL models[HU3D_MODEL_MAX];
@@ -31,6 +32,14 @@ static MP6WSExtendEntry *mp6_ws_extend_find(HSF_OBJECT *o) { return entry.obj ==
 static MP6WSExtendEntry *mp6_ws_extend_alloc(void) { return &entry; }
 static void mp6_ws_extend_refuse(const char *name, const char *why) { ++refused; }
 #include "color_subject.inc"
+
+/* The growth step initializes cacheable edges before building their lists. */
+static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)
+{
+    assert(mp6_ws_fixed_rim(e));
+    if (e->mode == MP6_WS_EXTEND_WATER_SHEET) mp6_ws_water_sheet_apply(e, k);
+    else mp6_ws_extend_edge_apply(e, k);
+}
 
 static void reset(int axis)
 {

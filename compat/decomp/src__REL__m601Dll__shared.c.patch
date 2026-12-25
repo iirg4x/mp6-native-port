@@ -1,0 +1,16 @@
+--- a/src/REL/m601Dll/shared.c
++++ b/src/REL/m601Dll/shared.c
+@@ -17,0 +18 @@
++#include "mp6_widescreen.h"
+@@ -1504,0 +1506 @@
++            GXEnd();
+@@ -1532,0 +1535 @@
++    GXEnd();
+@@ -1546,0 +1550 @@
++    GXEnd();
+@@ -1602,0 +1607 @@
++        GXEnd();
+@@ -1679,0 +1685,3 @@
++    /* Widescreen: a wide view looks over the low side walls of the pit;
++     * build them on upward. */
++    mp6_widescreen_extend_edge_span(obj->mdlId[modelNo], "wall", 1, 467.5722f, 3200.0f);

@@ -1,0 +1,19 @@
+--- a/src/REL/actmanDLL/actman.c
++++ b/src/REL/actmanDLL/actman.c
+@@ -28,2 +28,1 @@
+-/* Player objects created for the scene; player zero drives the camera, and the winner hook passes
+- * its model ID as fn_8005C2C8's character number. */
++/* Player zero drives the camera and plays the win motion. */
+@@ -174,3 +173,2 @@
+-/* MG sequence winner hook: on frame one, create player zero's win motion, pass its model ID as
+- * fn_8005C2C8's character number, and place its model at lbl_80266A4C; on other frames, set its
+- * model Y position to lbl_80266A4C.y plus twice the frame number. */
++/* Position the winner by model ID. The motion API indexes CharWork by character
++ * number instead. The ground takes model slot zero before the players load. */
+@@ -182,1 +180,1 @@
+-        fn_8005C2C8(lbl_1_bss_4[0]->actor->mdlId, motId, 0, 5, (1 << 30) | (1 << 0));
++        fn_8005C2C8(lbl_1_bss_4[0]->charNo, motId, 0, 5, (1 << 30) | (1 << 0));
+@@ -203,0 +202,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

@@ -1,0 +1,5 @@
+--- a/include/REL/m634DLL/motion_effect.h
++++ b/include/REL/m634DLL/motion_effect.h
+@@ -40 +40 @@
+-    std::vector<MotionRecord> motions;
++    RelVector<MotionRecord> motions;

@@ -6,7 +6,8 @@
 
 #include "ui.hpp"
 
-#include <fmt/format.h>
+#include "settings_options.hpp"
+#include "../../audio/menu_sfx.hpp"
 #include <utility>
 
 /* SAVESTATE CARVE-OUT: host-owned statics (RmlUi document
@@ -16,192 +17,74 @@
  * branch would silently uncarve the TU). See mp6_host_section.h. */
 #include "mp6_host_section.h"
 
-
 namespace mp6::ui {
-namespace {
 
-    Rml::Element *createRoot(Rml::Element *parent)
-    {
-        auto *doc = parent->GetOwnerDocument();
-        auto elem = doc->CreateElement("select-button");
-        return parent->AppendChild(std::move(elem));
-    }
-
-} // namespace
-
-SelectButton::SelectButton(Rml::Element *parent, Props props)
-    : FluentComponent(createRoot(parent))
+SelectButton::SelectButton(Rml::Element *parent, Rml::String key)
+    : FluentComponent(append(parent, "select-button")), mKey(std::move(key))
 {
-    if (parent->Closest("window.party-settings")) {
-        auto *star = append(mRoot, "focus-star");
-        star->SetInnerRML("<story-shape kind=\"star\"/>");
-    }
-    mKeyElem = append(mRoot, "key");
-    mIconElem = append(mRoot, "icon");
-    if (parent->Closest(".storybook")) {
-        auto *left = append(mRoot, "choice-step");
-        left->SetAttribute("data-step", -1);
-        left->SetInnerRML("<span>&#x2039;</span>");
-        left->SetAttribute("aria-label", "Previous value");
-    }
-    mValueElem = append(mRoot, "value");
-    if (parent->Closest(".storybook")) {
-        auto *right = append(mRoot, "choice-step");
-        right->SetAttribute("data-step", 1);
-        right->SetInnerRML("<span>&#x203a;</span>");
-        right->SetAttribute("aria-label", "Next value");
-    }
-    if (parent->Closest("window.party-settings") && props.submit) {
-        auto *arrow = append(mRoot, "icon");
-        arrow->SetClass("choice-arrow", true);
-        arrow->SetInnerRML("&#xe5cc;");
-    }
-    update_props(std::move(props));
-    on_nav_command([this](Rml::Event &event, NavCommand cmd) {
-        if (cmd == NavCommand::Confirm && event.GetId() == Rml::EventId::Click) {
-            // RmlUi's Closest searches ancestors only. Native mesh hit-testing
-            // dispatches on the arrow itself, rather than its printed span.
-            auto *target = event.GetTargetElement();
-            if (auto *step = target->GetTagName()=="choice-step" ? target : target->Closest("choice-step"))
-                cmd = step->GetAttribute<int>("data-step", 1) < 0 ? NavCommand::Left : NavCommand::Right;
-        }
-        return handle_nav_command(cmd);
-    });
-    listen(Rml::EventId::Mouseover, [this](Rml::Event &) {
-        if (!disabled() && !mRoot->IsPseudoClassSet("focus")) mRoot->Focus();
-    });
+    mRoot->SetAttribute("aria-label", mKey);
+    append(mRoot, "key")->SetInnerRML(escape(mKey));
+    mValueElement = append(mRoot, "value");
+    on_nav_command([this](Rml::Event &, NavCommand cmd) { return handle_nav_command(cmd); });
 }
 
-bool SelectButton::modified() const
+void SelectButton::step(int direction)
 {
-    return mProps.modified;
-}
-
-void SelectButton::set_modified(bool value)
-{
-    if (mProps.modified != value) {
-        mValueElem->SetClass("modified", value);
-        if (value && !mRoot->Closest("window.party-settings")) {
-            mValueElem->SetInnerRML(fmt::format("•&nbsp;{}", escape(mProps.value)));
-        }
-        else {
-            mValueElem->SetInnerRML(escape(mProps.value));
-        }
-        mProps.modified = value;
-    }
-}
-
-void SelectButton::set_value_label(const Rml::String &value)
-{
-    if (mProps.value != value) {
-        if (mProps.modified && !mRoot->Closest("window.party-settings")) {
-            mValueElem->SetInnerRML(fmt::format("•&nbsp;{}", escape(value)));
-        }
-        else {
-            mValueElem->SetInnerRML(escape(value));
-        }
-        mProps.value = value;
-    }
-}
-
-SelectButton &SelectButton::on_pressed(SelectButtonCallback callback)
-{
-    if (!callback) {
-        return *this;
-    }
-    listen(Rml::EventId::Submit, [this, callback = std::move(callback)](Rml::Event &event) {
-        if (!disabled() && event.GetTargetElement() == mRoot) {
-            callback();
-            event.StopPropagation();
-        }
-    });
-    return *this;
-}
-
-void SelectButton::update_props(Props props)
-{
-    if (mProps.key != props.key) {
-        mKeyElem->SetInnerRML(escape(props.key));
-    }
-    if (mProps.icon != props.icon) {
-        Rml::StringList iconClasses;
-        Rml::StringUtilities::ExpandString(iconClasses, mIconElem->GetClassNames(), ' ', true);
-        for (const auto &className : iconClasses) {
-            mIconElem->SetClass(className, false);
-        }
-        if (!props.icon.empty()) {
-            mIconElem->SetClass(props.icon, true);
-        }
-    }
-    set_value_label(props.value);
-    set_modified(props.modified);
-    mProps = std::move(props);
-}
-
-bool SelectButton::handle_nav_command(NavCommand cmd)
-{
-    // The storybook keeps choices inline. A/Enter advances the same value as
-    // the right arrow; never summon the legacy detail pane over the preview.
-    if (cmd == NavCommand::Confirm && mRoot->Closest(".native-storybook")) {
-        if (mStep && can_step(1)) mStep(1);
-        return true;
-    }
-    if (mStep && (cmd == NavCommand::Left || cmd == NavCommand::Right)) {
-        const int direction=cmd == NavCommand::Right ? 1 : -1;
-        if (can_step(direction)) mStep(direction);
-        return true;
-    }
-    if (cmd == NavCommand::Confirm && mProps.submit) {
-        mRoot->DispatchEvent(Rml::EventId::Submit, {});
-        return true;
-    }
-    return false;
+    if (!disabled() && (direction == -1 || direction == 1))
+        handle_nav_command(direction < 0 ? NavCommand::Left : NavCommand::Right);
 }
 
 void SelectButton::update()
 {
-    mRoot->SetAttribute("data-can-left",can_step(-1));
-    mRoot->SetAttribute("data-can-right",can_step(1));
-    for(int i=0;i<mRoot->GetNumChildren();++i) {
-        auto *child=mRoot->GetChild(i);
-        if(child->GetTagName()!="choice-step")continue;
-        const bool available=can_step(child->GetAttribute<int>("data-step",1));
-        child->SetPseudoClass("disabled",!available);
-        child->SetAttribute("aria-disabled",available?"false":"true");
-    }
-    FluentComponent::update();
-}
-
-void BaseControlledSelectButton::update()
-{
     set_disabled(disabled());
-    set_value_label(format_value());
-    set_modified(modified());
-    SelectButton::update();
+    const auto next = format_value();
+    if (mValue != next) {
+        mValue = next;
+        mRoot->SetAttribute("aria-valuetext", mValue);
+        mValueElement->SetInnerRML(escape(mValue));
+    }
+    mValueElement->SetClass("modified", modified());
+    mRoot->SetAttribute("data-can-left", can_step(-1));
+    mRoot->SetAttribute("data-can-right", can_step(1));
 }
 
-bool ControlledSelectButton::modified() const
+ControlledSelectButton::ControlledSelectButton(Rml::Element *parent, Props props)
+    : SelectButton(parent, std::move(props.key)), mGetValue(std::move(props.getValue)),
+      mIsDisabled(std::move(props.isDisabled)), mIsModified(std::move(props.isModified))
 {
-    if (mIsModified) {
-        return mIsModified();
-    }
-    return BaseControlledSelectButton::modified();
 }
 
-bool ControlledSelectButton::disabled() const
+bool ControlledSelectButton::modified() const { return mIsModified && mIsModified(); }
+bool ControlledSelectButton::disabled() const { return mIsDisabled && mIsDisabled(); }
+Rml::String ControlledSelectButton::format_value() const { return mGetValue ? mGetValue() : ""; }
+
+bool ControlledSelectButton::can_step(int direction) const
 {
-    if (mIsDisabled) {
-        return mIsDisabled();
-    }
-    return BaseControlledSelectButton::disabled();
+    if (disabled()) return false;
+    return mCanStep ? mCanStep(direction) : mDetails && mDetails->can_step(direction);
 }
 
-Rml::String ControlledSelectButton::format_value()
+Rml::String ControlledSelectButton::step_label(int direction) const
 {
-    if (!mGetValue) {
-        return "";
-    }
-    return mGetValue();
+    return mDetails ? mDetails->step_label(direction) : "";
+}
+
+bool ControlledSelectButton::reset()
+{
+    if (!mDetails || disabled()) return false;
+    return mReset ? mReset() : mDetails->reset();
+}
+
+bool ControlledSelectButton::handle_nav_command(NavCommand cmd)
+{
+    if (cmd != NavCommand::Left && cmd != NavCommand::Right && cmd != NavCommand::Confirm)
+        return false;
+    // A/Enter advances the same inline choice as Right. Reaching either end
+    // consumes the command so navigation never falls through to the window.
+    const int direction = cmd == NavCommand::Left ? -1 : 1;
+    if (mDetails && can_step(direction) && mDetails->step(direction))
+        audio::play_menu_sound(audio::MenuSound::Confirm);
+    return true;
 }
 
 } // namespace mp6::ui

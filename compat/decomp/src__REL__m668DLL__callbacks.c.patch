@@ -1,0 +1,94 @@
+--- a/src/REL/m668DLL/callbacks.c
++++ b/src/REL/m668DLL/callbacks.c
+@@ -2,0 +3,3 @@
++#include "mp6_widescreen.h"
++#include "mp6_raytracing.h"
++#include <string.h>
+@@ -260 +263 @@
+-        lbl_1_bss_2C[objIndex] = fn_1_178(30, 84U, fn_1_494C);
++        lbl_1_bss_2C[objIndex] = fn_1_178(30, sizeof(M668PlayerWork), fn_1_494C);
+@@ -397,2 +400,2 @@
+-    GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-    GXSetScissor(0U, 0U, 640U, 480U);
++    GXSetViewport(0.0f, 0.0f, mp6_widescreen_render_width(), 480.0f, 0.0f, 1.0f);
++    GXSetScissor(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -433,0 +437 @@
++    GXEnd();
+@@ -450 +454 @@
+-    GXSetTexCopySrc(0U, 0U, 640U, 480U);
++    GXSetTexCopySrc(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -453,2 +457,2 @@
+-    GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-    GXSetScissor(0U, 0U, 640U, 480U);
++    GXSetViewport(0.0f, 0.0f, mp6_widescreen_render_width(), 480.0f, 0.0f, 1.0f);
++    GXSetScissor(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -495,0 +500 @@
++    GXEnd();
+@@ -518,0 +524 @@
++    GXEnd();
+@@ -534,2 +540,2 @@
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-        GXSetScissor(0U, 0U, 640U, 480U);
++        GXSetViewport(0.0f, 0.0f, mp6_widescreen_render_width(), 480.0f, 0.0f, 1.0f);
++        GXSetScissor(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -577 +583 @@
+-                       640.0);
++                       mp6_widescreen_render_width());
+@@ -607 +613,10 @@
+-    }
++        GXEnd();
++    }
++}
++
++
++/* Surrounding scenery only. The pillar and both playable platforms keep
++ * their native shape; nami's separate platform-contact rings are protected. */
++static int mp6_m668_wide_cave(const char *name)
++{
++    return !strcmp(name, "iwa");
+@@ -629,0 +645 @@
++    mp6_widescreen_extrude_model_selective_horizontal(work->sceneModel[0], mp6_m668_wide_cave);
+@@ -637,0 +654 @@
++    mp6_widescreen_extend_sides(work->actorModel[0], "yougan", 1);
+@@ -645,0 +663 @@
++    mp6_widescreen_extend_sides(work->actorModel[1], "yougan_b", 0);
+@@ -668,0 +687,3 @@
++    mp6_widescreen_extrude_outer_components(work->effect[0].model, "nami", 910.0f);
++    mp6_widescreen_pair_rigid_components(work->sceneModel[0], "iwa",
++        work->effect[0].model, "nami", 500.0f);
+@@ -721,0 +743 @@
++    f32 halfWidth;
+@@ -724 +746,7 @@
+-    GXSetTexCopySrc(0U, 0U, 640U, 480U);
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++    /* Heat shimmer samples the finished arena. Capturing the unlit
++     * floor here would erase the bar shadow inside each moving quad. */
++    if (mp6_rt_active())
++        mp6_ao_camera_end(Hu3DCameraNo);
++#endif
++    GXSetTexCopySrc(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -727 +755 @@
+-    GXSetViewport(0.0f, 0.0f, 640.0f,
++    GXSetViewport(0.0f, 0.0f, mp6_widescreen_render_width(),
+@@ -729 +757 @@
+-    GXSetScissor(0U, 0U, 640U, 480U);
++    GXSetScissor(0U, 0U, mp6_widescreen_render_width(), 480U);
+@@ -782,0 +811 @@
++        halfWidth = particleSize / mp6_widescreen_scale_factor();
+@@ -795 +824 @@
+-        texOffset.x = lbl_1_bss_40[i].x;
++        texOffset.x = lbl_1_bss_40[i].x / mp6_widescreen_scale_factor();
+@@ -800 +829 @@
+-        GXPosition3f32(particleX + particleSize, particleY, 0.0f);
++        GXPosition3f32(particleX + halfWidth, particleY, 0.0f);
+@@ -802,2 +831,2 @@
+-        GXTexCoord2f32(texOffset.x + (particleX + particleSize), particleY + texOffset.y);
+-        GXPosition3f32(particleX + particleSize, particleY + particleSize, 0.0f);
++        GXTexCoord2f32(texOffset.x + (particleX + halfWidth), particleY + texOffset.y);
++        GXPosition3f32(particleX + halfWidth, particleY + particleSize, 0.0f);
+@@ -805,2 +834 @@
+-        GXTexCoord2f32(texOffset.x + (particleX + particleSize),
+-                       texOffset.y + (particleY + particleSize));
++        GXTexCoord2f32(texOffset.x + (particleX + halfWidth), texOffset.y + (particleY + particleSize));
+@@ -811,0 +840 @@
++    GXEnd();

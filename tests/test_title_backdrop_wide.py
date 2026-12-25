@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class TitleBackdropWide(unittest.TestCase):
     def test_title_backdrops_scale_proportionally_without_mirror_folds(self):
-        patch = (ROOT / 'compat/decomp/src/REL/bootDll/boot.c.patch').read_text(encoding='utf-8')
+        patch = (ROOT / 'compat/decomp/src__REL__bootDll__boot.c.patch').read_text(encoding='utf-8')
         added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+'))
         self.assertNotIn('mp6_widescreen_extend_mirror(TitleMdlId[2]', added)
         self.assertIn('mp6_widescreen_scale_backdrop(TitleMdlId[2], "grid5", 0);', added)

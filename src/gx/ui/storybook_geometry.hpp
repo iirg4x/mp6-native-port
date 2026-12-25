@@ -167,8 +167,9 @@ inline float host_spring(float phase) {
 
 // Tabs rise in a relaxed left-to-right cascade, with each spring starting 100ms
 // after the previous one. Position only: lettering and silhouettes never squash.
+inline constexpr float chapter_stagger = .10f, chapter_duration = .48f;
 inline float chapter_tab_offset(float elapsed,int index) {
-    const float phase=std::clamp((elapsed-index*.10f)/.48f,0.f,1.f);
+    const float phase=std::clamp((elapsed-index*chapter_stagger)/chapter_duration,0.f,1.f);
     if(phase<=0)return 112;
     if(phase>=1)return 0;
     const float remaining=1-phase;

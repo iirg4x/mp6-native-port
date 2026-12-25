@@ -1,0 +1,185 @@
+--- a/src/REL/m642dll/main.c
++++ b/src/REL/m642dll/main.c
+@@ -3,0 +4 @@
++#include <stdlib.h>
+@@ -99 +100 @@
+-        return;
++        return 0;
+@@ -103,0 +105 @@
++void *fn_1_A0(s32 priority, u32 bytes, void (*update)(OMOBJ *));
+@@ -330 +332 @@
+-        return;
++        return FALSE;
+@@ -348,3 +350,3 @@
+-        team = (s32) lbl_1_bss_18->players[team][lbl_1_bss_18->active];
+-    }
+-    return (void *)team;
++        return lbl_1_bss_18->players[team][lbl_1_bss_18->active];
++    }
++    return (void *)(intptr_t)team;
+@@ -364 +366 @@
+-        return;
++        return NULL;
+@@ -368 +370 @@
+-        return;
++        return NULL;
+@@ -478,7 +479,0 @@
+-
+-typedef struct  {
+-    float distance; /* World-space distance from the player to this grid position. */
+-    s32 priority; /* Nearby uncollected-coin count; lower counts sort first. */
+-    float x; /* World-space horizontal coordinate of the empty grid position. */
+-    float y; /* World-space height of the empty grid position. */
+-} M642EmptyCandidate;
+@@ -561,5 +556,7 @@
+-    float horizontalDistance;
+-
+-    firstRow = (5400.0f - position->y) / 200.0f;
+-    firstRow = abs(firstRow);
+-    if (firstRow >= 9) return FALSE;
++    float horizontalDistance, rowOffset;
++
++    if ((u32)team >= 2 || !position || !target || !lbl_1_bss_18) return FALSE;
++    if ((flags & 3) && !lbl_1_bss_2C) return FALSE;
++    rowOffset = (5400.0f - position->y) / 200.0f;
++    if (!(fabsf(rowOffset) < 9.0f)) return FALSE;
++    firstRow = abs((s32)rowOffset);
+@@ -661 +658,2 @@
+-/* Chooses from up to two nearby candidates with the lowest coin counts. */
++/* Empty targets are 100 units apart. A strict 40-unit radius can
++ * contain at most one, so no ranking, sort or random draw is needed. */
+@@ -664,59 +662,22 @@
+-    extern s32 fn_1_1ABC(s32 team, s32 row, s32 column);
+-    M642EmptyCandidate candidates[9];
+-    Vec delta;
+-    M642EmptyCandidate candidateSwap;
+-    s32 firstRow, candidateCount, row, column, candidateIndex, otherIndex, selectedIndex;
+-    BOOL eligible;
+-    M642GridCell *unusedCell;
+-    M642EmptyCandidate *selectedCandidate;
+-
+-    firstRow = (5400.0f - position->y) / 200.0f;
+-    firstRow = abs(firstRow);
+-    if (firstRow >= 9) return FALSE;
+-    candidateCount = 0;
+-    unusedCell = NULL;
+-    for (row = firstRow; row <= firstRow; row++) {
+-        for (column = 0; column < 9; column++) {
+-            M642GridCell *cell = lbl_1_bss_18->grid[team][row][column];
+-            if (!cell) {
+-                eligible = TRUE;
+-            } else if (cell->flags & 4) {
+-                eligible = TRUE;
+-            }
+-            /* A first cell with bit 4 clear leaves eligible uninitialized. A missing cell
+-             * or one with bit 4 set makes it true for the remaining columns. */
+-            if (eligible) {
+-                candidates[candidateCount].x = 50.0f + (-450.0f + 100.0f * column);
+-                candidates[candidateCount].y = 5400.0f - 200.0f * row - 100.0f;
+-                candidates[candidateCount].priority = fn_1_1ABC(team, row, column);
+-                delta.x = candidates[candidateCount].x - position->x;
+-                delta.y = candidates[candidateCount].y - position->y;
+-                candidates[candidateCount].distance = sqrtf(delta.x * delta.x + delta.y * delta.y);
+-                if (candidates[candidateCount].distance < 40.0f) candidateCount++;
+-            }
+-        }
+-        if (candidateCount != 0) break;
+-    }
+-    for (candidateIndex = 0; candidateIndex < candidateCount; candidateIndex++) {
+-        for (otherIndex = candidateIndex + 1; otherIndex < candidateCount; otherIndex++) {
+-            eligible = FALSE;
+-            if (candidates[candidateIndex].priority > candidates[otherIndex].priority)
+-                eligible = TRUE;
+-            if (eligible) {
+-                candidateSwap = candidates[candidateIndex];
+-                candidates[candidateIndex] = candidates[otherIndex];
+-                candidates[otherIndex] = candidateSwap;
+-            }
+-        }
+-    }
+-    if (candidateCount == 0) return FALSE;
+-    if (candidateCount == 1) {
+-        selectedCandidate = candidates;
+-    } else {
+-        selectedIndex = frandmod(2);
+-        selectedCandidate = &candidates[selectedIndex];
+-    }
+-    target->x = selectedCandidate->x;
+-    target->y = selectedCandidate->y;
+-    target->z = 0.0f;
+-    return TRUE;
++    s32 row, column;
++    float rowOffset, x, y, dx, dy;
++    if ((u32)team >= 2 || !position || !target || !lbl_1_bss_18) return FALSE;
++    rowOffset = (5400.0f - position->y) / 200.0f;
++    if (!(fabsf(rowOffset) < 9.0f)) return FALSE;
++    row = abs((s32)rowOffset);
++    y = 5300.0f - 200.0f * row;
++    dy = y - position->y;
++    if (fabsf(dy) >= 40.0f) return FALSE;
++    for (column = 0; column < 9; column++) {
++        M642GridCell *cell;
++        x = -400.0f + 100.0f * column;
++        dx = x - position->x;
++        if (!(dx*dx + dy*dy < 1600.0f)) continue;
++        cell = lbl_1_bss_18->grid[team][row][column];
++        if (cell && !(cell->flags & 4)) return FALSE;
++        target->x = x;
++        target->y = y;
++        target->z = 0.0f;
++        return TRUE;
++    }
++    return FALSE;
+@@ -1133,3 +1094,3 @@
+-    lbl_1_bss_14 = fn_1_A0(10, 72, fn_1_42D0);
+-    lbl_1_bss_10 = fn_1_A0(10, 8, fn_1_4C60);
+-    lbl_1_bss_18 = fn_1_A0(10, 7916, fn_1_4EC4);
++    lbl_1_bss_14 = fn_1_A0(10, sizeof(M642RoundControl), fn_1_42D0);
++    lbl_1_bss_10 = fn_1_A0(10, 2 * sizeof(void *), fn_1_4C60);
++    lbl_1_bss_18 = fn_1_A0(10, sizeof(M642GridWork), fn_1_4EC4);
+@@ -1138 +1099 @@
+-        lbl_1_bss_1C[playerIndex] = fn_1_A0(20, 144, fn_1_51D4);
++        lbl_1_bss_1C[playerIndex] = fn_1_A0(20, sizeof(M642PlayerWork), fn_1_51D4);
+@@ -1142,2 +1103,2 @@
+-    lbl_1_bss_C = fn_1_A0(10, 4120, fn_1_7558);
+-    lbl_1_bss_8 = fn_1_A0(10, 8, fn_1_4E5C);
++    lbl_1_bss_C = fn_1_A0(10, sizeof(M642EffectWork), fn_1_7558);
++    lbl_1_bss_8 = fn_1_A0(10, 2 * sizeof(void *), fn_1_4E5C);
+@@ -1690,0 +1652 @@
++void *fn_1_8618(void *buffer, s32 bytes, s32 itemBytes);
+@@ -1698,2 +1660,4 @@
+-    work->pools[0] = fn_1_8618(&work->cellStorage[0], 3600, 48);
+-    work->pools[1] = fn_1_8618(&work->cellStorage[1], 3600, 48);
++    work->pools[0] = fn_1_8618((u8 *)&work->cellStorage[0], sizeof(work->cellStorage[0]),
++                                  sizeof(M642GridCell));
++    work->pools[1] = fn_1_8618((u8 *)&work->cellStorage[1], sizeof(work->cellStorage[1]),
++                                  sizeof(M642GridCell));
+@@ -1720,2 +1684,2 @@
+-extern float fn_1_2A38(const Vec *first, const Vec *second, float height);
+-extern void fn_1_2B28(s32 team, float scale, Vec *position, float yScale);
++extern f32 fn_1_2A38(const HuVecF *previousPosition, const HuVecF *currentPosition, f32 targetY);
++extern void fn_1_2B28(s32 team, f32 size, Vec *origin, f32 heightScale);
+@@ -1892 +1856 @@
+-extern f32 fn_1_320(Vec *direction);
++extern f32 fn_1_320(HuVecF *direction);
+@@ -2011 +1975 @@
+-        effect = (s32)fn_1_30EC(work->team, &position);
++        effect = (s32)(intptr_t)fn_1_30EC(work->team, &position);
+@@ -2092,2 +2056,2 @@
+-extern float fn_1_320(Vec *direction);
+-extern float fn_1_378(float start, float end, float t);
++extern f32 fn_1_320(HuVecF *direction);
++extern f32 fn_1_378(f32 start, f32 end, f32 blend);
+@@ -2417,6 +2381,6 @@
+-    s16 *playerState = object->data;
+-
+-    if (playerState[54] != 0) {
+-        playerState[54]--;
+-    }
+-    switch (playerState[53]) {
++    M642PlayerWork *playerState = object->data;
++
++    if (playerState->aiFrames != 0) {
++        playerState->aiFrames--;
++    }
++    switch (playerState->aiState) {

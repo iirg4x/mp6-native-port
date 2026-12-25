@@ -1,0 +1,4 @@
+--- a/include/REL/m652DLL/player_work.h
++++ b/include/REL/m652DLL/player_work.h
+@@ -24,0 +25 @@
++    MP6_REL_ALLOCATORS

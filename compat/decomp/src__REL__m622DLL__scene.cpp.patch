@@ -1,0 +1,192 @@
+--- a/src/REL/m622DLL/scene.cpp
++++ b/src/REL/m622DLL/scene.cpp
+@@ -7,0 +8,2 @@
++#include "mp6_widescreen.h"
++#include <string.h>
+@@ -111,0 +114,25 @@
++
++    /* Widescreen: boxes are made at x = -730 and removed past x = 550 with
++     * whatever came out of them, both outside a 4:3 frame and inside a wide
++     * one. Stand-ins carry them across the margins: two sets ride in ahead of
++     * each row's next boxes, and two per row ride out with what the belt
++     * carries off. Made at every aspect, so model numbering never depends on
++     * it. */
++    const OwnedModel *sources[5] = { &model0, &model1, &model3, &model6, &model4 };
++    for (s32 row = 0; row < 4; row++) {
++        for (s32 set = 0; set < 2; set++) {
++            for (s32 part = 0; part < 5; part++) {
++                OwnedModel *leaving = wideLeaving[row][set].models[part] = new OwnedModel(*sources[part]);
++                fn_80026B8C(*leaving, 2);
++                fn_800269E8(*leaving, 0x4000 | 1);
++                if (part < 2) {
++                    OwnedModel *arriving = wideArriving[set][row][part] = new OwnedModel(*sources[part]);
++                    fn_80026B8C(*arriving, 2);
++                    fn_800269E8(*arriving, 0x4000 | 1);
++                }
++            }
++            wideLeaving[row][set].state = 0;
++        }
++        wideLeavingBoxed[row] = 0;
++        wideLeavingSlot[row] = -1;
++    }
+@@ -138,0 +166,10 @@
++    for (s32 row = 0; row < 4; row++) {
++        for (s32 set = 0; set < 2; set++) {
++            for (s32 part = 0; part < 5; part++) {
++                delete wideLeaving[row][set].models[part];
++                if (part < 2) {
++                    delete wideArriving[set][row][part];
++                }
++            }
++        }
++    }
+@@ -229,0 +267,94 @@
++/* The parts of the stage that make up the rails along the belts. */
++static int wideRail(const char *name)
++{
++    static const char *const parts[] = { "hontai", "chontai", "sasae", "hosi", "kage1" };
++    for (u32 part = 0; part < sizeof(parts) / sizeof(parts[0]); part++) {
++        if (strcmp(name, parts[part]) == 0) {
++            return 1;
++        }
++    }
++    return strncmp(name, "haguruma", 8) == 0;
++}
++
++/* A row's tray has just been removed at the right: a stand-in takes over where it was. */
++void SceneOwner::wideLeave(s32 row, f32 x)
++{
++    wideLeavingSlot[row] = -1;
++    for (s32 slot = 0; slot < 2; slot++) {
++        WideLeaving &leaving = wideLeaving[row][slot];
++        if (leaving.state == 0) {
++            leaving.state = 2;
++            leaving.x = x;
++            leaving.shown = wideLeavingBoxed[row] | 2;
++            wideLeavingSlot[row] = slot;
++            break;
++        }
++    }
++    wideLeavingBoxed[row] = 0;
++}
++
++/* The same for what came out of the box and rode on with the tray, removed the same tick. */
++void SceneOwner::wideLeaveItem(s32 row, s32 item, s16 itemModel, f32 y, f32 scale)
++{
++    if (wideLeavingSlot[row] < 0 || wideLeaving[row][wideLeavingSlot[row]].state != 2) {
++        return;
++    }
++    WideLeaving &leaving = wideLeaving[row][wideLeavingSlot[row]];
++    OwnedModel *model = leaving.models[2 + item];
++    leaving.shown |= 4 << item;
++    leaving.itemY = y;
++    model->setUniformScale(scale);
++    lbl_802C01C8[*model].motWork = lbl_802C01C8[itemModel].motWork;
++    lbl_802C01C8[*model].motAttr = lbl_802C01C8[itemModel].motAttr;
++}
++
++/* Places the stand-ins. Reads the belt's state and changes none of it. */
++void SceneOwner::wideUpdate()
++{
++    bool wide = mp6_widescreen_scale_factor() > 1.0f;
++    bool moving = phaseStarted != 0 && lbl_1_bss_AC > 0.0f;
++
++    for (s32 row = 0; row < 4; row++) {
++        Vec position = {0.0f, 60.0f, (f32)((row * 0x122) - 0x24E)};
++        /* The belt stops with a stand-in where this row's next box appears;
++         * the rows get their boxes one tick after another. */
++        bool waiting = phaseStarted == 0 || updateCount <= row;
++        s32 made = sceneIndex + (!waiting && updateCount < 4);
++        f32 travelled = moving ? segmentPosition : waiting ? 235.0f : 0.0f;
++
++        for (s32 set = 0; set < 2; set++) {
++            position.x = travelled - 730.0f - 235.0f * (f32)(set + 1);
++            position.y = 60.0f;
++            for (s32 part = 0; part < 2; part++) {
++                OwnedModel *arriving = wideArriving[set][row][part];
++                if (wide && made + set < 0x18) {
++                    arriving->resetAttribute(1);
++                    arriving->setPosition(&position);
++                } else {
++                    arriving->setAttribute(1);
++                }
++            }
++
++            /* A stand-in is gone before the next but one takes its place. */
++            WideLeaving &leaving = wideLeaving[row][set];
++            if (leaving.state == 1) {
++                leaving.x += lbl_1_bss_AC;
++            }
++            if (leaving.state != 0) {
++                leaving.state = leaving.x > 990.0f ? 0 : 1;
++            }
++            position.x = leaving.x;
++            for (s32 part = 0; part < 5; part++) {
++                OwnedModel *model = leaving.models[part];
++                if (wide && leaving.state != 0 && (leaving.shown & (1 << part))) {
++                    position.y = part < 2 ? 60.0f : leaving.itemY;
++                    model->resetAttribute(1);
++                    model->setPosition(&position);
++                } else {
++                    model->setAttribute(1);
++                }
++            }
++        }
++    }
++}
++
+@@ -252,0 +384,7 @@
++
++    /* Widescreen: the belts and their rails end just outside the 4:3 frame.
++     * Both repeat (the belt model is nine 200-unit tiles, a row of rails eight
++     * 200-unit sections), so a copy either side carries them on. */
++    mp6_widescreen_tile_x(model11, 1800.0f, 700.0f);
++    mp6_widescreen_tile_x_meshes(ModelSetupOwner::getChecked().model, 1600.0f, 700.0f, wideRail);
++    wideUpdate();
+@@ -292 +430 @@
+-extern "C" ListRoot<ModelEntry> lbl_1_bss_40;
++extern "C" ListRoot<ModelEntry> &lbl_1_bss_40;
+@@ -336,0 +475 @@
++        SceneOwner::getChecked().wideLeavingBoxed[requestId] = 1; /* PC: still on its tray */
+@@ -465 +604 @@
+-extern "C" ListRoot<ModelPairOwner> lbl_1_bss_54;
++extern "C" ListRoot<ModelPairOwner> &lbl_1_bss_54;
+@@ -525,0 +665 @@
++        SceneOwner::getChecked().wideLeave(requestId, vector.x); /* PC */
+@@ -536 +676 @@
+-extern "C" ListRoot<ModelCameraPlacement> lbl_1_bss_68;
++extern "C" ListRoot<ModelCameraPlacement> &lbl_1_bss_68;
+@@ -584,0 +725,3 @@
++        if (active) { /* PC */
++            SceneOwner::getChecked().wideLeaveItem(mode, 0, model, position.y, modelScale);
++        }
+@@ -619 +762 @@
+-extern "C" ListRoot<ModelPulseOwner> lbl_1_bss_7C;
++extern "C" ListRoot<ModelPulseOwner> &lbl_1_bss_7C;
+@@ -667,0 +811,3 @@
++        if (initialized) { /* PC */
++            SceneOwner::getChecked().wideLeaveItem(requestId, 1, model, position.y, scale);
++        }
+@@ -696 +842 @@
+-extern "C" ListRoot<FourModelOwner> lbl_1_bss_A4;
++extern "C" ListRoot<FourModelOwner> &lbl_1_bss_A4;
+@@ -843 +989 @@
+-extern "C" ListRoot<MovingPair> lbl_1_bss_90;
++extern "C" ListRoot<MovingPair> &lbl_1_bss_90;
+@@ -907,0 +1054,3 @@
++        if (initialized) { /* PC: the taken pair's update, fn_1_4A70, runs this body */
++            SceneOwner::getChecked().wideLeaveItem(requestId, 2, frontModel, position.y, 1.0f);
++        }
+@@ -936,6 +1085,6 @@
+-ListRoot<ModelEntry> lbl_1_bss_40;
+-ListRoot<ModelPairOwner> lbl_1_bss_54;
+-ListRoot<ModelCameraPlacement> lbl_1_bss_68;
+-ListRoot<ModelPulseOwner> lbl_1_bss_7C;
+-ListRoot<MovingPair> lbl_1_bss_90;
+-ListRoot<FourModelOwner> lbl_1_bss_A4;
++MP6_REL_OBJECT(ListRoot<ModelEntry>, lbl_1_bss_40);
++MP6_REL_OBJECT(ListRoot<ModelPairOwner>, lbl_1_bss_54);
++MP6_REL_OBJECT(ListRoot<ModelCameraPlacement>, lbl_1_bss_68);
++MP6_REL_OBJECT(ListRoot<ModelPulseOwner>, lbl_1_bss_7C);
++MP6_REL_OBJECT(ListRoot<MovingPair>, lbl_1_bss_90);
++MP6_REL_OBJECT(ListRoot<FourModelOwner>, lbl_1_bss_A4);

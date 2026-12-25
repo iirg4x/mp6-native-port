@@ -2124,6 +2124,54 @@ TEST_F(GXFifoTest, Scissor_EncodesBpAndDecodesLogicalState) {
   EXPECT_EQ(g_gxState.logicalScissor.height, 240);
 }
 
+TEST_F(GXFifoTest, LogicalScissor_ExtendsBiasedCoordinatesAndRestoresAliases) {
+  const auto check = [&](u32 left, u32 width, bool extended) {
+    GXSetScissor(left, 0, width, 480);
+    u32 x, y, w, h;
+    GXGetScissor(&x, &y, &w, &h);
+    EXPECT_EQ(x, left);
+    EXPECT_EQ(y, 0u);
+    EXPECT_EQ(w, width);
+    EXPECT_EQ(h, 480u);
+    auto bytes = capture_fifo();
+    EXPECT_EQ(has_aurora_cmd(bytes, GX2_SET_LOGICAL_SCISSOR), extended);
+    decode_fifo(bytes);
+    EXPECT_EQ(g_gxState.logicalScissor.x, static_cast<int32_t>(left));
+    EXPECT_EQ(g_gxState.logicalScissor.width, static_cast<int32_t>(width));
+    EXPECT_EQ(g_gxState.logicalScissor.height, 480);
+  };
+  check(0, 1706, false);
+  check(0, 1707, true);
+  check(0, 1920, true);
+  check(0, 2560, true);
+  check(0, 512, false); // Same raw registers as the preceding 2560.
+  check(2048, 512, true);
+  check(0, 512, false);
+  check(0, 8192, true); // No wrap into the register address.
+  check(0, 0, false);
+  check(0, 640, false);
+}
+
+TEST_F(GXFifoTest, LogicalScissor_DisplayListStaysHardwareSized) {
+  GXSetScissor(0, 0, 2560, 480);
+  alignas(32) u8 list[64]{};
+  GXBeginDisplayList(list, sizeof(list));
+  GXSetScissor(0, 0, 1920, 480);
+  GXSetScissor(0, 0, 512, 480);
+  u32 x, y, w, h;
+  GXGetScissor(&x, &y, &w, &h);
+  EXPECT_EQ(w, 512u);
+  u32 count = GXEndDisplayList();
+  ASSERT_EQ(count, 32u);
+  EXPECT_EQ(list[0], 0x61);
+  EXPECT_EQ(list[1], 0x20);
+  EXPECT_EQ(list[5], 0x61);
+  EXPECT_EQ(list[6], 0x21);
+  EXPECT_FALSE(has_aurora_cmd(std::vector<u8>(list, list + count), GX2_SET_LOGICAL_SCISSOR));
+  GXGetScissor(&x, &y, &w, &h);
+  EXPECT_EQ(w, 2560u);
+}
+
 TEST_F(GXFifoTest, GetViewportShadowState) {
   f32 vp[6]{};
 

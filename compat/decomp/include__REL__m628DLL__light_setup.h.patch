@@ -1,0 +1,5 @@
+--- a/include/REL/m628DLL/light_setup.h
++++ b/include/REL/m628DLL/light_setup.h
+@@ -13 +13 @@
+-    LightSetup(s16 *modelId);
++    explicit LightSetup(s16 modelId);

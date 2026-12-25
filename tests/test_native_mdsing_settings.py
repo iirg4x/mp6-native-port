@@ -17,15 +17,15 @@ class NativeMdsingSettings(unittest.TestCase):
         decomp = Path(apply_patches.require_pinned_decomp())
         relative = "src/REL/mdsingdll/mdsing.c"
         source = (decomp / relative).read_text(encoding="utf-8")
-        patch = ROOT / "compat/decomp" / (relative + ".patch")
+        patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
         source = apply_patches.apply_unified_diff(
             source, patch.read_text(encoding="utf-8"), relative
         )
         body = function_body(source, "fn_1_15280")
-        self.assertIn("GwCommon.confSingleDiff", body)
-        self.assertIn("GwCommon.storyMgPack", body)
-        self.assertNotIn("((u8 *) & GwCommon)", body)
-        self.assertEqual(body.count("Hu3DAnimAnimSet("), 2)
+        self.assertIn("lbl_80265E30.confSingleDiff", body)
+        self.assertIn("lbl_80265E30.storyMgPack", body)
+        self.assertNotIn("((u8 *) & lbl_80265E30)", body)
+        self.assertEqual(body.count("fn_80030D50("), 2)
         self.assertEqual(body.count("difficultyCard->animationId[difficultySurface]"), 1)
         self.assertEqual(body.count("packCard->animationId[packSurface]"), 1)
 

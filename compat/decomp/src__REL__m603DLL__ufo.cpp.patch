@@ -1,0 +1,18 @@
+--- a/src/REL/m603DLL/ufo.cpp
++++ b/src/REL/m603DLL/ufo.cpp
+@@ -32,0 +33 @@
++    MP6_REL_ALLOCATORS
+@@ -69,3 +70,3 @@
+-Vec lbl_1_bss_59C[0x21];
+-Vec lbl_1_bss_728[0x21];
+-Vec lbl_1_bss_8B4[0x21];
++Vec lbl_1_bss_59C[0x21] = {};
++Vec lbl_1_bss_728[0x21] = {};
++Vec lbl_1_bss_8B4[0x21] = {};
+@@ -73 +74 @@
+-ListRoot<CameraModelOwner> lbl_1_bss_A50;
++MP6_REL_OBJECT(ListRoot<CameraModelOwner>, lbl_1_bss_A50);
+@@ -556 +557,2 @@
+-}
++    GXEnd();
++}

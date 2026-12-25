@@ -1,0 +1,5 @@
+--- a/src/REL/m636dll/pattern.c
++++ b/src/REL/m636dll/pattern.c
+@@ -10 +10 @@
+-void fn_1_2F10(MGACTOR *actor, int playerSlot)
++void fn_1_2F10(MGACTOR *actor, intptr_t playerSlot)

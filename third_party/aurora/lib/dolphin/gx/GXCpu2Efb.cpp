@@ -2,6 +2,7 @@
 #include "__gx.h"
 
 #include "../../gfx/depth_peek.hpp"
+#include "../../gx/fifo.hpp"
 
 #include <dolphin/gx/GXAurora.h>
 #include <dolphin/gx/GXCpu2Efb.h>
@@ -17,4 +18,5 @@ void GXPeekZ(u16 x, u16 y, u32* z) {
   }
 
   GX_WRITE_AURORA(GX_AURORA_REQUEST_DEPTH_SNAPSHOT);
+  aurora::gx::fifo::note_read();
 }

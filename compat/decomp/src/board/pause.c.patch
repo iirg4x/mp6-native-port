@@ -1,4 +1,0 @@
---- a/src/board/pause.c
-+++ b/src/board/pause.c
-@@ -14,0 +15 @@
-+#include "mp6_widescreen.h" /* widescreen support */

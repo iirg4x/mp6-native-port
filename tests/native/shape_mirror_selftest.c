@@ -130,7 +130,6 @@ static BOOL mp6_ws_extend_grow(HU3D_MODELID modelId, HSF_OBJECT *owner,
  * this fixture but keeping their symbols lets the test compile the real
  * switch instead of a shape-only rewrite. */
 static void mp6_ws_extend_tiles_apply(MP6WSExtendEntry *e, float k) { (void)e; (void)k; }
-static void mp6_ws_extend_mirror_apply(MP6WSExtendEntry *e, float k) { (void)e; (void)k; }
 static void mp6_ws_extend_ring_apply(MP6WSExtendEntry *e, float k) { (void)e; (void)k; }
 static void mp6_ws_extend_pillar_apply(MP6WSExtendEntry *e, float k) { (void)e; (void)k; }
 static void mp6_ws_extend_results_apply(MP6WSExtendEntry *e, float k) { (void)e; (void)k; }

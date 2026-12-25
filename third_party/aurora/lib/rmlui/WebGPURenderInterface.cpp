@@ -12,11 +12,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,6 +51,14 @@ bool resident_geometry_enabled() noexcept {
   return enabled;
 }
 
+bool text_batching_enabled() noexcept {
+  static const bool enabled = [] {
+    const char* value = std::getenv("MP6_RML_TEXT_BATCHES");
+    return value == nullptr || !(value[0] == '0' && value[1] == '\0');
+  }();
+  return enabled;
+}
+
 struct Image {
   std::unique_ptr<uint8_t[]> data;
   size_t size;
@@ -54,12 +66,22 @@ struct Image {
   uint32_t height;
 };
 
+// [MP6] One number for everything a frame signature names by handle: the
+// address of a released object is handed out again, a serial is not.
+static uint64_t next_serial() noexcept {
+  static uint64_t serial = 0;
+  return ++serial;
+}
+
 struct ShaderGeometryData {
+  uint64_t serial = next_serial();
   // RmlUi guarantees that CompileGeometry's vertex span remains immutable and
   // valid until ReleaseGeometry. Keep that large, read-only allocation owned
   // by RmlUi; only indices need normalization into renderer-owned storage.
   Rml::Span<const Rml::Vertex> vertices;
   std::vector<uint32_t> indices;
+  float boundsMin[2] = {0.f, 0.f}; // of the vertex positions, before translation
+  float boundsMax[2] = {0.f, 0.f};
   std::shared_ptr<ResidentGeometry> resident;
   uint32_t lastSeenFrame = 0;
   uint32_t residentPinnedFrame = 0;
@@ -68,6 +90,7 @@ struct ShaderGeometryData {
 };
 
 struct ShaderTextureData {
+  uint64_t serial = next_serial();
   wgpu::Texture m_texture;
   wgpu::TextureView m_textureView;
   std::vector<Rml::byte> m_pendingUpload;
@@ -75,6 +98,7 @@ struct ShaderTextureData {
   uint32_t m_rowBytes = 0;
   bool m_uploaded = false;
   bool m_scene = false;
+  bool m_generated = false;
   // Image textures (LoadTexture): the source RmlUi reloads them from, and the
   // UI frame they were last drawn (or loaded) in.
   Rml::String m_source;
@@ -82,6 +106,7 @@ struct ShaderTextureData {
 };
 
 struct CompiledShaderData {
+  uint64_t serial = next_serial();
   GradientUniformBlock gradient;
   float maskMode = 0.f;
   bool transformPalette = false;
@@ -181,6 +206,31 @@ Image get_image(const Rml::String& source) {
       .width = iconWidth,
       .height = iconHeight,
   };
+}
+
+#ifndef __EMSCRIPTEN__
+// [MP6] Images being decoded ahead of their textures (predecode_images).
+std::mutex g_predecodeMutex;
+std::unordered_map<std::string, std::future<Image>> g_predecoded;
+#endif
+
+// The image LoadTexture asked for: decoded ahead if it was announced (waiting
+// for a decode still running), otherwise decoded here.
+Image take_image(const Rml::String& source) {
+#ifndef __EMSCRIPTEN__
+  std::future<Image> pending;
+  {
+    std::lock_guard lock{g_predecodeMutex};
+    if (const auto it = g_predecoded.find(source); it != g_predecoded.end()) {
+      pending = std::move(it->second);
+      g_predecoded.erase(it);
+    }
+  }
+  if (pending.valid()) {
+    return pending.get();
+  }
+#endif
+  return get_image(source);
 }
 
 void sigma_to_params(float desiredSigma, int& passLevel, float& sigma) {
@@ -507,6 +557,29 @@ void queue_texture_upload_if_needed(ShaderTextureData& texture) {
 
 } // namespace
 
+void predecode_images(std::span<const std::string> sources) {
+#ifndef __EMSCRIPTEN__
+  std::lock_guard lock{g_predecodeMutex};
+  for (const auto& source : sources) {
+    if (!g_predecoded.contains(source)) {
+      g_predecoded.emplace(source, std::async(std::launch::async, get_image, source));
+    }
+  }
+#else
+  (void)sources;
+#endif
+}
+
+void discard_predecoded_images() noexcept {
+#ifndef __EMSCRIPTEN__
+  decltype(g_predecoded) dropped;
+  {
+    std::lock_guard lock{g_predecodeMutex};
+    dropped.swap(g_predecoded);
+  }
+#endif
+}
+
 void WebGPURenderInterface::ResetFrameStateCache() noexcept {
   m_pipelineCache = {};
   m_textureBindGroupCache = {};
@@ -557,6 +630,112 @@ gfx::BindGroupRef WebGPURenderInterface::FrameTransformPaletteBindGroup() {
   return m_transformPaletteBindGroupRef;
 }
 
+void WebGPURenderInterface::Sign(uint64_t value) noexcept {
+  // splitmix64 over the running value: order matters, as it must.
+  uint64_t x = m_deferredSignature ^ (value + 0x9E3779B97F4A7C15ull + (m_deferredSignature << 6) + (m_deferredSignature >> 2));
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ull;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBull;
+  x ^= x >> 31;
+  m_deferredSignature = x;
+}
+
+void WebGPURenderInterface::SignBytes(const void* data, size_t size) noexcept {
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  while (size >= 8) {
+    uint64_t word;
+    std::memcpy(&word, bytes, 8);
+    Sign(word);
+    bytes += 8;
+    size -= 8;
+  }
+  if (size != 0) {
+    uint64_t word = 0;
+    std::memcpy(&word, bytes, size);
+    Sign(word);
+  }
+}
+
+void WebGPURenderInterface::BeginDeferredFrame(const webgpu::TextureWithSampler& target,
+                                               const webgpu::TextureWithSampler& sceneTarget,
+                                               BaseLayerContent baseLayerContent) {
+  m_deferred.clear();
+  m_deferredVolatile = false;
+  m_deferredSignature = 0;
+  if (baseLayerContent != BaseLayerContent::Transparent) {
+    // The game's picture is part of this frame: it differs every time.
+    m_deferring = false;
+    m_deferredVolatile = true;
+    BeginFrame(target, sceneTarget, baseLayerContent);
+    return;
+  }
+  m_deferredTarget = target;
+  m_deferredSceneTarget = sceneTarget;
+  m_deferredBase = baseLayerContent;
+  Sign(uint64_t{target.size.width} << 32 | target.size.height);
+  m_deferring = true;
+}
+
+void WebGPURenderInterface::PromoteDeferredFrame() {
+  if (!m_deferring) {
+    return;
+  }
+  m_deferring = false;
+  m_deferredVolatile = true; // rendered as it goes from here on: not comparable
+  BeginFrame(m_deferredTarget, m_deferredSceneTarget, m_deferredBase);
+  // Indexed: an operation drawn here cannot list another (m_deferring is off).
+  for (size_t i = 0; i < m_deferred.size(); ++i) {
+    const DeferredOp op = m_deferred[i];
+    switch (op.type) {
+    case DeferredOp::Type::Geometry:
+      RenderGeometry(op.geometry, op.translation, op.texture);
+      break;
+    case DeferredOp::Type::Shader:
+      RenderShader(op.shader, op.geometry, op.translation, op.texture);
+      break;
+    case DeferredOp::Type::ClipMask:
+      RenderToClipMask(op.clipOperation, op.geometry, op.translation);
+      break;
+    case DeferredOp::Type::EnableClipMask:
+      EnableClipMask(op.flag);
+      break;
+    case DeferredOp::Type::EnableScissor:
+      EnableScissorRegion(op.flag);
+      break;
+    case DeferredOp::Type::Scissor:
+      SetScissorRegion(op.region);
+      break;
+    case DeferredOp::Type::Transform:
+      SetTransform(op.flag ? &op.matrix : nullptr);
+      break;
+    }
+  }
+  m_deferred.clear();
+}
+
+WebGPURenderInterface::FrameOutcome WebGPURenderInterface::FinishDeferredFrame(bool reusable, uint64_t& signature) {
+  if (m_deferring) {
+    if (m_deferred.empty()) {
+      m_deferring = false;
+      signature = m_deferredSignature;
+      return FrameOutcome::Empty;
+    }
+    if (reusable && !m_deferredVolatile && m_deferredSignature == signature) {
+      // The same drawing as the frame in the texture: nothing to render.
+      m_deferring = false;
+      m_deferred.clear();
+      return FrameOutcome::Unchanged;
+    }
+    const bool wasVolatile = m_deferredVolatile;
+    PromoteDeferredFrame();
+    m_deferredVolatile = wasVolatile; // the whole frame was listed: its signature stands
+  }
+  // A volatile frame never matches the next one.
+  signature = m_deferredVolatile ? ~m_deferredSignature ^ next_serial() : m_deferredSignature;
+  return EndFrame() ? FrameOutcome::Rendered : FrameOutcome::Empty;
+}
+
 Rml::CompiledGeometryHandle WebGPURenderInterface::CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
                                                                    Rml::Span<const int> indices) {
   auto* geometryData = new ShaderGeometryData();
@@ -569,15 +748,174 @@ Rml::CompiledGeometryHandle WebGPURenderInterface::CompileGeometry(Rml::Span<con
   for (const int index : indices) {
     geometryData->indices.push_back(static_cast<uint32_t>(index));
   }
+  if (!vertices.empty()) {
+    float lo[2] = {vertices[0].position.x, vertices[0].position.y};
+    float hi[2] = {lo[0], lo[1]};
+    for (const Rml::Vertex& vertex : vertices) {
+      lo[0] = std::min(lo[0], vertex.position.x);
+      lo[1] = std::min(lo[1], vertex.position.y);
+      hi[0] = std::max(hi[0], vertex.position.x);
+      hi[1] = std::max(hi[1], vertex.position.y);
+    }
+    geometryData->boundsMin[0] = lo[0];
+    geometryData->boundsMin[1] = lo[1];
+    geometryData->boundsMax[0] = hi[0];
+    geometryData->boundsMax[1] = hi[1];
+  }
 
   return reinterpret_cast<Rml::CompiledGeometryHandle>(geometryData);
 }
 
+void WebGPURenderInterface::NoteDrawn(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation) noexcept {
+  const auto* data = reinterpret_cast<const ShaderGeometryData*>(geometry);
+  if (m_drawnEverywhere || data == nullptr || data->vertices.empty()) {
+    return;
+  }
+  const float lo[2] = {data->boundsMin[0] + translation.x, data->boundsMin[1] + translation.y};
+  const float hi[2] = {data->boundsMax[0] + translation.x, data->boundsMax[1] + translation.y};
+  if (!m_identityTransform || !std::isfinite(lo[0]) || !std::isfinite(lo[1]) || !std::isfinite(hi[0]) ||
+      !std::isfinite(hi[1])) {
+    m_drawnEverywhere = true; // an element transform moves it; not worth following
+    return;
+  }
+  if (!m_drawnAny) {
+    m_drawnMin[0] = lo[0];
+    m_drawnMin[1] = lo[1];
+    m_drawnMax[0] = hi[0];
+    m_drawnMax[1] = hi[1];
+    m_drawnAny = true;
+    return;
+  }
+  m_drawnMin[0] = std::min(m_drawnMin[0], lo[0]);
+  m_drawnMin[1] = std::min(m_drawnMin[1], lo[1]);
+  m_drawnMax[0] = std::max(m_drawnMax[0], hi[0]);
+  m_drawnMax[1] = std::max(m_drawnMax[1], hi[1]);
+}
+
+bool WebGPURenderInterface::DrawnBounds(uint32_t out[4]) const noexcept {
+  if (m_drawnEverywhere || m_frameSize.width == 0 || m_frameSize.height == 0) {
+    return false;
+  }
+  if (!m_drawnAny) {
+    out[0] = out[1] = out[2] = out[3] = 0;
+    return true;
+  }
+  // Two pixels of margin: antialiased edges and the bilinear composite.
+  const float width = static_cast<float>(m_frameSize.width), height = static_cast<float>(m_frameSize.height);
+  const float x0 = std::clamp(std::floor(m_drawnMin[0]) - 2.f, 0.f, width);
+  const float y0 = std::clamp(std::floor(m_drawnMin[1]) - 2.f, 0.f, height);
+  const float x1 = std::clamp(std::ceil(m_drawnMax[0]) + 2.f, 0.f, width);
+  const float y1 = std::clamp(std::ceil(m_drawnMax[1]) + 2.f, 0.f, height);
+  out[0] = static_cast<uint32_t>(x0);
+  out[1] = static_cast<uint32_t>(y0);
+  out[2] = static_cast<uint32_t>(x1 - x0);
+  out[3] = static_cast<uint32_t>(y1 - y0);
+  return true;
+}
+
 void WebGPURenderInterface::RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation,
                                            Rml::TextureHandle texture) {
-  DrawGeometry(geometry, translation, texture,
-               FramePipeline(geometry_pipeline(m_renderTargetFormat, LayerSampleCount,
-                                               m_clipMaskEnabled ? PipelineType::Masked : PipelineType::Normal)));
+  if (m_deferring) {
+    const auto* geometryData = reinterpret_cast<const ShaderGeometryData*>(geometry);
+    const auto* textureData = reinterpret_cast<const ShaderTextureData*>(texture);
+    Sign(1);
+    Sign(geometryData != nullptr ? geometryData->serial : 0);
+    Sign(textureData != nullptr ? textureData->serial : 0);
+    SignBytes(&translation, sizeof(translation));
+    // The game's picture as a UI image: new every frame under one handle.
+    if (textureData != nullptr && textureData->m_scene) m_deferredVolatile = true;
+    m_deferred.push_back({.type = DeferredOp::Type::Geometry, .geometry = geometry, .texture = texture,
+                          .translation = translation});
+    return;
+  }
+  const auto pipeline = FramePipeline(geometry_pipeline(m_renderTargetFormat, LayerSampleCount,
+                                                       m_clipMaskEnabled ? PipelineType::Masked : PipelineType::Normal));
+  const auto* textureData = reinterpret_cast<const ShaderTextureData*>(texture);
+  const auto* data = reinterpret_cast<const ShaderGeometryData*>(geometry);
+  constexpr size_t MaxBatchDraws = 64;
+  constexpr size_t MaxBatchVertices = 4096;
+  constexpr size_t MaxBatchIndices = 6144;
+  if (!textureData || !textureData->m_generated || !m_identityTransform || m_activeLayer != 0 ||
+      m_baseLayerContent != BaseLayerContent::Transparent || !text_batching_enabled() ||
+      !data || data->vertices.empty() || data->indices.empty() || data->indices.size() % 3 != 0 ||
+      data->vertices.size() > MaxBatchVertices ||
+      data->indices.size() > MaxBatchIndices || !std::isfinite(translation.x) || !std::isfinite(translation.y)) {
+    FlushTextBatch();
+    DrawGeometry(geometry, translation, texture, pipeline);
+    return;
+  }
+
+  EnsureActiveLayerPass("RmlUi resumed geometry layer pass");
+  if (!m_passActive) {
+    return;
+  }
+
+  if (m_textTexture != texture || m_textPipeline != pipeline || m_textDraws.size() == MaxBatchDraws ||
+      m_textVertexCount + data->vertices.size() > MaxBatchVertices ||
+      m_textIndexCount + data->indices.size() > MaxBatchIndices) {
+    FlushTextBatch();
+  }
+  m_textTexture = texture;
+  m_textPipeline = pipeline;
+  NoteDrawn(geometry, translation);
+  m_textDraws.push_back({geometry, translation});
+  m_textVertexCount += data->vertices.size();
+  m_textIndexCount += data->indices.size();
+}
+
+void WebGPURenderInterface::FlushTextBatch() {
+  if (m_textDraws.empty()) {
+    return;
+  }
+  const size_t vertexCount = std::exchange(m_textVertexCount, 0);
+  const size_t indexCount = std::exchange(m_textIndexCount, 0);
+  if (m_textDraws.size() == 1) {
+    const TextDraw draw = m_textDraws.front();
+    m_textDraws.clear();
+    DrawGeometry(draw.geometry, draw.translation, m_textTexture, m_textPipeline);
+    return;
+  }
+
+  auto* texture = reinterpret_cast<ShaderTextureData*>(m_textTexture);
+  if (!texture->m_textureView) {
+    m_textDraws.clear();
+    return;
+  }
+  queue_texture_upload_if_needed(*texture);
+  texture->m_lastDrawn = m_uiFrame;
+
+  m_textBatchVertices.clear();
+  m_textBatchVertices.reserve(vertexCount);
+  m_textBatchIndices.clear();
+  m_textBatchIndices.reserve(indexCount);
+  for (const TextDraw& draw : m_textDraws) {
+    const auto& data = *reinterpret_cast<const ShaderGeometryData*>(draw.geometry);
+    const auto vertexOffset = static_cast<uint32_t>(m_textBatchVertices.size());
+    for (uint32_t index : data.indices) {
+      m_textBatchIndices.push_back(index + vertexOffset);
+    }
+    for (Rml::Vertex vertex : data.vertices) {
+      // Match the ordinary vertex shader's translation before its MVP.
+      vertex.position = draw.translation + vertex.position;
+      m_textBatchVertices.push_back(vertex);
+    }
+  }
+  m_textDraws.clear();
+
+  const auto vertexRange = gfx::push_verts(reinterpret_cast<const uint8_t*>(m_textBatchVertices.data()),
+                                          vertexCount * sizeof(Rml::Vertex), rmlBufferOffsetAlignment);
+  const auto indexRange = gfx::push_indices(reinterpret_cast<const uint8_t*>(m_textBatchIndices.data()),
+                                           indexCount * sizeof(uint32_t), rmlBufferOffsetAlignment);
+  gfx::push_draw_command(DrawData{
+      .pipeline = m_textPipeline,
+      .vertexRange = vertexRange,
+      .indexRange = indexRange,
+      .uniformRange = SetupRenderState({}),
+      .bindGroup1 = FrameTextureBindGroup(texture->m_textureView),
+      .drawKind = static_cast<uint32_t>(DrawKind::Geometry),
+      .indexCount = static_cast<uint32_t>(indexCount),
+      .stencilRef = m_stencilRef,
+  });
 }
 
 void WebGPURenderInterface::DrawGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation,
@@ -595,6 +933,11 @@ void WebGPURenderInterface::DrawGeometry(Rml::CompiledGeometryHandle geometry, R
   }
   if (transformPalette && !m_geometryTransformPaletteValid) {
     return;
+  }
+  if (transformPalette) {
+    m_drawnEverywhere = true; // the palette places the vertices
+  } else {
+    NoteDrawn(geometry, translation);
   }
   // Resolve each frame: resize/AA transactions replace the scene texture.
   const auto view = textureData->m_scene ? m_frameSeedView : textureData->m_textureView;
@@ -660,6 +1003,13 @@ void WebGPURenderInterface::DrawGeometry(Rml::CompiledGeometryHandle geometry, R
 }
 
 void WebGPURenderInterface::ReleaseGeometry(Rml::CompiledGeometryHandle geometry) {
+  if (m_deferring && std::ranges::any_of(m_deferred, [geometry](const DeferredOp& op) { return op.geometry == geometry; })) {
+    PromoteDeferredFrame(); // drawn now, while it exists
+  }
+  if (!m_textDraws.empty() &&
+      std::ranges::any_of(m_textDraws, [geometry](const TextDraw& draw) { return draw.geometry == geometry; })) {
+    FlushTextBatch();
+  }
   delete reinterpret_cast<ShaderGeometryData*>(geometry);
 }
 
@@ -700,7 +1050,7 @@ Rml::TextureHandle WebGPURenderInterface::LoadTexture(Rml::Vector2i& dimensions,
   }
 
   // load texels from image source
-  const auto image = get_image(source);
+  const auto image = take_image(source);
   if (image.size == 0) {
     Log.error("Failed to load texture! Path: {}", source);
     return 0;
@@ -758,20 +1108,46 @@ Rml::TextureHandle WebGPURenderInterface::GenerateTexture(Rml::Span<const Rml::b
   texData->m_rowBytes = static_cast<uint32_t>(source_dimensions.x) * BytesPerPixel;
   texData->m_pendingUpload.assign(source.begin(), source.end());
   texData->m_uploaded = texData->m_pendingUpload.empty();
+  texData->m_generated = true;
   return reinterpret_cast<Rml::TextureHandle>(texData);
 }
 
 void WebGPURenderInterface::ReleaseTexture(Rml::TextureHandle texture) {
+  if (m_deferring && std::ranges::any_of(m_deferred, [texture](const DeferredOp& op) { return op.texture == texture; })) {
+    PromoteDeferredFrame();
+  }
+  if (!m_textDraws.empty() && m_textTexture == texture) {
+    FlushTextBatch();
+  }
   m_imageTextures.erase(reinterpret_cast<ShaderTextureData*>(texture));
   delete reinterpret_cast<ShaderTextureData*>(texture);
 }
 
 void WebGPURenderInterface::EnableScissorRegion(bool enable) {
+  if (m_deferring) {
+    Sign(4);
+    Sign(enable);
+    m_deferred.push_back({.type = DeferredOp::Type::EnableScissor, .flag = enable});
+    return;
+  }
+  if (m_enableScissorRegion != enable) {
+    FlushTextBatch();
+  }
   m_enableScissorRegion = enable;
   ApplyScissorRegion();
 }
 
 void WebGPURenderInterface::SetScissorRegion(Rml::Rectanglei region) {
+  if (m_deferring) {
+    Sign(5);
+    const int box[4] = {region.Left(), region.Top(), region.Right(), region.Bottom()};
+    SignBytes(box, sizeof(box));
+    m_deferred.push_back({.type = DeferredOp::Type::Scissor, .region = region});
+    return;
+  }
+  if (m_enableScissorRegion && m_scissorRegion != region) {
+    FlushTextBatch();
+  }
   m_scissorRegion = region;
   ApplyScissorRegion();
 }
@@ -810,6 +1186,15 @@ Rml::Rectanglei WebGPURenderInterface::GetActiveScissorRegion() const {
 }
 
 void WebGPURenderInterface::EnableClipMask(bool enable) {
+  if (m_deferring) {
+    Sign(6);
+    Sign(enable);
+    m_deferred.push_back({.type = DeferredOp::Type::EnableClipMask, .flag = enable});
+    return;
+  }
+  if (m_clipMaskEnabled != enable) {
+    FlushTextBatch();
+  }
   m_clipMaskEnabled = enable;
   if (!enable) {
     m_stencilRef = 0;
@@ -818,6 +1203,17 @@ void WebGPURenderInterface::EnableClipMask(bool enable) {
 
 void WebGPURenderInterface::RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle geometry,
                                              Rml::Vector2f translation) {
+  if (m_deferring) {
+    const auto* geometryData = reinterpret_cast<const ShaderGeometryData*>(geometry);
+    Sign(3);
+    Sign(static_cast<uint64_t>(operation));
+    Sign(geometryData != nullptr ? geometryData->serial : 0);
+    SignBytes(&translation, sizeof(translation));
+    m_deferred.push_back({.type = DeferredOp::Type::ClipMask, .clipOperation = operation, .geometry = geometry,
+                          .translation = translation});
+    return;
+  }
+  FlushTextBatch();
   EnsureActiveLayerPass("RmlUi resumed clip mask layer pass");
   if (!m_passActive) {
     return;
@@ -870,6 +1266,21 @@ void WebGPURenderInterface::RenderToClipMask(Rml::ClipMaskOperation operation, R
 }
 
 void WebGPURenderInterface::SetTransform(const Rml::Matrix4f* transform) {
+  if (m_deferring) {
+    Sign(7);
+    Sign(transform != nullptr);
+    DeferredOp op{.type = DeferredOp::Type::Transform, .flag = transform != nullptr};
+    if (transform != nullptr) {
+      op.matrix = *transform;
+      SignBytes(transform->data(), sizeof(float) * 16);
+    }
+    m_deferred.push_back(op);
+    return;
+  }
+  if (transform != nullptr) {
+    FlushTextBatch();
+  }
+  m_identityTransform = transform == nullptr;
   if (transform == nullptr) {
     m_translationMatrix = Rml::Matrix4f::Identity();
   } else {
@@ -1082,6 +1493,7 @@ void WebGPURenderInterface::EnsureActiveLayerPass(const char* label) {
 }
 
 void WebGPURenderInterface::EndActivePass() {
+  FlushTextBatch();
   if (m_passActive) {
     gfx::end_color_pass();
     m_passActive = false;
@@ -1243,6 +1655,9 @@ void WebGPURenderInterface::RenderBlur(float sigma, const RenderTarget& sourceDe
 }
 
 size_t WebGPURenderInterface::RenderFilters(Rml::Span<const Rml::CompiledFilterHandle> filters) {
+  if (!filters.empty()) {
+    m_drawnEverywhere = true; // a blur or a drop shadow spreads past its geometry
+  }
   EnsurePostprocessTargets();
   size_t sourceIndex = 0;
   constexpr size_t tempIndex = 2;
@@ -1350,6 +1765,8 @@ void WebGPURenderInterface::BeginFrame(const webgpu::TextureWithSampler& target,
   m_geometryTransformPaletteValid = false;
   m_frameSeedView = sceneTarget.view;
   m_frameSize = target.size;
+  m_drawnAny = false;
+  m_drawnEverywhere = baseLayerContent != BaseLayerContent::Transparent;
   m_viewport = {
       .left = 0.f,
       .top = 0.f,
@@ -1399,6 +1816,7 @@ void WebGPURenderInterface::BeginFrame(const webgpu::TextureWithSampler& target,
 }
 
 bool WebGPURenderInterface::EndFrame() {
+  FlushTextBatch();
   const bool rendered = m_frameRenderingStarted;
   // The next UI frame clears stencil and multisample color. Only the resolved
   // color is consumed by presentation; keep stores on all intermediate passes.
@@ -1427,6 +1845,7 @@ bool WebGPURenderInterface::EndFrame() {
 }
 
 Rml::LayerHandle WebGPURenderInterface::PushLayer() {
+  PromoteDeferredFrame();
   EnsureFrameRenderingStarted();
 
   const Rml::LayerHandle layer = m_nextLayer++;
@@ -1443,6 +1862,7 @@ Rml::LayerHandle WebGPURenderInterface::PushLayer() {
 void WebGPURenderInterface::CompositeLayers(Rml::LayerHandle source, Rml::LayerHandle destination,
                                             Rml::BlendMode blendMode,
                                             Rml::Span<const Rml::CompiledFilterHandle> filters) {
+  PromoteDeferredFrame();
   if (source >= m_layers.size() || destination >= m_layers.size()) {
     Log.warn("RmlUi requested composite with invalid layer handles: {} -> {}", source, destination);
     return;
@@ -1505,6 +1925,7 @@ void WebGPURenderInterface::CompositeLayers(Rml::LayerHandle source, Rml::LayerH
 }
 
 void WebGPURenderInterface::PopLayer() {
+  PromoteDeferredFrame();
   if (m_layerStack.size() <= 1) {
     Log.warn("RmlUi requested PopLayer with no pushed layer");
     return;
@@ -1516,6 +1937,7 @@ void WebGPURenderInterface::PopLayer() {
 }
 
 Rml::TextureHandle WebGPURenderInterface::SaveLayerAsTexture() {
+  PromoteDeferredFrame();
   if (!m_frameActive) {
     Log.warn("RmlUi requested SaveLayerAsTexture outside a frame");
     return 0;
@@ -1586,6 +2008,7 @@ Rml::TextureHandle WebGPURenderInterface::SaveLayerAsTexture() {
 }
 
 Rml::CompiledFilterHandle WebGPURenderInterface::SaveLayerAsMaskImage() {
+  PromoteDeferredFrame();
   if (!m_frameActive) {
     Log.warn("RmlUi requested SaveLayerAsMaskImage outside a frame");
     return {};
@@ -1771,6 +2194,25 @@ Rml::CompiledShaderHandle WebGPURenderInterface::CompileShader(const Rml::String
 
 void WebGPURenderInterface::RenderShader(Rml::CompiledShaderHandle shader, Rml::CompiledGeometryHandle geometry,
                                          Rml::Vector2f translation, Rml::TextureHandle texture) {
+  if (m_deferring) {
+    const auto* deferredShader = reinterpret_cast<const CompiledShaderData*>(shader);
+    if (deferredShader != nullptr && deferredShader->transformPalette) {
+      PromoteDeferredFrame(); // its vertices are placed by a palette set outside the list
+    } else {
+      const auto* geometryData = reinterpret_cast<const ShaderGeometryData*>(geometry);
+      const auto* textureData = reinterpret_cast<const ShaderTextureData*>(texture);
+      Sign(2);
+      Sign(deferredShader != nullptr ? deferredShader->serial : 0);
+      Sign(geometryData != nullptr ? geometryData->serial : 0);
+      Sign(textureData != nullptr ? textureData->serial : 0);
+      SignBytes(&translation, sizeof(translation));
+      if (textureData != nullptr && textureData->m_scene) m_deferredVolatile = true;
+      m_deferred.push_back({.type = DeferredOp::Type::Shader, .geometry = geometry, .shader = shader,
+                            .texture = texture, .translation = translation});
+      return;
+    }
+  }
+  FlushTextBatch();
   const auto* shaderData = reinterpret_cast<const CompiledShaderData*>(shader);
   const auto* geometryData = reinterpret_cast<const ShaderGeometryData*>(geometry);
   if (shaderData == nullptr || geometryData == nullptr) {
@@ -1816,11 +2258,15 @@ void WebGPURenderInterface::RenderShader(Rml::CompiledShaderHandle shader, Rml::
 }
 
 void WebGPURenderInterface::ReleaseShader(Rml::CompiledShaderHandle shader) {
+  if (m_deferring && std::ranges::any_of(m_deferred, [shader](const DeferredOp& op) { return op.shader == shader; })) {
+    PromoteDeferredFrame();
+  }
   delete reinterpret_cast<CompiledShaderData*>(shader);
 }
 
 void WebGPURenderInterface::SetGeometryTransformPalette(
     std::span<const GeometryTransform> transforms) noexcept {
+  PromoteDeferredFrame(); // the palette belongs to a frame that has begun
   m_geometryTransformPaletteRange = {};
   m_geometryTransformPaletteValid = false;
   if (!m_frameActive || transforms.empty() || transforms.size() > GeometryTransformPaletteSize) {

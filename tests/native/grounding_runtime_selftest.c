@@ -13,10 +13,12 @@ BOOL shadowModelDrawF;
 GW_PLAYER GwPlayer[GW_PLAYER_MAX];
 static MASU spaces[3];
 static int ao=2, motion=1;
+static int use_ray_ao, ray_ao_supported=1;
 static int registered;
 unsigned mp6_ground_test_active_calls;
 void mp6_gxarray_register(const void *data, unsigned int size) { assert(data && size); registered++; }
-int mp6_enh_ambient_occlusion(void) { return ao; }
+int mp6_enh_ambient_occlusion(void) { return use_ray_ao ? 0 : ao; }
+int mp6_rt_ao_active(void) { return use_ray_ao && ray_ao_supported && ao != 0; }
 int mbPlayerMotionGet(int p) { return motion; }
 int mbMasuNumGet(void) { return 2; }
 MASU *mbMasuGet(s16 id) { return spaces+id; }
@@ -71,7 +73,55 @@ void Hu3DDraw(HU3D_MODEL *model, Mtx matrix, HuVecF *scale) {
 #include "grounding_render_path.h"
 
 
-int main(void) {
+static void start_floor_checks(void) {
+    /* A start island with a crowned top and a submerged lower ring. */
+    HuVecF v[61]={0};
+    for (int i=0; i<61; i++)
+        v[i].y=i<20?44.73f:i==20?46.f:-400.f;
+    HSF_BUFFER vertices={.count=61,.data=v};
+    HSF_OBJECT obj={.name="STland",.type=HSF_OBJ_MESH};
+    obj.mesh.base.scale=obj.mesh.curr.scale=(HuVecF){1,1,1};
+    obj.mesh.vertex=&vertices;
+    HSF_DATA data={.root=&obj,.object=&obj,.objectNum=1};
+    memset(spaces,0,sizeof(spaces));
+    spaces[1].flag=MASU_FLAG_START;
+    spaces[1].pos.y=61.f;
+    model_init(9,&data);
+    HU3D_MODEL *model=Hu3DData+9;
+    Mtx view;
+    world_at(view,0);
+    for (int night=0; night<2; ++night) {
+        mp6_ground_board_asset(9,night?0xe00003:0xdf0003);
+        mp6_ground_object(model,&obj,view,0);
+        HuVecF *draw=mp6_ground_vertices(model,&obj);
+#ifdef MP6_HEADLESS_BUILD
+        assert(draw==v);
+#else
+        assert(draw!=v && draw[20].y==60.5f && draw[21].y==-400.f);
+        assert(fabsf(draw[0].y-59.23f)<.001f);
+        for (ao=0; ao<=2; ++ao)
+            assert(mp6_ground_vertices(model,&obj)==draw);
+        obj.mesh.curr.pos.x=1;
+        assert(mp6_ground_vertices(model,&obj)==v);
+        obj.mesh.curr.pos.x=0;
+        v[0].x=1;
+        assert(mp6_ground_vertices(model,&obj)==v);
+        v[0].x=0;
+#endif
+        assert(v[20].y==46.f && spaces[1].pos.y==61.f && view[1][3]==0);
+    }
+    /* A reused model slot and changed geometry both invalidate the fit. */
+    mp6_ground_board_asset(9,0x350003);
+    assert(mp6_ground_vertices(model,&obj)==v);
+    v[0].y=0;
+    mp6_ground_board_asset(9,0xdf0003);
+    mp6_ground_object(model,&obj,view,0);
+    assert(mp6_ground_vertices(model,&obj)==v);
+    mp6_ground_end();
+}
+
+int main(int argc, char **argv) {
+    use_ray_ao = argc > 1 && strcmp(argv[1], "ray-ao") == 0;
     HuVecF groundVertices[4]={{-100,-10,-100},{-100,-10,100},{100,-10,-100},{100,-10,100}};
     HSF_FACE face={0}; face.type=HSF_FACE_QUAD;
     for(int i=0;i<4;i++) face.index[i].vertex=i;
@@ -97,7 +147,13 @@ int main(void) {
     assert(fabsf(renderLog[0].y+10.1f)<.001f && fabsf(renderLog[1].y+10.1f)<.001f);
     assert(!memcmp(renderLog+2,logVertices+2,3*sizeof(HuVecF))); /* tops/unsupported untouched */
     assert(!memcmp(originalLog,logVertices,sizeof(logVertices))); /* asset untouched */
-    ao=0; assert(mp6_ground_vertices(Hu3DData+1,&log)==logVertices); ao=2;
+    ao=0; assert(mp6_ground_vertices(Hu3DData+1,&log)==renderLog); ao=2;
+    if (use_ray_ao) {
+        ray_ao_supported=0;
+        assert(mp6_ground_vertices(Hu3DData+1,&log)==renderLog);
+        ray_ao_supported=1;
+        assert(mp6_ground_vertices(Hu3DData+1,&log)==renderLog);
+    }
     log.mesh.curr.pos.y=5; assert(mp6_ground_vertices(Hu3DData+1,&log)==logVertices);
     log.mesh.curr.pos.y=0;
 #endif
@@ -206,7 +262,7 @@ int main(void) {
     assert(mp6_ground_vertices(Hu3DData+3,treeMesh+1)==treeVertices); /* reused id */
     Hu3DData[3].hsf=&tree;
     assert(mp6_ground_vertices(Hu3DData+3,treeMesh+1)==renderTree);
-    ao=0; assert(mp6_ground_vertices(Hu3DData+3,treeMesh+1)==treeVertices); ao=2;
+    ao=0; assert(mp6_ground_vertices(Hu3DData+3,treeMesh+1)==renderTree); ao=2;
     mp6_ground_end();
     assert(mp6_ground_vertices(Hu3DData+3,treeMesh+1)==treeVertices);
     mp6_ground_w01_begin(1);
@@ -304,8 +360,10 @@ int main(void) {
     lawnLog.mesh.vertex=&liftedLogBuffer;
     HSF_OBJECT clover=body; clover.name="clover";
     clover.mesh.vertex=&logBuffer; clover.mesh.parent=&lawn;
-    HSF_OBJECT *lawnChildren[]={&lawnLog,&clover};
-    lawn.mesh.childNum=2; lawn.mesh.child=lawnChildren;
+    HSF_OBJECT stem=clover; stem.name="flower_01";
+    HSF_OBJECT grass=clover; grass.name="jyarasi_01";
+    HSF_OBJECT *lawnChildren[]={&lawnLog,&clover,&stem,&grass};
+    lawn.mesh.childNum=4; lawn.mesh.child=lawnChildren;
     HSF_DATA lawnData={.root=&path,.object=&path,.objectNum=1};
     model_init(6,&lawnData);
     spaces[1].pos=(HuVecF){0,6,0}; spaces[1].flag=MASU_FLAG_START; spaces[1].useMtxF=0;
@@ -376,7 +434,7 @@ int main(void) {
 #ifdef MP6_HEADLESS_BUILD
             0
 #else
-            (level!=0)
+            1
 #endif
         );
         assert(!mp6_ground_is_decal(Hu3DData+6,&sameName)); /* same name/copy */
@@ -389,7 +447,7 @@ int main(void) {
 #ifdef MP6_HEADLESS_BUILD
             0
 #else
-            (level!=0)
+            1
 #endif
         );
         assert(!mp6_ground_is_decal(Hu3DData+8,&patchClone)); /* same shape/copy */
@@ -398,7 +456,7 @@ int main(void) {
         HuVecF *drawLinks=mp6_ground_vertices(Hu3DData+7,&linkObject);
         HuVecF *drawPatch=mp6_ground_vertices(Hu3DData+8,&patch);
 #ifndef MP6_HEADLESS_BUILD
-        if(level) {
+        {
             assert(drawLawn!=lawnVertices);
             assert(drawPath!=pathVertices);
             assert(drawLinks!=links);
@@ -421,25 +479,29 @@ int main(void) {
             assert(fabsf(drawLog[0].y-5.15f)<.001f); /* raise existing bases to the new lawn */
             assert(!memcmp(drawLog+2,logVertices+2,3*sizeof(HuVecF))); /* no new vertex candidates */
             assert(!memcmp(drawLog+5,liftedLogVertices+5,sizeof(HuVecF)));
-            Mtx flower; world_at(flower,0);
-            mp6_ground_object(Hu3DData+6,&clover,flower,1);
-            assert(fabsf(flower[1][3]-5.25f)<.001f);
-        } else
-#endif
+            for(int plant=1;plant<lawn.mesh.childNum;plant++) {
+                Mtx flower; world_at(flower,0);
+                mp6_ground_object(Hu3DData+6,lawnChildren[plant],flower,1);
+                assert(fabsf(flower[1][3]-5.25f)<.001f);
+            }
+        }
+#else
         { assert(drawLawn==lawnVertices); assert(drawPath==pathVertices); assert(drawLinks==links);
           assert(drawPatch==patchVertices); }
+#endif
         for(int i=0;i<9;i++) {
             HuVecF *draw=mp6_ground_vertices(Hu3DData+6,background+i);
 #ifndef MP6_HEADLESS_BUILD
-            if(level) {
+            {
                 assert(draw!=backgroundVertices[i]);
                 for(int j=0;j<4;j++) {
                     assert(fabsf(draw[j].y-(backgroundVertices[i][j].y+15.25f))<.001f);
                     assert(draw[j].x==backgroundVertices[i][j].x && draw[j].z==backgroundVertices[i][j].z);
                 }
-            } else
-#endif
+            }
+#else
             assert(draw==backgroundVertices[i]);
+#endif
             assert(!memcmp(backgroundOriginal[i],backgroundVertices[i],sizeof(backgroundVertices[i])));
         }
         for(int descendants=0;descendants<=1;descendants++) {
@@ -489,16 +551,17 @@ int main(void) {
         ao=0;
         mp6_ground_object(Hu3DData+6,&clover,world,1);
         ao=2;
-        assert(!memcmp(world,expected,sizeof(world)));
-        assert(mp6_ground_test_active_calls==3); /* AO-off skips active(). */
+        assert(fabsf(world[1][3]-5.25f)<.001f);
+        assert(mp6_ground_test_active_calls==4);
+        memcpy(world,expected,sizeof(world));
         Hu3DData[6].pos.y=1;
         mp6_ground_object(Hu3DData+6,&clover,world,1);
         Hu3DData[6].pos.y=0;
         assert(!memcmp(world,expected,sizeof(world)));
-        assert(mp6_ground_test_active_calls==4);
+        assert(mp6_ground_test_active_calls==5);
         mp6_ground_object(Hu3DData+6,&clover,world,1);
         assert(fabsf(world[1][3]-5.25f)<.001f);
-        assert(mp6_ground_test_active_calls==5);
+        assert(mp6_ground_test_active_calls==6);
 #else
         /* Headless object submissions skip active() before the prop scan. */
         mp6_ground_object(Hu3DData+6,&clover,world,1);
@@ -535,7 +598,13 @@ int main(void) {
 #endif
     mp6_ground_test_active_calls=0;
     ao=0;
+#ifdef MP6_HEADLESS_BUILD
     assert(mp6_ground_vertices(Hu3DData+6,&lawn)==lawnVertices);
+#else
+    assert(mp6_ground_vertices(Hu3DData+6,&lawn)!=lawnVertices);
+    assert(mp6_ground_test_active_calls==1);
+#endif
+    mp6_ground_test_active_calls=0;
     ao=2;
     Hu3DData[6].attr|=HU3D_ATTR_HOOKFUNC;
     assert(mp6_ground_vertices(Hu3DData+6,&lawn)==lawnVertices);
@@ -689,5 +758,6 @@ int main(void) {
     Hu3DData[8].hsf=&skyData;
     mp6_ground_end();
     assert(!mp6_ground_is_background(Hu3DData+8,sky)); /* registry lifetime */
+    start_floor_checks();
     return 0;
 }

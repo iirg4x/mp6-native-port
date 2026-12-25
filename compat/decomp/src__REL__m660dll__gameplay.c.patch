@@ -1,0 +1,5 @@
+--- a/src/REL/m660dll/gameplay.c
++++ b/src/REL/m660dll/gameplay.c
+@@ -599 +599 @@
+-void fn_1_9128(MGACTOR *actor, int parameter)
++void fn_1_9128(MGACTOR *actor, intptr_t parameter)

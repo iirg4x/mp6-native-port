@@ -1,0 +1,145 @@
+--- a/src/REL/m614Dll/main.c
++++ b/src/REL/m614Dll/main.c
+@@ -710,6 +710,6 @@
+-                else
+-                {
+-                    directionAngle = (f32)(180.0 * (atan2((f64) moveX, (f64) moveZ) / M_PI));
+-                }
+             }
+         }
++        /* Steering consumes this on every tick, including the first frame
++         * of an engine sound and frames with movement sounds disabled. */
++        directionAngle = (f32)(180.0 * (atan2((f64) moveX, (f64) moveZ) / M_PI));
++
+@@ -1681 +1681 @@
+-    memset(work, 0, 0x200);
++    memset(work, 0, sizeof(M614PlayerCallbackWork));
+@@ -2159 +2159 @@
+-        obj->data = HuMemDirectMallocNum(HEAP_HEAP, 0x200, 0x10000000);
++        obj->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M614PlayerCallbackWork), 0x10000000);
+@@ -2261,36 +2261,13 @@
+-                    GXWGFifo.f32 = (f32)x - halfSize;
+-                    GXWGFifo.f32 = (f32)yOffset;
+-                    GXWGFifo.f32 = (f32)y - halfSize;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = alpha;
+-                    GXWGFifo.f32 = 0.0f;
+-                    GXWGFifo.f32 = 0.0f;
+-                    GXWGFifo.f32 = (f32)x + halfSize;
+-                    GXWGFifo.f32 = (f32)yOffset;
+-                    GXWGFifo.f32 = (f32)y - halfSize;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = alpha;
+-                    GXWGFifo.f32 = 1.0f;
+-                    GXWGFifo.f32 = 0.0f;
+-                    GXWGFifo.f32 = (f32)x + halfSize;
+-                    GXWGFifo.f32 = (f32)yOffset;
+-                    GXWGFifo.f32 = (f32)y + halfSize;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = alpha;
+-                    GXWGFifo.f32 = 1.0f;
+-                    GXWGFifo.f32 = 1.0f;
+-                    GXWGFifo.f32 = (f32)x - halfSize;
+-                    GXWGFifo.f32 = (f32)yOffset;
+-                    GXWGFifo.f32 = (f32)y + halfSize;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = 0;
+-                    GXWGFifo.u8 = alpha;
+-                    GXWGFifo.f32 = 0.0f;
+-                    GXWGFifo.f32 = 1.0f;
++                    GXPosition3f32((f32)x - halfSize, (f32)yOffset, (f32)y - halfSize);
++                    GXColor4u8(0, 0, 0, alpha);
++                    GXTexCoord2f32(0.0f, 0.0f);
++                    GXPosition3f32((f32)x + halfSize, (f32)yOffset, (f32)y - halfSize);
++                    GXColor4u8(0, 0, 0, alpha);
++                    GXTexCoord2f32(1.0f, 0.0f);
++                    GXPosition3f32((f32)x + halfSize, (f32)yOffset, (f32)y + halfSize);
++                    GXColor4u8(0, 0, 0, alpha);
++                    GXTexCoord2f32(1.0f, 1.0f);
++                    GXPosition3f32((f32)x - halfSize, (f32)yOffset, (f32)y + halfSize);
++                    GXColor4u8(0, 0, 0, alpha);
++                    GXTexCoord2f32(0.0f, 1.0f);
++                    GXEnd();
+@@ -2368,36 +2345,13 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)alpha;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)alpha;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)alpha;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)baseColor;
+-    GXWGFifo.u8 = (u8)alpha;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
++    GXColor4u8((u8)baseColor, (u8)baseColor, (u8)baseColor, (u8)alpha);
++    GXTexCoord2f32(0.0f, 0.0f);
++    GXPosition3f32(1.0f, 0.0f, 0.0f);
++    GXColor4u8((u8)baseColor, (u8)baseColor, (u8)baseColor, (u8)alpha);
++    GXTexCoord2f32(1.0f, 0.0f);
++    GXPosition3f32(1.0f, 1.0f, 0.0f);
++    GXColor4u8((u8)baseColor, (u8)baseColor, (u8)baseColor, (u8)alpha);
++    GXTexCoord2f32(1.0f, 1.0f);
++    GXPosition3f32(0.0f, 1.0f, 0.0f);
++    GXColor4u8((u8)baseColor, (u8)baseColor, (u8)baseColor, (u8)alpha);
++    GXTexCoord2f32(0.0f, 1.0f);
++    GXEnd();
+@@ -2453,18 +2407,7 @@
+-        GXWGFifo.f32 = screenX;
+-        GXWGFifo.f32 = screenY;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = (u8)red;
+-        GXWGFifo.u8 = (u8)green;
+-        GXWGFifo.u8 = (u8)blue;
+-        GXWGFifo.u8 = (u8)alpha;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.5f;
+-        GXWGFifo.f32 = 0.5f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = (u8)red;
+-        GXWGFifo.u8 = (u8)green;
+-        GXWGFifo.u8 = (u8)blue;
+-        GXWGFifo.u8 = (u8)alpha;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXPosition3f32(screenX, screenY, 0.0f);
++        GXColor4u8((u8)red, (u8)green, (u8)blue, (u8)alpha);
++        GXTexCoord2f32(1.0f, 1.0f);
++        GXPosition3f32(0.5f, 0.5f, 0.0f);
++        GXColor4u8((u8)red, (u8)green, (u8)blue, (u8)alpha);
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXEnd();

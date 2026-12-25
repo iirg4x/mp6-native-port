@@ -1,0 +1,72 @@
+--- a/src/REL/m639DLL/toudai.cpp
++++ b/src/REL/m639DLL/toudai.cpp
+@@ -30,0 +31,2 @@
++#include <string.h>
++#include "mp6_widescreen.h"
+@@ -39 +41 @@
+-    std::vector<GameObject *> sequence;
++    RelVector<GameObject *> sequence;
+@@ -52 +54 @@
+-    std::vector<GameObject *> sequence;
++    RelVector<GameObject *> sequence;
+@@ -75,0 +78,58 @@
++/* PC widescreen: each headland's fence (densen2 on the left, densen01 on the
++ * right) ends in a rope that runs out of the 4:3 view into the air, with no
++ * post. A wide view carries the fence on: a post where that rope ends, then
++ * more posts and ropes the same distance apart in the same direction, each
++ * post standing on the headland as the native ones do and each rope copied
++ * from the last native rope, sheared so it runs from post top to post top.
++ * Values are in the fence object's own space: the last native post and rope
++ * (their search boxes), the rope's top corners at the post (a0) and at its
++ * open end (a1), then per new post its rope-top height and its base. The
++ * copies collapse to nothing at 4:3. */
++static void mp6WideFence(short model, int selector)
++{
++    struct Side {
++        const char *name;
++        float postMin[3], postMax[3], ropeMin[3], ropeMax[3];
++        float postBase, postTop, a0[3], a1[3];
++        int posts;
++        float top[4], base[4];
++    };
++    const Side sides[2] = {
++        { "densen2", { -352.0f, -105.5f, 666.0f }, { -328.0f, 73.5f, 667.5f },
++          { -537.5f, -29.0f, 660.0f }, { -344.0f, 80.5f, 921.0f }, -104.58f, 72.93f,
++          { -350.46f, 79.93f, 666.87f }, { -536.77f, 58.93f, 920.11f }, 4,
++          { 58.93f, 127.6f, 124.2f, 134.2f }, { -79.0f, -56.9f, -60.3f, -50.3f } },
++        { "densen01", { -690.0f, -165.0f, -148.5f }, { -665.0f, 14.0f, -146.5f },
++          { -967.0f, -100.0f, -329.0f }, { -681.0f, 21.0f, -140.0f }, -164.11f, 13.41f,
++          { -688.15f, 20.41f, -147.72f }, { -965.81f, -12.2f, -328.34f }, 3,
++          { -12.2f, -105.7f, -129.2f }, { -282.9f, -290.2f, -313.7f } },
++    };
++    const Side &s = sides[selector != 0];
++    float step[3] = { s.a1[0] - s.a0[0], 0.0f, s.a1[2] - s.a0[2] };
++    float length = sqrtf(step[0] * step[0] + step[2] * step[2]);
++    float post[4][3][4];
++    float rope[3][3][4];
++    for (int c = 0; c < s.posts; ++c) {
++        /* Post c stands where rope c - 1 ends, its top just under the rope. */
++        float x = s.a1[0] + step[0] * c, z = s.a1[2] + step[2] * c;
++        float scale = (s.top[c] - (s.a0[1] - s.postTop) - s.base[c]) / (s.postTop - s.postBase);
++        float m[3][4] = { { 1.0f, 0.0f, 0.0f, x - s.a0[0] },
++                          { 0.0f, scale, 0.0f, s.base[c] - s.postBase * scale },
++                          { 0.0f, 0.0f, 1.0f, z - s.a0[2] } };
++        memcpy(post[c], m, sizeof(m));
++        if (c + 1 == s.posts) break;
++        /* Rope c: a0 -> this post's rope top, a1 -> the next one's. Only the
++         * height changes along the rope (y' = y + rise * distance along it). */
++        float rise = (s.top[c + 1] - s.top[c]) - (s.a1[1] - s.a0[1]);
++        float gx = rise * step[0] / (length * length), gz = rise * step[2] / (length * length);
++        float r[3][4] = { { 1.0f, 0.0f, 0.0f, x - s.a0[0] },
++                          { gx, 1.0f, gz, 0.0f },
++                          { 0.0f, 0.0f, 1.0f, z - s.a0[2] } };
++        /* Translate a0 to (x, top[c], z): y' = y + gx * x0 + gz * z0 + ty. */
++        r[1][3] = s.top[c] - (s.a0[1] + gx * s.a0[0] + gz * s.a0[2]);
++        memcpy(rope[c], r, sizeof(r));
++    }
++    mp6_widescreen_repeat_faces_affine(model, s.name, s.postMin, s.postMax, post, s.posts);
++    mp6_widescreen_repeat_faces_affine(model, s.name, s.ropeMin, s.ropeMax, rope, s.posts - 1);
++}
++
+@@ -92,0 +153 @@
++    mp6WideFence(id(), selector);

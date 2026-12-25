@@ -3,7 +3,7 @@
 // boot.bin + fst.bin -> filter to the wanted set (wanted.js). Every large
 // read after that goes through iterateChunks(), so opening even a 1.4GB
 // image only ever materializes boot.bin (1088 bytes) and fst.bin
-// (~24KB on the real disc) up front.
+// (~24KB on the real disc), plus the small local graphics file.
 //
 // This intentionally duplicates none of mp6-native's C++ (there is no JS
 // build of `nod` for the browser) but every field it reads is the same
@@ -14,6 +14,7 @@ import { readRange, iterateChunks, DEFAULT_CHUNK_SIZE } from "./byte-source.js";
 import { parseBootBin, parseFst, BOOT_BIN_LENGTH } from "./fst.js";
 import { detectDiscFormat, formatProblemMessage } from "./format-detect.js";
 import { validateGameId } from "./validate.js";
+import { readVisuals } from "./disc-visuals.js";
 import { filterWanted } from "./wanted.js";
 
 /**
@@ -67,12 +68,24 @@ export async function openIsoSource(byteSource) {
         }
     }
 
+    const rel = parsed.files.find(f => f.path === "dll/bootDll.rel");
+    let visuals;
+    try {
+        if (header.dolOffset < BOOT_BIN_LENGTH) throw new Error("Missing main disc data.");
+        visuals = await readVisuals(
+            { source: byteSource, offset: header.dolOffset, size: header.fstOffset - header.dolOffset },
+            rel && { source: byteSource, offset: rel.offset, size: rel.size }
+        );
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
+
     const wantedFiles = filterWanted(parsed.files)
         .slice()
         .sort((a, b) => a.offset - b.offset);
 
     const totalWantedBytes =
-        wantedFiles.reduce((sum, f) => sum + f.size, 0) + fstBytes.length + bootBytes.length;
+        wantedFiles.reduce((sum, f) => sum + f.size, 0) + fstBytes.length + bootBytes.length + visuals.length;
 
     return {
         ok: true,
@@ -83,6 +96,7 @@ export async function openIsoSource(byteSource) {
             allFiles: parsed.files,
             wantedFiles,
             totalWantedBytes,
+            visuals,
             bootBytes,
             fstBytes,
             /** Async-iterates one wanted file's bytes in bounded chunks. */

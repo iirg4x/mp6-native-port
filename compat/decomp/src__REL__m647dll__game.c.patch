@@ -1,0 +1,7 @@
+--- a/src/REL/m647dll/game.c
++++ b/src/REL/m647dll/game.c
+@@ -7,0 +8,4 @@
++#include <string.h>
++#include "game/board/player.h"
++void fn_1_AE58(s16 mode);
++void fn_1_AF18(s16 cameraMode);

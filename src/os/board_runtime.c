@@ -1,4 +1,4 @@
-#include "mp6_board_runtime.h"
+#include "mp6_board.h"
 #include "mp6_events.h" /* w01.live / w01.render game events */
 #include "mp6_diag_probe.h" /* pull-side board liveness -- see the getters below */
 

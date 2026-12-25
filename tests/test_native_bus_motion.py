@@ -27,7 +27,7 @@ def patched_menu() -> str:
 
     decomp = Path(apply_patches.require_pinned_decomp())
     source = (decomp / MODULE).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (MODULE + ".patch")
+    patch = ROOT / "compat/decomp" / (MODULE.replace('/', '__') + ".patch")
     return apply_patches.apply_unified_diff(
         source, patch.read_text(encoding="utf-8"), MODULE
     )
@@ -79,7 +79,7 @@ class NativeBusMotion(unittest.TestCase):
         menu = patched_menu()
         body = function_definition_body(menu, "fn_1_1C74")
         state = re.search(
-            r"typedef struct MgmfreeModelState\s*\{.*?^\}\s*MGMFREE_MODEL_STATE;",
+            r"typedef struct(?: MgmfreeModelState)?\s*\{(?:(?!typedef\b).)*?^\}\s*MGMFREE_MODEL_STATE;",
             menu,
             re.M | re.S,
         )

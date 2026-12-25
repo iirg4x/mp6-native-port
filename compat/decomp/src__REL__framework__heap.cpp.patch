@@ -1,0 +1,12 @@
+--- a/src/REL/framework/heap.cpp
++++ b/src/REL/framework/heap.cpp
+@@ -55,0 +56,9 @@
++
++/* REL unloading used to discard this backing allocation with the model heap. */
++void releaseHeapMemory()
++{
++    if (g_memman != 0) {
++        HuMemDirectFree(g_memman);
++        g_memman = 0;
++    }
++}

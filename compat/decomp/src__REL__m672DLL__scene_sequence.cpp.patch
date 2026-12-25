@@ -1,0 +1,22 @@
+--- a/src/REL/m672DLL/scene_sequence.cpp
++++ b/src/REL/m672DLL/scene_sequence.cpp
+@@ -31,0 +32 @@
++#include "REL/framework/assertion.h"
+@@ -34,4 +35,4 @@
+-void fn_1_749C(std::vector<OwnedModel *> *models)
+-{
+-    OwnedModel **first = models->begin();
+-    OwnedModel **last = models->end();
++void fn_1_749C(RelVector<OwnedModel *> *models)
++{
++    auto first = models->begin();
++    auto last = models->end();
+@@ -161 +162 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;
+@@ -185 +186 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;
+@@ -200 +201 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;

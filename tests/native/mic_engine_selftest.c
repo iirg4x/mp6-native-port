@@ -1,8 +1,10 @@
 /* Drives the real mic engine + host (src/mic/) the way game/mic.c does:
  * a word list in the disc's .wrd format, a listening session, recognizer
  * text posted by a fake backend, and the candidate nodes the game reads. */
+#include "mp6_build.h"
 #include "dolphin.h"
 #include "dolphin/mic.h"
+#include "gssdk/gsapi.h"
 #include "mp6_mic.h"
 #include "../../src/mic/mic_internal.h"
 #include "host.h"
@@ -11,28 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct Node {
-    s32 status;
-    u16 count;
-    u16 score;
-    s32 *result;
-    struct Node *next;
-} Node;
-
-typedef void (*ResultFn)(u32, u32, uintptr_t);
-typedef void (*NotifyFn)(u32, s32, u32, u32);
-int gsapi_Init(ResultFn, int);
-int gsapi_NotifySetCallback(NotifyFn);
-int gsapi_EngineOpen(int, void **);
-int gsapi_EngineSetMode(void *, int);
-int gsapi_ContextSetCtxData(void *, void **);
-int gsapi_ContextSetWrdData(void *, void *);
-int gsapi_ContextActivate(void *, void *);
-int gsapi_ContextDeActivate(void *);
-int gsapi_EngineStart(void *);
-int gsapi_EngineRestart(int);
-int gsapi_EngineStop(void *);
-int gsapi_EngineGetParam(void *, int, char **);
+typedef struct _GSAPI_RESULT Node;
 
 /* The host seam pieces mic_host.c uses (single-threaded here). */
 void mp6_host_mutex_init(Mp6Mutex *m) { (void)m; }
@@ -61,23 +42,25 @@ static Node g_seen;
 static int g_seenWord, g_seenWords[4], g_seenCandidates;
 static int g_notified[16];
 
-static void on_result(u32 a, u32 b, uintptr_t node)
+static void on_result(void *context, unsigned long action, struct _GSAPI_RESULT *node,
+                      unsigned long userData)
 {
-    const Node *n = (const Node *)node;
-    (void)a; (void)b;
+    const Node *n = node;
+    (void)context; (void)action; (void)userData;
     g_results++;
     g_seen = *n;
-    g_seenWord = n->count ? n->result[1] : -1;
+    g_seenWord = n->u16NbrWords ? (int)n->pWordIds[1] : -1;
     g_seenCandidates = 0;
-    for (; n != NULL && n->count != 0 && g_seenCandidates < 4; n = n->next) {
-        g_seenWords[g_seenCandidates++] = n->result[1];
+    for (; n != NULL && n->u16NbrWords != 0 && g_seenCandidates < 4; n = n->pNextBest) {
+        g_seenWords[g_seenCandidates++] = (int)n->pWordIds[1];
     }
 }
 
-static void on_notify(u32 a, s32 event, u32 b, u32 c)
+static void on_notify(void *context, enum _GSAPI_NOTIFY_TYPE event, unsigned long value,
+                      unsigned long auxiliary)
 {
-    (void)a; (void)b; (void)c;
-    if (event >= 0 && event < 16) g_notified[event]++;
+    (void)context; (void)value; (void)auxiliary;
+    if ((int)event >= 0 && (int)event < 16) g_notified[event]++;
 }
 
 static size_t make_wrd(u8 *out, const char *const *words, int count)
@@ -117,8 +100,8 @@ int main(void)
         "m665_Goomba0", "m665_Goomba1", "micquiz_chara_Koopa_Kid0", "12", ".S", ".S",
     };
     u8 wrd[512];
-    void *engine = NULL, *ctx = NULL;
-    char *name = NULL;
+    struct _GSAPI_ENGINE *engine = NULL;
+    void *ctx = NULL;
 
     check_normalise("Gimme a hint!", "give me a hint");
     check_normalise("  FIRE, fire ", "fire fire");
@@ -133,6 +116,13 @@ int main(void)
     gsapi_EngineOpen(0, &engine);
     assert(engine != NULL);
     assert(gsapi_ContextSetCtxData(NULL, &ctx) == 0 && ctx != NULL);
+    /* A terminator past the declared size does not end the last spelling. */
+    {
+        u8 partial[] = {0,0,0,11,0,0,0,1,'f','i','r','\0'};
+        assert(gsapi_ContextSetWrdData(ctx, partial) != 0);
+        partial[3] = 12;
+        assert(gsapi_ContextSetWrdData(ctx, partial) == 0);
+    }
     assert(gsapi_ContextSetWrdData(ctx, wrd) == 0);
     assert(gsapi_ContextActivate(engine, ctx) == 0);
     mp6_mic_set_enabled(1);
@@ -160,7 +150,7 @@ int main(void)
     say("drop", 0);
     assert(g_results == 0);
     say("drop bombs", 1);
-    assert(g_results == 1 && g_seenWord == 5 && g_seen.score == 10000 && g_seen.count == 3);
+    assert(g_results == 1 && g_seenWord == 5 && g_seen.u16Conf == 10000 && g_seen.u16NbrWords == 3);
     /* One-shot: later results of the same session are ignored. */
     say("laser", 1);
     assert(g_results == 1);
@@ -185,10 +175,9 @@ int main(void)
     assert(g_results == 6 && g_seenWord >= 1 && g_seenWord <= 3);
     /* Nothing usable: an empty answer, which the game reports as "no result". */
     say("banana", 1);
-    assert(g_results == 7 && g_seen.count == 0);
+    assert(g_results == 7 && g_seen.u16NbrWords == 0);
     say(NULL, 1);
-    assert(g_results == 8 && g_seen.count == 0);
-    assert(gsapi_EngineGetParam(engine, 4, &name) == 0 && strcmp(name, "Laser") == 0);
+    assert(g_results == 8 && g_seen.u16NbrWords == 0);
 
     /* Releasing the talk button finishes the utterance (held at start). */
     gsapi_EngineStop(engine);

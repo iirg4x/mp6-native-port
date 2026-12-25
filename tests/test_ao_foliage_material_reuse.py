@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from tools import apply_patches
 
 try:
     from tools import build
@@ -24,14 +26,7 @@ except (ImportError, OSError):  # pragma: no cover - reported as a bounded skip
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_HEADER = ROOT / "include" / "mp6_ao_foliage_draw.h"
 SELFTEST = ROOT / "tests" / "native" / "ao_foliage_material_reuse_selftest.c"
-HSF_SOURCE_CANDIDATES = (
-    ROOT / "build" / "patched-src" / "src" / "game" / "hsfdraw.c",
-    ROOT / "build" / "verify-patched-src" / "src" / "game" / "hsfdraw.c",
-    ROOT / "build" / "deps" / "marioparty6" / "src" / "game" / "hsfdraw.c",
-    ROOT.parent / "decomp-build" / "src" / "game" / "hsfdraw.c",
-    ROOT / "build" / "board-qa" / "game_hsfdraw_probe.c",
-)
-HSF_ADAPTATION_PATCH = ROOT / "compat" / "decomp" / "src" / "game" / "hsfdraw.c.patch"
+HSF_ADAPTATION_PATCH = ROOT / "compat" / "decomp" / "src__game__hsfdraw.c.patch"
 
 
 def _balanced_block(text: str, start: int) -> str:
@@ -132,6 +127,7 @@ def _extract_subject(source: str) -> tuple[str, str]:
     private_type = type_match.group(0)
 
     helper_markers = (
+        "static inline void mp6HsfReplayFinish",
         "static HSF_MATERIAL *mp6AoFoliageReuseMaterial",
         "static int mp6AoFoliageReuseEligible",
         "static unsigned mp6AoFoliageReuseBatchFlags",
@@ -214,7 +210,7 @@ def _check_render_loop_contract(source: str) -> None:
     loop_start = render_start + loop_match.start()
     loop = _balanced_block(source, loop_start)
 
-    face = "FaceDraw(draw,saved->face);"
+    face = "FaceDraw(draw,saved->face,saved->batches);"
     face_at = loop.find(face)
     if face_at < 0:
         raise AssertionError("per-entry FaceDraw call is missing")
@@ -227,6 +223,7 @@ def _check_render_loop_contract(source: str) -> None:
         "mp6AoFoliageMatrices(draw);",
         "mp6_fi_capture_auxiliary_begin(",
         "GX2SetPolygonOffset(-2.0f,-0.5f,-2.0f,-0.5f,0.0f);",
+        "mp6AoCoverageFaceDraw(draw,saved->face,saved->batch,saved->batches);",
     )
     for term in required_before:
         if term not in before_face:
@@ -252,38 +249,18 @@ def _check_render_loop_contract(source: str) -> None:
         "materialBak=PTR_INVALID;",
         "BmpPtrBak[t]=PTR_INVALID;",
         "shadingBak=vtxModeBak=-1;",
-        "matHookCallF=FALSE;",
+        "mp6HsfMatHookSettle();",  # undoes a material hook's warp, then clears the flag
     ):
         if term not in reset_block:
             raise AssertionError(f"non-reuse cache reset lost: {term}")
-
-
-def _load_generated_hsf_source() -> str:
-    """Load the generated HSF translation unit used by the native build."""
-
-    for path in HSF_SOURCE_CANDIDATES:
-        if path.is_file():
-            source = path.read_text(encoding="utf-8")
-            if '#include "mp6_ao_foliage_draw.h"' not in source:
-                raise AssertionError(
-                    f"generated HSF source lacks the foliage adaptation include: {path}"
-                )
-            if "mp6AoFoliageMaskState();" not in source:
-                raise AssertionError(
-                    f"generated HSF source lacks the foliage mask adaptation: {path}"
-                )
-            return source
-    raise AssertionError(
-        "generated HSF source unavailable; cannot verify the FaceDraw miss path"
-    )
 
 
 def _check_face_draw_mask_paths(source: str) -> None:
     """Prove miss and hit paths each configure the private foliage mask once."""
 
     marker = re.search(
-        r"static\s+void\s+FaceDraw\s*\(\s*HU3D_DRAW_OBJ\s*\*\s*drawObj\s*,"
-        r"\s*HSF_FACE\s*\*\s*face\s*\)",
+        r"static\s+void\s+FaceDrawVisibility\s*\(\s*HU3D_DRAW_OBJ\s*\*\s*drawObj\s*,"
+        r"\s*HSF_FACE\s*\*\s*face\s*,\s*int\s+batches\s*,\s*int\s+omitRaster\s*\)",
         source,
     )
     if not marker:
@@ -294,7 +271,7 @@ def _check_face_draw_mask_paths(source: str) -> None:
         raise AssertionError("FaceDraw must configure the foliage mask exactly once on a miss")
     miss_path = re.search(
         r"if\s*\(\s*matP\s*!=\s*materialBak\s*\)\s*\{.*?"
-        r"mp6AoFoliageMaskState\s*\(\s*\);\s*"
+        r"mp6AoFoliageMaskState\s*\(\s*\);.*?"
         r"GXCallDisplayList\s*\(.*?\}\s*else\s*\{.*?"
         r"GXFastCallDisplayList\s*\(",
         face,
@@ -304,6 +281,15 @@ def _check_face_draw_mask_paths(source: str) -> None:
         raise AssertionError(
             "FaceDraw miss path must mask before GXCallDisplayList and retain GXFastCallDisplayList"
         )
+    capture_paths = face.count('captureForeground && mp6_rt_foreground_hook_begin(Hu3DCameraNo)')
+    if capture_paths != 2 or face.count('if (foreground) mp6_rt_foreground_hook_end(Hu3DCameraNo);') != 2:
+        raise AssertionError('Both terminal HSF display-list paths must bracket foreground draws')
+    if 'const int captureForeground = !foregroundRemembered' not in face:
+        raise AssertionError('Recorded HSF foliage must not be captured twice')
+    if '(modelP->attr & HU3D_ATTR_ZCMP_OFF)' not in face:
+        raise AssertionError('Raw HSF coverage must admit depth-disabled draws')
+    if face.count('mp6AoFoliageRememberedDraw(foregroundRemembered);') != 2:
+        raise AssertionError('Both terminal HSF paths must mark ordering after the original draw')
 
     patch = HSF_ADAPTATION_PATCH.read_text(encoding="utf-8")
     if patch.count("+        mp6AoFoliageMaskState();") != 1:
@@ -333,7 +319,8 @@ class AoFoliageMaterialReuse(unittest.TestCase):
         source = PRODUCTION_HEADER.read_text(encoding="utf-8")
         subject, _reuse_statement = _extract_subject(source)
         _check_render_loop_contract(source)
-        _check_face_draw_mask_paths(_load_generated_hsf_source())
+        hsf = apply_patches.generated_source(apply_patches.require_pinned_decomp(), "src/game/hsfdraw.c")
+        _check_face_draw_mask_paths(hsf)
 
         if build is None or not Path(build.ZIG).is_file():
             self.skipTest("repository Zig compiler is unavailable")
@@ -393,7 +380,7 @@ class AoFoliageMaterialReuse(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         match = re.search(r"CASES\s+(\d+)\s+FAILED\s+(\d+)", result.stdout)
         self.assertIsNotNone(match, result.stdout + result.stderr)
-        self.assertEqual(int(match.group(1)), 47)
+        self.assertEqual(int(match.group(1)), 51 if sys.platform == "win32" else 50)
         self.assertEqual(int(match.group(2)), 0, result.stdout + result.stderr)
 
 

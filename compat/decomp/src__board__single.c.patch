@@ -1,0 +1,9 @@
+--- a/src/board/single.c
++++ b/src/board/single.c
+@@ -36,0 +37 @@
++#include "mp6_rt_scene.h"
+@@ -1932,0 +1934,2 @@
++            const HU3D_MODELID capsuleModel = mbObjModelIDGet(capsuleObj);
++            mp6_rt_scene_mark_ui(capsuleModel, TRUE);
+@@ -1954,0 +1958 @@
++            mp6_rt_scene_mark_ui(capsuleModel, FALSE);

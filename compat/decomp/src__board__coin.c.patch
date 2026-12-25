@@ -1,0 +1,91 @@
+--- a/src/board/coin.c
++++ b/src/board/coin.c
+@@ -1,0 +2 @@
++#include <stdlib.h>
+@@ -23,0 +25 @@
++#include "mp6_rt_scene.h"
+@@ -35,0 +38 @@
++#define COIN_OBJ_ATTR_UI (1 << 21)
+@@ -153 +156,2 @@
+-static u8 coinEffBankTbl[] = {
++/* The 32 retail choices span both adjacent 16-byte source tables. */
++static const u8 coinEffBankTbl[] = {
+@@ -156,3 +159,0 @@
+-};
+-
+-static u8 coinEffBankTbl2[] = {
+@@ -168,0 +170 @@
++#ifdef __MWERKS__
+@@ -181,0 +184,12 @@
++#else
++/* Native: the same three stores in C. */
++static inline void CoinMtxTranslationSet(Mtx mtx, const HuVecF *pos)
++{
++    float x = pos->x;
++    float y = pos->y;
++    float z = pos->z;
++    mtx[0][3] = x;
++    mtx[1][3] = y;
++    mtx[2][3] = z;
++}
++#endif
+@@ -363,0 +378,6 @@
++                        /* A floating display reuses the models drawn by physical coins. */
++                        const BOOL ui = (*attrP & COIN_OBJ_ATTR_UI) != 0;
++                        const BOOL markUi = ui && !mp6_rt_scene_ui_model(modelData[modelIndex]);
++                        if (markUi) {
++                            mp6_rt_scene_mark_ui(modelId[modelIndex], TRUE);
++                        }
+@@ -365,0 +386,3 @@
++                        if (markUi) {
++                            mp6_rt_scene_mark_ui(modelId[modelIndex], FALSE);
++                        }
+@@ -393 +416 @@
+-static inline s16 CoinCreate(void)
++static inline s16 CoinCreate(int drawAttr)
+@@ -419 +442 @@
+-    *attrP = COIN_OBJ_ATTR_DISP | COIN_OBJ_ATTR_USED;
++    *attrP = COIN_OBJ_ATTR_DISP | COIN_OBJ_ATTR_USED | drawAttr;
+@@ -432 +455 @@
+-    return CoinCreate();
++    return CoinCreate(0);
+@@ -499 +522 @@
+-    *attrP = ((modelNo + 2) << 16) | COIN_OBJ_ATTR_USED | COIN_OBJ_ATTR_DISP;
++    *attrP = ((modelNo + 2) << 16) | COIN_OBJ_ATTR_USED | COIN_OBJ_ATTR_DISP | COIN_OBJ_ATTR_UI;
+@@ -546 +569 @@
+-    *attrP = ((modelNo + 12) << 16) | COIN_OBJ_ATTR_USED | COIN_OBJ_ATTR_DISP;
++    *attrP = ((modelNo + 12) << 16) | COIN_OBJ_ATTR_USED | COIN_OBJ_ATTR_DISP | COIN_OBJ_ATTR_UI;
+@@ -811,0 +835,6 @@
++}
++
++void mp6_board_coin_set_ui(s16 objId)
++{
++    objId &= COIN_OBJ_ID_MASK;
++    coinObjData.bank[objId >> 6]->attr[objId & COIN_OBJ_SLOT_MASK] |= COIN_OBJ_ATTR_UI;
+@@ -934,2 +963 @@
+-            /* The bank choice uses 32 indices although coinEffBankTbl declares only 16 entries. */
+-            particleDataP->animBank = coinEffBankTbl[mbRandMod(32)];
++            particleDataP->animBank = coinEffBankTbl[mbRandMod(sizeof(coinEffBankTbl))];
+@@ -1122 +1150 @@
+-    displayObj->mdlId[0] = mbCoinCreate();
++    displayObj->mdlId[0] = CoinCreate(COIN_OBJ_ATTR_UI);
+@@ -1627,3 +1655 @@
+-/* Board events apply four coin changes and optionally display each nonzero applied change.
+- * The wait uses the last created display; with dispF true and no applied changes, its slot is
+- * uninitialized but still passed to the removal check. */
++/* Wait for the last display created by a nonzero change. */
+@@ -1636 +1662 @@
+-    int dispNo;
++    int dispNo = 0;
+@@ -1649,4 +1675,7 @@
+-                dispNo = mbCoinDispCapsuleCreate(&pos, result[i]);
+-            }
+-        }
+-        while (!mbCoinDispKillCheck(dispNo)) {
++                int next = mbCoinDispCapsuleCreate(&pos, result[i]);
++                if (next > 0) {
++                    dispNo = next;
++                }
++            }
++        }
++        while (dispNo > 0 && !mbCoinDispKillCheck(dispNo)) {

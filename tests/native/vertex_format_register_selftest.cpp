@@ -20,6 +20,7 @@ struct State {
     struct Array { u8 stride=0; };
     std::array<Array,MaxVtxAttr> arrays{};
     u32 currentPnMtx=0,clears=0;
+    u32 positionBounds=0;
     bool stateDirty=false;
     GXVtxFmt lastVtxFmt=GX_VTXFMT0;
 #include "vertex_format_cache_fields.inc"
@@ -36,12 +37,14 @@ namespace reference {
 State g_gxState;Logger Log;
 bool g_pipelineConfigDirty=false;
 void mark_pipeline_state_dirty() { g_pipelineConfigDirty=true; g_gxState.stateDirty=true; }
+void invalidate_vertex_fetch_layout(u32) {}
 #include "vertex_format_reference.inc"
 }
 namespace candidate {
 State g_gxState;Logger Log;
 bool g_pipelineConfigDirty=false;
 void mark_pipeline_state_dirty() { g_pipelineConfigDirty=true; g_gxState.stateDirty=true; }
+#include "vertex_fetch_validity.inc"
 #include "vertex_format_subject.inc"
 }
 std::array<u8,26> registers() {
@@ -60,6 +63,10 @@ void equal_state() {
 void write(u8 addr,u32 value,bool endian,bool repeated) {
     auto& a=reference::g_gxState;auto& b=candidate::g_gxState;
     const auto clears=b.clears;
+    const u32 allLayouts = (1u << MaxVtxFmt) - 1;
+    const u32 strideAttr = addr >= 0xB0 && addr <= 0xBF ? u32(addr - 0xB0 + GX_VA_POS) : MaxVtxAttr;
+    const u8 priorStride = strideAttr < MaxVtxAttr ? b.arrays[strideAttr].stride : 0;
+    candidate::sVertexFetchValid = allLayouts;
     a.stateDirty=b.stateDirty=false;
     a.lastVtxFmt=b.lastVtxFmt=GX_VTXFMT3;
     reference::handle_cp(addr,value,endian);candidate::handle_cp(addr,value,endian);
@@ -72,6 +79,16 @@ void write(u8 addr,u32 value,bool endian,bool repeated) {
     } else {
         assert(b.stateDirty==a.stateDirty && b.lastVtxFmt==a.lastVtxFmt);
     }
+    u32 expected = allLayouts;
+    if (!repeated) {
+        if (addr == 0x50 || addr == 0x60 ||
+            (strideAttr < MaxVtxAttr && b.arrays[strideAttr].stride != priorStride)) {
+            expected = 0;
+        } else if (addr >= 0x70 && addr <= 0x97 && (addr & 8) == 0) {
+            expected &= ~(1u << (addr & 7));
+        }
+    }
+    assert(candidate::sVertexFetchValid == expected);
 }
 void correctness() {
     for(bool endian:{false,true}) {

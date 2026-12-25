@@ -1,0 +1,13 @@
+--- a/src/REL/m604DLL/lens_flare.cpp
++++ b/src/REL/m604DLL/lens_flare.cpp
+@@ -86,0 +87,4 @@
++/* PC: the function's static at file scope (same storage and initial value), so it is
++ * reset with the module's data. */
++static Vec lbl_1_data_1D0 = { -100.0f, 4200.0f, 0.0f };
++
+@@ -90 +93,0 @@
+-    static Vec lbl_1_data_1D0 = { -100.0f, 4200.0f, 0.0f };
+@@ -182,0 +186 @@
++            GXEnd(); // PC: Aurora needs the primitive closed.
+@@ -221,0 +226 @@
++    GXEnd(); // PC: Aurora needs the primitive closed.

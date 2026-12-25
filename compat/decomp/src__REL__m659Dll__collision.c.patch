@@ -1,0 +1,5 @@
+--- a/src/REL/m659Dll/collision.c
++++ b/src/REL/m659Dll/collision.c
+@@ -7 +7 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/Include/float.h"
++#include <float.h> /* native: the host float.h, not MSL's by path */

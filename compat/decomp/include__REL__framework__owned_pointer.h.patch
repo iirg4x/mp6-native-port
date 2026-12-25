@@ -1,0 +1,4 @@
+--- a/include/REL/framework/owned_pointer.h
++++ b/include/REL/framework/owned_pointer.h
+@@ -3 +2,0 @@
+-void operator delete(void *);

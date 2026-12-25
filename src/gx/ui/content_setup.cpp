@@ -3,6 +3,7 @@
  * follows the ripped modal.cpp / partyboard's DiscVerificationModal (their
  * src/port/ui/prelaunch.cpp). Scoped content-link styles match the storybook;
  * the native picker, validation and cancellable import pipeline are retained. */
+#include "mp6_build.h"
 #include "content_setup.hpp"
 
 #include "launcher_state.hpp"
@@ -84,9 +85,9 @@ namespace {
     }
 
     const char *kChooseMessage =
-        "Choose your own Mario Party 6 (USA) disc image or an extracted GP6E01 folder.<br/><br/>"
-        "ISO, GCM and RVZ images are supported. Game files are imported once "
-        "(about 740 MB) and kept on this device. No game content is bundled.";
+        "Import your Mario Party 6 (USA) ISO, GCM, RVZ or GP6E01 folder. "
+        "Allow about 740 MB. Updating an older import? Link the disc again. "
+        "Your saves and settings stay in place.";
 
     const char *kAddMoviesMessage =
         "Your game files were linked before minigame preview movies were "
@@ -145,16 +146,12 @@ void ContentSetup::remember_source()
     if (mSourceKind == 0 || mSource.empty()) return;
 #ifdef __ANDROID__
     if (mSource.rfind("content://", 0) == 0 && mp6_saf_persist_uri(mSource.c_str()) != 0) {
-        printf("[CONTENT] the picked source cannot be kept for later imports\n");
-        fflush(stdout);
         return;
     }
 #endif
     const std::string record = dest_disc_root() + "/" + kSourceRecord;
     const std::string line = std::string(1, mSourceKind) + mSource + "\n";
     if (!SDL_SaveFile(record.c_str(), line.data(), line.size())) {
-        printf("[CONTENT] could not record the import source: %s\n", SDL_GetError());
-        fflush(stdout);
     }
 }
 
@@ -170,8 +167,6 @@ bool ContentSetup::reimport_remembered_source()
     if (line.size() < 2) return false;
     const char kind = line[0];
     const std::string source = line.substr(1);
-    printf("[CONTENT] importing again from the linked source to add preview movies\n");
-    fflush(stdout);
     if (kind == 'i') {
         begin_import_image(source);
     } else if (kind == 'f') {
@@ -386,8 +381,6 @@ void ContentSetup::finish_success()
         remember_source();
     }
     refresh_content_state();
-    printf("[CONTENT] import complete -- content root ready\n");
-    fflush(stdout);
     push_toast({
         .type = "content",
         .title = "Content imported",

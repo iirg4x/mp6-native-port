@@ -1,0 +1,5 @@
+--- a/src/REL/m661dll/round_result.c
++++ b/src/REL/m661dll/round_result.c
+@@ -114 +114 @@
+-s16 fn_1_BAA0() {
++s16 fn_1_BAA0(void) {

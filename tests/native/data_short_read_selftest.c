@@ -11,7 +11,9 @@
 static unsigned char archive[4096];
 static int archive_len, expected_offset, bad_read, decoded, closed;
 static int token;
+#if !defined(MP6_INPUT_SCRIPTS) || MP6_INPUT_SCRIPTS
 void OSReport(const char *format, ...) { (void)format; }
+#endif
 void *HuMemDirectMalloc(HEAPID heap, s32 size) { (void)heap; return malloc(size); }
 void HuMemDirectFree(void *data) { free(data); }
 BOOL HuMemMemoryFileSet(void *ptr, u32 num) { (void)ptr; (void)num; return TRUE; }
@@ -68,10 +70,10 @@ int main(void)
         for (int j=0;j<4;j++) {
             expected_offset=4+4*count+16*files[j];
             int before=decoded;
-            CHECK(HuDataReadNumHeapShortForce(0x00f30000|files[j],0,HEAP_MODEL)==&token);
+            CHECK(fn_80009B04(0x00f30000|files[j],0,HEAP_MODEL)==&token);
             CHECK(decoded==before+1 && bad_read==0);
         }
-        CHECK(HuDataReadNumHeapShortForce(0x00f30000|count,0,HEAP_MODEL)==NULL);
+        CHECK(fn_80009B04(0x00f30000|count,0,HEAP_MODEL)==NULL);
     }
     CHECK(closed==10);
     puts("short archive reader big-endian count and offsets: PASS");

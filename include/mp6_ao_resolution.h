@@ -1,10 +1,11 @@
 #ifndef MP6_AO_RESOLUTION_H
 #define MP6_AO_RESOLUTION_H
+#include "mp6_build.h"
 #include <stdint.h>
 #include <stdlib.h>
 
-/* Shading-only budget. Decal coverage, R32 scene depth, foliage color and the
- * final bilateral composite always keep the full framebuffer resolution. */
+/* Budget for shading and, on mobile and web, prepared R32 depth. Decal
+ * coverage, foliage color and final composition keep the full resolution. */
 static inline void mp6_ao_working_size_with_limit(unsigned width, unsigned height,
     unsigned limit, unsigned *aoWidth, unsigned *aoHeight)
 {
@@ -24,14 +25,9 @@ static inline void mp6_ao_working_size(unsigned width, unsigned height,
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     /* 1200. 720 and 960 left stair-steps on characters at 3x phone scale.
      * On the S22+ (2026-10-22) 1200 cost the same as 960 (~102 FPS vs ~119
-     * off), while 1440 fell off a cliff (~66 FPS). Android's interpolated
-     * frames reuse the tick's AO, so the size costs only tick frames. */
-    static int override=-1;
-    if (override<0) { /* MP6_AO_CAP_PX: comparison runs */
-        const char *env=getenv("MP6_AO_CAP_PX");
-        const unsigned long v=env ? strtoul(env,0,10) : 0;
-        override=v>=64 && v<=16384 ? (int)v : 0;
-    }
+     * off), while 1440 fell off a cliff (~66 FPS). On Android this cap
+     * stays fixed even when rendering misses the display budget. */
+    const int override=0;
     unsigned limit=override ? (unsigned)override : 1200;
 #if defined(__EMSCRIPTEN__)
     /* iPhone: half the screen's long side (1398 on a 2796-px Pro Max),
@@ -57,13 +53,7 @@ static inline void mp6_ao_working_size(unsigned width, unsigned height,
 static inline int mp6_ao_reduced_depth(void)
 {
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-    /* MP6_AO_FULL_DEPTH=1 keeps full-resolution depth (comparison runs). */
-    static int reduced = -1;
-    if (reduced < 0) {
-        const char *env = getenv("MP6_AO_FULL_DEPTH");
-        reduced = !(env && env[0] == '1');
-    }
-    return reduced;
+    return 1;
 #else
     return 0;
 #endif

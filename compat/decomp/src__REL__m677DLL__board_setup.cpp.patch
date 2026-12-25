@@ -1,0 +1,4 @@
+--- a/src/REL/m677DLL/board_setup.cpp
++++ b/src/REL/m677DLL/board_setup.cpp
+@@ -3 +2,0 @@
+-#include "REL/framework/frame_durations.h"

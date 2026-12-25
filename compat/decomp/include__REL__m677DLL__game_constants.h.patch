@@ -1,0 +1,8 @@
+--- a/include/REL/m677DLL/game_constants.h
++++ b/include/REL/m677DLL/game_constants.h
+@@ -10 +10 @@
+-static const long tenSeconds = secondsToFrames<long>(10);
++constexpr int tenSeconds = 10 * 60;
+@@ -13 +13 @@
+-static const float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * cmToWorld(980.665f));
++constexpr float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * 980.665f);

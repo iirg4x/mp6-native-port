@@ -1,0 +1,62 @@
+--- a/src/REL/m641Dll/main.c
++++ b/src/REL/m641Dll/main.c
+@@ -87,0 +88,3 @@
++void fn_1_126C(void);
++void fn_1_1798(void);
++void fn_1_13D10(void);
+@@ -101 +104 @@
+-void fn_1_1433C(void) {
++void fn_1_1433C(s16 mode, s16 frameNo) {
+@@ -123,9 +126,9 @@
+-extern void fn_1_B0C0();
+-
+-extern s16 fn_1_141C0(void);
+-
+-extern u8 fn_1_10844(s16);
+-
+-extern u8 fn_1_820C(s32);
+-
+-extern u8 fn_1_ACE0(s32);
++extern void fn_1_B0C0(void);
++
++extern s32 fn_1_141C0(void);
++
++extern s32 fn_1_10844(void);
++
++extern u8 fn_1_820C(s16);
++
++extern s32 fn_1_ACE0(s16);
+@@ -134 +137 @@
+-void fn_1_143F4(s32 unusedMode, s32 frameNo) {
++void fn_1_143F4(s16 unusedMode, s16 frameNo) {
+@@ -148 +151 @@
+-void fn_1_14474(void) {
++void fn_1_14474(s16 mode, s16 frameNo) {
+@@ -163 +166 @@
+-void fn_1_144F8(s32 unusedMode, s16 frameNo) {
++void fn_1_144F8(s16 unusedMode, s16 frameNo) {
+@@ -172 +175 @@
+-void fn_1_1453C(s32 unusedMode, s16 frameNo) {
++void fn_1_1453C(s16 unusedMode, s16 frameNo) {
+@@ -183 +186 @@
+-void fn_1_14598(s32 unusedMode, s16 frameNo) {
++void fn_1_14598(s16 unusedMode, s16 frameNo) {
+@@ -192 +195 @@
+-    shouldAdvance = fn_1_10844(frameNo);
++    shouldAdvance = fn_1_10844();
+@@ -199 +202 @@
+-void fn_1_14624(void) {
++void fn_1_14624(s16 mode, s16 frameNo) {
+@@ -206 +209 @@
+-void fn_1_14664(void) {
++void fn_1_14664(s16 mode, s16 frameNo) {
+@@ -213 +216 @@
+-void fn_1_146A4(void) {
++void fn_1_146A4(s16 mode, s16 frameNo) {
+@@ -218,3 +221,3 @@
+-    30, 2, (MGSEQ_FUNC)fn_1_1433C, (MGSEQ_FUNC)fn_1_143F4,
+-    (MGSEQ_FUNC)fn_1_14474, (MGSEQ_FUNC)fn_1_144F8, (MGSEQ_FUNC)fn_1_1453C, (MGSEQ_FUNC)fn_1_14598,
+-    (MGSEQ_FUNC)fn_1_14624, (MGSEQ_FUNC)fn_1_14664, (MGSEQ_FUNC)fn_1_146A4,
++    30, 2, fn_1_1433C, fn_1_143F4,
++    fn_1_14474, fn_1_144F8, fn_1_1453C, fn_1_14598,
++    fn_1_14624, fn_1_14664, fn_1_146A4,

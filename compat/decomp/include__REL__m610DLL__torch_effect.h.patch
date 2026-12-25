@@ -1,0 +1,4 @@
+--- a/include/REL/m610DLL/torch_effect.h
++++ b/include/REL/m610DLL/torch_effect.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

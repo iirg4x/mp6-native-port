@@ -1,0 +1,8 @@
+--- a/src/REL/m609dll/course.c
++++ b/src/REL/m609dll/course.c
+@@ -44 +44 @@
+-s32 fn_1_126F0(M609Player *,s16);
++s16 fn_1_126F0(M609Player *movement, s16 advanceAfterChase);
+@@ -1976 +1976 @@
+-void fn_1_CA6C(MGACTOR *actor, int hookParameter)
++void fn_1_CA6C(MGACTOR *actor, intptr_t hookParameter)

@@ -15,6 +15,7 @@
  * MP6_MIC_SAPI_WAV=<file.wav> recognises from a WAV file instead of the
  * microphone (automated tests; the file plays once per listening session). */
 
+#include "mp6_build.h"
 #include "mp6_mic.h"
 
 #if defined(_WIN32) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
@@ -107,12 +108,10 @@ static int sapi_open(void)
     if (!sapi_com_init()) return 0;
     hr = CoCreateInstance(&kClsidInprocRecognizer, NULL, CLSCTX_ALL, &kIidRecognizer, (void **)&g_recognizer);
     if (FAILED(hr)) {
-        printf("[MIC] SAPI: no in-process recognizer (0x%08lx)\n", (unsigned long)hr);
         return 0;
     }
     input = sapi_make_input();
     if (input == NULL) {
-        printf("[MIC] SAPI: no capture device\n");
         sapi_release_all();
         return 0;
     }
@@ -128,7 +127,6 @@ static int sapi_open(void)
     }
     if (SUCCEEDED(hr)) hr = ISpRecoContext_SetNotifyWin32Event(g_context);
     if (FAILED(hr)) {
-        printf("[MIC] SAPI: recognizer setup failed (0x%08lx)\n", (unsigned long)hr);
         sapi_release_all();
         return 0;
     }
@@ -145,8 +143,6 @@ int mp6_mic_backend_available(void)
         g_available = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Speech\\Recognizers\\Tokens", 0,
                                     KEY_READ, &key) == ERROR_SUCCESS;
         if (g_available) RegCloseKey(key);
-        printf("[MIC] Windows speech recognizer: %s\n", g_available ? "available" : "not available");
-        fflush(stdout);
     }
     return g_available;
 }
@@ -200,8 +196,6 @@ int mp6_mic_backend_start(const char *const *phrases, int count, int continuous)
     if (SUCCEEDED(hr)) hr = ISpRecoGrammar_SetRuleState(g_grammar, NULL, NULL, SPRS_ACTIVE);
     if (SUCCEEDED(hr)) hr = ISpRecognizer_SetRecoState(g_recognizer, SPRST_ACTIVE);
     if (FAILED(hr)) {
-        printf("[MIC] SAPI: could not start listening (0x%08lx)\n", (unsigned long)hr);
-        fflush(stdout);
         sapi_stop_listening();
         return 0;
     }
@@ -269,8 +263,6 @@ void mp6_mic_backend_poll(void)
             float confidence;
             sapi_text(result, text, sizeof(text));
             confidence = sapi_confidence(result);
-            printf("[MIC] SAPI heard \"%s\" (confidence %.2f)\n", text, confidence);
-            fflush(stdout);
             /* The grammar forces every sound onto some word; a near-zero
              * engine confidence is a cough or the TV, not an answer. */
             if (confidence > 0.0f && confidence < 0.12f) mp6_mic_post_result(NULL, NULL, 0, 1);

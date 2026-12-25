@@ -1,0 +1,16 @@
+--- a/src/REL/m676Dll/scene.c
++++ b/src/REL/m676Dll/scene.c
+@@ -0,0 +1 @@
++#include "mp6_rt_scene.h"
+@@ -180 +181 @@
+-    managerWork = HuMemDirectMallocNum(HEAP_HEAP, 12, 0x10000000);
++    managerWork = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M676SceneManagerWork), 0x10000000);
+@@ -182 +183 @@
+-    memset(managerWork, 0, 12);
++    memset(managerWork, 0, sizeof(M676SceneManagerWork));
+@@ -1713,0 +1715 @@
++        mp6_rt_scene_mark_ui(state->modelId, 1);
+@@ -1766,0 +1769 @@
++        mp6_rt_scene_mark_ui(state->modelId, 1);
+@@ -1801,0 +1805 @@
++    mp6_rt_scene_mark_ui(record->modelId, 0);

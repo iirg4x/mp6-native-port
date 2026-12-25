@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include <aurora/gfx.hpp>
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Element.h>
 #include <RmlUi_Backend.h>
@@ -45,6 +46,25 @@ std::array<TrackedTouch, MaxTrackedTouches> s_trackedTouches{};
 float s_uiScale = 0.0f;
 webgpu::TextureWithSampler s_renderTarget;
 wgpu::BindGroup s_renderTargetCopyBindGroup;
+// The target of the other size the UI uses. A menu draws over the whole
+// window and the overlay over the game's viewport, so opening and closing a
+// menu alternates between two sizes: building a target costs about 1 ms.
+webgpu::TextureWithSampler s_spareRenderTarget;
+wgpu::BindGroup s_spareRenderTargetCopyBindGroup;
+// [MP6] The frame the render target holds (record_frame): what was returned
+// for it and its signature, while s_lastFrameValid. A frame with the same
+// signature is not rendered again.
+RecordedFrame s_lastFrame;
+uint64_t s_lastFrameSignature = 0;
+bool s_lastFrameValid = false;
+
+bool frame_reuse_enabled() noexcept {
+  static const bool enabled = [] {
+    const char* value = std::getenv("MP6_RML_REUSE");
+    return !(value != nullptr && value[0] == '0');
+  }();
+  return enabled;
+}
 
 WebGPURenderInterface* get_render_interface() noexcept {
   return static_cast<WebGPURenderInterface*>(Backend::GetRenderInterface()); // NOLINT(*-pro-type-static-cast-downcast)
@@ -74,6 +94,7 @@ bool full_window_ui() noexcept {
   return g_context && has_visible_full_window_descendant(g_context->GetRootElement());
 }
 
+#ifndef AURORA_PLAYER_BUILD
 bool frame_timings_enabled() noexcept {
   static const bool enabled = [] {
     const char* value = std::getenv("MP6_RML_TIMINGS");
@@ -113,6 +134,12 @@ struct FrameTimings {
     }
   }
 };
+#else
+struct FrameTimings {
+  void mark(size_t) const {}
+  void report() const {}
+};
+#endif
 
 Rml::Vector2i presentation_dimensions_from_window_size(const AuroraWindowSize& size) noexcept {
   if (full_window_ui()) return {int(size.native_fb_width), int(size.native_fb_height)};
@@ -146,6 +173,12 @@ void ensure_render_target(Rml::Vector2i dimensions) noexcept {
   }
   const auto width = static_cast<uint32_t>(dimensions.x);
   const auto height = static_cast<uint32_t>(dimensions.y);
+  if (s_renderTarget.view && s_renderTarget.size.width == width && s_renderTarget.size.height == height) {
+    return;
+  }
+  s_lastFrameValid = false; // another texture from here on
+  std::swap(s_renderTarget, s_spareRenderTarget);
+  std::swap(s_renderTargetCopyBindGroup, s_spareRenderTargetCopyBindGroup);
   if (s_renderTarget.view && s_renderTarget.size.width == width && s_renderTarget.size.height == height) {
     return;
   }
@@ -463,6 +496,13 @@ void set_geometry_transform_palette(std::span<const GeometryTransform> transform
   }
 }
 
+static void set_frame_lead(double seconds) noexcept {
+  auto* systemInterface = static_cast<SystemInterface_Aurora*>(Backend::GetSystemInterface());
+  if (systemInterface != nullptr) {
+    systemInterface->SetFrameLead(seconds);
+  }
+}
+
 void set_input_type(InputType type) noexcept {
   auto* systemInterface = static_cast<SystemInterface_Aurora*>(Backend::GetSystemInterface());
   if (systemInterface != nullptr) {
@@ -520,10 +560,14 @@ void handle_event(SDL_Event& event) noexcept {
 // storybook alone holds four 2048x2048 pages, ~64 MB of the 80 MB of UI
 // textures the web build still held in play. Images no frame has drawn for
 // IdleImageFrames UI frames are released; RmlUi loads one again if it is
-// drawn again (reopening a menu decodes its art once more).
-constexpr uint32_t IdleImageFrames = 300;
-
+// drawn again (reopening a menu decodes its art once more). Web only: that
+// decode is a third of a second on the game thread, a visible hitch each time
+// a menu opens in play, and a native build has the memory to keep the art.
 void release_idle_images(WebGPURenderInterface& renderInterface) noexcept {
+#ifndef __EMSCRIPTEN__
+  (void)renderInterface;
+#else
+  constexpr uint32_t IdleImageFrames = 300;
   static uint32_t frames = 0;
   if (++frames % 60 != 0) return;
   const auto sources = renderInterface.IdleImageSources(IdleImageFrames);
@@ -533,9 +577,10 @@ void release_idle_images(WebGPURenderInterface& renderInterface) noexcept {
   if (!sources.empty()) {
     Log.info("Released {} UI image(s) no frame has drawn lately", sources.size());
   }
+#endif
 }
 
-RecordedFrame record_frame(const webgpu::Viewport& presentViewport) noexcept {
+RecordedFrame record_frame(const webgpu::Viewport& presentViewport, double overlayLead) noexcept {
   if (g_context == nullptr) {
     return {};
   }
@@ -544,6 +589,9 @@ RecordedFrame record_frame(const webgpu::Viewport& presentViewport) noexcept {
   FrameTimings timings;
   timings.mark(0);
   const bool fullWindow = full_window_ui();
+  // Frame prediction belongs to the passive game overlay. The book and
+  // its controls share real elapsed time even during a replay or a frame cap.
+  set_frame_lead(fullWindow ? 0. : overlayLead);
   const Rml::Vector2i dim = fullWindow
       ? Rml::Vector2i{int(webgpu::g_graphicsConfig.surfaceConfiguration.width), int(webgpu::g_graphicsConfig.surfaceConfiguration.height)}
       : dimensions_from_viewport(presentViewport);
@@ -558,12 +606,14 @@ RecordedFrame record_frame(const webgpu::Viewport& presentViewport) noexcept {
   timings.mark(2);
   // A full-window menu is an independent overlay, not a resized game composite.
   const bool needsBackdrop = !fullWindow && context_has_visible_backdrop_filter(g_context);
+  if (needsBackdrop) gfx::preserve_efb_output();
 
   auto* renderInterface = get_render_interface();
   renderInterface->SetWindowSize(g_context->GetDimensions());
   timings.mark(3);
-  renderInterface->BeginFrame(s_renderTarget, webgpu::present_source(),
-                              needsBackdrop ? BaseLayerContent::Scene : BaseLayerContent::Transparent);
+  // Listed, and rendered only if it differs from the frame the target holds.
+  renderInterface->BeginDeferredFrame(s_renderTarget, webgpu::present_source(),
+                                      needsBackdrop ? BaseLayerContent::Scene : BaseLayerContent::Transparent);
 
   Backend::BeginFrame();
   timings.mark(4);
@@ -571,19 +621,31 @@ RecordedFrame record_frame(const webgpu::Viewport& presentViewport) noexcept {
   timings.mark(5);
   Backend::PresentFrame();
 
-  const bool rendered = renderInterface->EndFrame();
+  const bool reusable = frame_reuse_enabled() && s_lastFrameValid && !needsBackdrop &&
+                        s_lastFrame.fullWindow == fullWindow;
+  uint64_t signature = s_lastFrameSignature;
+  const auto outcome = renderInterface->FinishDeferredFrame(reusable, signature);
   release_idle_images(*renderInterface);
   timings.mark(6);
   timings.report();
-  if (!rendered) {
+  if (outcome == WebGPURenderInterface::FrameOutcome::Unchanged) {
+    return s_lastFrame;
+  }
+  if (outcome == WebGPURenderInterface::FrameOutcome::Empty) {
     // We didn't render anything
+    s_lastFrameValid = false;
     return {};
   }
-  return {
+  RecordedFrame frame{
       .bindGroup = s_renderTargetCopyBindGroup,
       .overlay = !needsBackdrop,
       .fullWindow = fullWindow,
   };
+  frame.bounded = renderInterface->DrawnBounds(frame.bounds);
+  s_lastFrame = frame;
+  s_lastFrameSignature = signature;
+  s_lastFrameValid = true;
+  return frame;
 }
 
 void shutdown() noexcept {
@@ -596,5 +658,9 @@ void shutdown() noexcept {
   g_context = nullptr;
   s_renderTarget = {};
   s_renderTargetCopyBindGroup = {};
+  s_spareRenderTarget = {};
+  s_spareRenderTargetCopyBindGroup = {};
+  s_lastFrame = {};
+  s_lastFrameValid = false;
 }
 } // namespace aurora::rmlui

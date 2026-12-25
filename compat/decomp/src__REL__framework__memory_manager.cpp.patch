@@ -1,0 +1,22 @@
+--- a/src/REL/framework/memory_manager.cpp
++++ b/src/REL/framework/memory_manager.cpp
+@@ -7 +7 @@
+-void *MemoryManager::allocateBlock(HeapNode *node, unsigned long byteCount)
++void *MemoryManager::allocateBlock(HeapNode *node, std::size_t byteCount)
+@@ -10,2 +10,2 @@
+-    int remaining = node->size - byteCount;
+-    if (remaining < 32) {
++    std::ptrdiff_t remaining = node->size - static_cast<std::ptrdiff_t>(byteCount);
++    if (remaining < static_cast<std::ptrdiff_t>(heapBlockHeaderBytes)) {
+@@ -13 +13 @@
+-        return node + 2;
++        return reinterpret_cast<char *>(node) + heapBlockHeaderBytes;
+@@ -20 +20 @@
+-    node->size = -byteCount;
++    node->size = -static_cast<std::ptrdiff_t>(byteCount);
+@@ -25 +25 @@
+-    return node + 2;
++    return reinterpret_cast<char *>(node) + heapBlockHeaderBytes;
+@@ -29 +29 @@
+-MemoryManager *MemoryManager::initialize(unsigned long byteCount)
++MemoryManager *MemoryManager::initialize(std::size_t byteCount)

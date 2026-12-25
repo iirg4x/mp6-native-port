@@ -1,0 +1,10 @@
+--- a/src/REL/m623DLL/scene_camera.cpp
++++ b/src/REL/m623DLL/scene_camera.cpp
+@@ -39 +39 @@
+-    std::vector<int> boundaries;
++    RelVector<int> boundaries;
+@@ -263,2 +263,2 @@
+-    std::vector<Sphere *> soloSpheres;
+-    std::vector<Sphere *> teamSpheres;
++    RelVector<Sphere *> soloSpheres;
++    RelVector<Sphere *> teamSpheres;

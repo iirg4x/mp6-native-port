@@ -1,0 +1,5 @@
+--- a/src/REL/m654DLL/pad_control.cpp
++++ b/src/REL/m654DLL/pad_control.cpp
+@@ -79 +79 @@
+-    absoluteAngle = __fabsf(halfAngle);
++    absoluteAngle = fabsf(halfAngle);

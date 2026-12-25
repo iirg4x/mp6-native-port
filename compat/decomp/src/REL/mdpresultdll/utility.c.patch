@@ -1,5 +1,0 @@
---- a/src/REL/mdpresultdll/utility.c
-+++ b/src/REL/mdpresultdll/utility.c
-@@ -1076,0 +1077,2 @@
-+    /* Finish the native trail draw before another callback changes GX state. */
-+    GXEnd();

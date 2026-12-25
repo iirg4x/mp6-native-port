@@ -1,0 +1,6 @@
+--- a/include/REL/m681DLL/motion_object.h
++++ b/include/REL/m681DLL/motion_object.h
+@@ -10 +10,2 @@
+-    const unsigned long *modelData;
++    MP6_REL_ALLOCATORS
++    const u32 *modelData;

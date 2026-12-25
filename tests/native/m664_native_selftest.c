@@ -50,18 +50,18 @@ void Hu3DModelAttrReset(HU3D_MODELID modelId, u32 attr)
     (void)attr;
 }
 
-void Hu3DModelShadowReset(HU3D_MODELID modelId)
+void fn_80026EF0(HU3D_MODELID modelId)
 {
     (void)modelId;
 }
 
-f32 Hu3DMotionTimeGet(HU3D_MODELID modelId)
+f32 fn_8002D4E0(HU3D_MODELID modelId)
 {
     (void)modelId;
     return 0.0f;
 }
 
-s32 Hu3DMotionEndCheck(HU3D_MODELID modelId)
+s32 fn_8002D75C(HU3D_MODELID modelId)
 {
     (void)modelId;
     return 0;
@@ -74,7 +74,7 @@ void Hu3DModelObjPosGet(HU3D_MODELID modelId, char *objName, HuVecF *position)
     *position = (HuVecF){0.0f, 100.0f, 0.0f};
 }
 
-void Hu3DModelObjMtxGet(HU3D_MODELID modelId, char *objName, Mtx matrix)
+void fn_80023398(HU3D_MODELID modelId, char *objName, Mtx matrix)
 {
     (void)modelId;
     assert(objName != NULL);
@@ -87,7 +87,7 @@ void Hu3DModelPosSetV(HU3D_MODELID modelId, HuVecF *position)
     (void)position;
 }
 
-void Hu3DModelRotSetV(HU3D_MODELID modelId, HuVecF *rotation)
+void fn_80026838(HU3D_MODELID modelId, HuVecF *rotation)
 {
     (void)modelId;
     (void)rotation;
@@ -120,7 +120,7 @@ s32 frandmod(s32 limit)
     return 0;
 }
 
-BOOL MgActorColMapPolyGet(HuVecF *pos1, HuVecF *pos2, u32 mask,
+BOOL fn_80086910(HuVecF *pos1, HuVecF *pos2, u32 mask,
                           MGACTOR_COLMAP_POLY *outPoly)
 {
     assert(mask == ~0U);

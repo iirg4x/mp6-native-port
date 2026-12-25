@@ -1,0 +1,19 @@
+--- a/src/REL/m677DLL/koopa_falls_event.cpp
++++ b/src/REL/m677DLL/koopa_falls_event.cpp
+@@ -12,0 +13,3 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++#include "mp6_rt_scene.h"
++#endif
+@@ -25,0 +29 @@
++    MP6_REL_ALLOCATORS
+@@ -43,0 +48,4 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++                /* At the same depth, stop the room from projecting a second silhouette. */
++                mp6_rt_scene_end_world_shadow(model);
++#endif
+@@ -123 +131 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {
+@@ -159 +167 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {

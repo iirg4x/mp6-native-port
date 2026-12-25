@@ -1,0 +1,56 @@
+--- a/src/REL/m611DLL/particle_effect.cpp
++++ b/src/REL/m611DLL/particle_effect.cpp
+@@ -156 +156 @@
+-ListRoot<RadialBurstModel> lbl_1_bss_AC;
++MP6_REL_OBJECT(ListRoot<RadialBurstModel>, lbl_1_bss_AC);
+@@ -262 +262 @@
+-ListRoot<FadingParticleModel> lbl_1_bss_C0;
++MP6_REL_OBJECT(ListRoot<FadingParticleModel>, lbl_1_bss_C0);
+@@ -369 +369 @@
+-ListRoot<RotatingBurstModel> lbl_1_bss_D4;
++MP6_REL_OBJECT(ListRoot<RotatingBurstModel>, lbl_1_bss_D4);
+@@ -482 +482 @@
+-ListRoot<EffectNode> lbl_1_bss_E8;
++MP6_REL_OBJECT(ListRoot<EffectNode>, lbl_1_bss_E8);
+@@ -647,0 +648 @@
++    GXEnd();
+@@ -651 +652 @@
+-ListRoot<EffectModel> lbl_1_bss_FC;
++MP6_REL_OBJECT(ListRoot<EffectModel>, lbl_1_bss_FC);
+@@ -772,0 +774 @@
++    GXEnd();
+@@ -776 +778 @@
+-ListRoot<RotatedSpriteEffect> lbl_1_bss_110;
++MP6_REL_OBJECT(ListRoot<RotatedSpriteEffect>, lbl_1_bss_110);
+@@ -905,0 +908 @@
++    GXEnd();
+@@ -909 +912 @@
+-ListRoot<GroundSpriteEffect> lbl_1_bss_124;
++MP6_REL_OBJECT(ListRoot<GroundSpriteEffect>, lbl_1_bss_124);
+@@ -1026,0 +1030 @@
++    GXEnd();
+@@ -1030 +1034 @@
+-ListRoot<MotionParticleOwner> lbl_1_bss_138;
++MP6_REL_OBJECT(ListRoot<MotionParticleOwner>, lbl_1_bss_138);
+@@ -1054 +1058 @@
+-        static f32 initialSpeed = 5.0f;
++        static const f32 initialSpeed = 5.0f;
+@@ -1125 +1129 @@
+-            static f32 respawnSpeed = 5.0f;
++            static const f32 respawnSpeed = 5.0f;
+@@ -1166,0 +1171 @@
++        GXEnd();
+@@ -1196,0 +1202 @@
++            GXEnd();
+@@ -1202 +1208 @@
+-ListRoot<ParticleStrip> lbl_1_bss_15C;
++MP6_REL_OBJECT(ListRoot<ParticleStrip>, lbl_1_bss_15C);
+@@ -1275,0 +1282 @@
++    GXEnd();
+@@ -1279 +1286 @@
+-ListRoot<TimedFlash> lbl_1_bss_170;
++MP6_REL_OBJECT(ListRoot<TimedFlash>, lbl_1_bss_170);
+@@ -1414 +1421,2 @@
+-}
++    GXEnd();
++}

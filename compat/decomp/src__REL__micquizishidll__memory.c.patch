@@ -1,0 +1,66 @@
+--- a/src/REL/micquizishidll/memory.c
++++ b/src/REL/micquizishidll/memory.c
+@@ -0,0 +1,20 @@
++#include "mp6_micquiz.h"
++#include "game/hu3d.h"
++typedef struct MicquizModelWork_s {
++    Vec displacement;
++    Vec movement;
++    s32 timer;
++    Vec *positions;
++    s32 targetIndex;
++    Vec position;
++    Vec previousPosition;
++    Vec rotation;
++    s32 sourceSequence;
++    s32 motionState;
++    s32 state;
++    f32 depthOffset;
++    s32 objectIndex;
++    HU3D_MODELID model;
++    HU3D_MOTIONID motions[4];
++} MicquizModelWork;
++
+@@ -213,0 +234 @@
++    HU3D_MODELID stageRoom;
+@@ -238,0 +260 @@
++    stageRoom = lbl_1_bss_DFA; /* the stage front is in this model; the next load takes over the variable */
+@@ -269,0 +292 @@
++    mp6_micquiz_stage_widen(stageRoom, "dai", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -277 +300 @@
+-        lbl_1_bss_DFC[index]->data = HuMemDirectMallocNum(HEAP_HEAP, 0x68, 0x10000000);
++        lbl_1_bss_DFC[index]->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(MicquizModelWork), 0x10000000);
+@@ -296,17 +318,0 @@
+-typedef struct MicquizModelWork_s {
+-    Vec displacement;
+-    Vec movement;
+-    s32 timer;
+-    Vec *positions;
+-    s32 targetIndex;
+-    Vec position;
+-    Vec previousPosition;
+-    Vec rotation;
+-    s32 sourceSequence;
+-    s32 motionState;
+-    s32 state;
+-    f32 depthOffset;
+-    s32 objectIndex;
+-    HU3D_MODELID model;
+-    HU3D_MOTIONID motions[4];
+-} MicquizModelWork;
+@@ -911,0 +918,3 @@
++    if (lbl_1_bss_D50 < 2 || lbl_1_bss_D50 > 8) {
++        return;
++    }
+@@ -913 +921,0 @@
+-    lbl_1_bss_D64 = randomSelection;
+@@ -914,0 +923,3 @@
++        if (!lbl_1_bss_DFC[index] || !lbl_1_bss_DFC[index]->data) {
++            continue;
++        }
+@@ -917,0 +929 @@
++            lbl_1_bss_D64 = randomSelection;
+@@ -925,0 +938,3 @@
++    if (index == lbl_1_bss_D50) {
++        return;
++    }

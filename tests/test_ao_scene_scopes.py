@@ -36,7 +36,7 @@ class AmbientOcclusionSceneScopeTests(unittest.TestCase):
     def test_opening_excludes_page_capture_and_postdraw_reopens_depth(self):
         source = apply_rel(
             "src/REL/bootDll/opening.c",
-            "compat/decomp/src/REL/bootDll/opening.c.patch",
+            "compat/decomp/src__REL__bootDll__opening.c.patch",
         )
         pre = function_slice(
             source,
@@ -51,11 +51,11 @@ class AmbientOcclusionSceneScopeTests(unittest.TestCase):
 
         # The illustration capture is layer 0; exclude only that segment.
         self.assertIn(
-            "Hu3DCameraLayerHookSet(OPENING_CAMERA_BIT, 0, PreDrawHook);",
+            "fn_8002583C(OPENING_CAMERA_BIT, 0, PreDrawHook);",
             source,
         )
         self.assertIn(
-            "Hu3DCameraLayerHookSet(OPENING_CAMERA_BIT, 8, PostDrawHook);",
+            "fn_8002583C(OPENING_CAMERA_BIT, 8, PostDrawHook);",
             source,
         )
         exclude = pre.index("mp6_ao_camera_exclude(Hu3DCameraNo);")
@@ -68,15 +68,15 @@ class AmbientOcclusionSceneScopeTests(unittest.TestCase):
         # PostDrawHook's depth clear is after the page/frame copy.  The
         # shared Hu3DZClear hook retires the illustrated depth and reopens the
         # next eligible 3D segment before the subsequent layer.
-        clear = post.index("Hu3DZClear();")
-        self.assertLess(post.rfind("Hu3DFbCopyExec(", 0, clear), clear)
+        clear = post.index("fn_8002BF48();")
+        self.assertLess(post.rfind("fn_8002BCDC(", 0, clear), clear)
         self.assertNotIn("mp6_enh_set_values", source)
         self.assertNotRegex(source, r"ambientOcclusion\s*=")
 
     def test_mdsel_feedback_ends_then_excludes_before_ortho(self):
         source = apply_rel(
             "src/REL/mdseldll/mdsel.c",
-            "compat/decomp/src/REL/mdseldll/mdsel.c.patch",
+            "compat/decomp/src__REL__mdseldll__mdsel.c.patch",
         )
         body = function_slice(
             source,
@@ -95,7 +95,7 @@ class AmbientOcclusionSceneScopeTests(unittest.TestCase):
     def test_party_feedback_ends_then_excludes_and_clears_after_copy(self):
         source = apply_rel(
             "src/REL/mdpartydll/stage.c",
-            "compat/decomp/src/REL/mdpartydll/stage.c.patch",
+            "compat/decomp/src__REL__mdpartydll__stage.c.patch",
         )
         body = function_slice(
             source,
@@ -106,7 +106,7 @@ class AmbientOcclusionSceneScopeTests(unittest.TestCase):
         exclude = body.index("mp6_ao_camera_exclude(Hu3DCameraNo);")
         ortho = body.index("MTXOrtho(")
         copy = body.index("GXCopyTex(")
-        clear = body.index("Hu3DZClear();")
+        clear = body.index("fn_8002BF48();")
         self.assertLess(end, exclude)
         self.assertLess(exclude, ortho)
         self.assertLess(copy, clear)

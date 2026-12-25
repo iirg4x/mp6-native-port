@@ -3,6 +3,7 @@ package org.libsdl.app;
 import android.app.Activity;
 import android.content.Context;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 
 /**
@@ -23,22 +24,21 @@ public class SDL {
         setContext(null);
 
         SDLActivity.initialize();
-        SDLAudioManager.initialize();
         SDLControllerManager.initialize();
     }
 
     // This function stores the current activity (SDL or not)
     static public void setContext(Activity context) {
-        SDLAudioManager.setContext(context);
-        mContext = context;
+        mContext = new WeakReference<>(context);
+        SDLAudioManager.unregisterAudioDeviceCallback();
     }
 
     static public Activity getContext() {
-        return mContext;
+        return mContext.get();
     }
 
     static void loadLibrary(String libraryName) throws UnsatisfiedLinkError, SecurityException, NullPointerException {
-        loadLibrary(libraryName, mContext);
+        loadLibrary(libraryName, getContext());
     }
 
     static void loadLibrary(String libraryName, Context context) throws UnsatisfiedLinkError, SecurityException, NullPointerException {
@@ -86,5 +86,5 @@ public class SDL {
         }
     }
 
-    protected static Activity mContext;
+    private static volatile WeakReference<Activity> mContext = new WeakReference<>(null);
 }

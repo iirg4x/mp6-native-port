@@ -1,0 +1,20 @@
+--- a/src/REL/m639DLL/line_object.cpp
++++ b/src/REL/m639DLL/line_object.cpp
+@@ -148,2 +148,2 @@
+-    std::list<Line>::iterator node = lines.begin();
+-    std::list<Line>::iterator end = lines.end();
++    std::list<Line, RelAllocator<Line> >::iterator node = lines.begin();
++    std::list<Line, RelAllocator<Line> >::iterator end = lines.end();
+@@ -153 +153,4 @@
+-            lines.erase(node);
++            /* PC: upstream advanced the erased node (MSL read its stale link); step to the
++             * element after it directly. */
++            node = lines.erase(node);
++            continue;
+@@ -201,2 +204,2 @@
+-        std::list<Line>::iterator node = lines.begin();
+-        std::list<Line>::iterator end = lines.end();
++        std::list<Line, RelAllocator<Line> >::iterator node = lines.begin();
++        std::list<Line, RelAllocator<Line> >::iterator end = lines.end();
+@@ -207,0 +211 @@
++        GXEnd(); // PC: Aurora needs the primitive closed.

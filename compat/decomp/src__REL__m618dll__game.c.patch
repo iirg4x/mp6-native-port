@@ -1,0 +1,70 @@
+--- a/src/REL/m618dll/game.c
++++ b/src/REL/m618dll/game.c
+@@ -1 +1 @@
+-/* Lift Leapers course setup, movement, CPU decisions, and results. */
++#include "mp6_widescreen.h"
+@@ -42 +42,2 @@
+-unsigned char m618UnknownBss3C[4]; /* Four bytes whose game use is not established. */
++#include "mp6_m618_widescreen.h"
++unsigned char m618UnknownBss3C[4]; /* Retail interval; original purpose unknown. */
+@@ -49,0 +51 @@
++    portWideWallsInit();
+@@ -254,0 +257 @@
++            portBackdropCameras[3][1] = (u16) lbl_1_data_28[lbl_1_bss_54C];
+@@ -255,0 +259 @@
++            portBackdropCameras[3][2] = (u16) lbl_1_data_28[lbl_1_bss_54C];
+@@ -259,0 +264 @@
++            portWallCameras[3][0] = (u16) lbl_1_data_28[lbl_1_bss_54C];
+@@ -374,0 +380 @@
++    portWideWallsUpdate();
+@@ -999,0 +1006 @@
++    portWideWallsUpdate();
+@@ -1054,0 +1062,2 @@
++        if (i == 1) portWideBackdropCreate(i, 0, DATANUM(DATA_m618, 76), "ita01", 1, 0.0f, 0.0f);
++        if (i == 3) portWideBackdropCreate(i, 0, DATANUM(DATA_m618, 79), "mekureru00", -1, 0.0f, 0.0f);
+@@ -1060,0 +1070 @@
++            if (i == 3) portWideBackdropCreate(i, 1, DATANUM(DATA_m618, 80), "4st_haikei01", 2, 1524.685f, 0.0f);
+@@ -1067,0 +1078 @@
++            portWideBackdropCreate(i, 2, DATANUM(DATA_m618, 81), "4st_haikei02", 2, 1499.445f, -30.255f);
+@@ -1115,0 +1127,7 @@
++        /* Widen only walls with open sky beyond them. A wall that meets a
++         * neighbouring section leaves that section to show in the margin. */
++        if (i == 0) {
++            portWideWallCreate(i, 0, DATANUM(0x4d0000, 83), "1st_kabe00", -428.1176f);
++        } else if (i == 2) {
++            portWideWallCreate(i, 0, DATANUM(0x4d0000, 96), "3st_kabe00", 2000.0f);
++        }
+@@ -1314,0 +1333,31 @@
++/* Widescreen: the course hides each section once every player has left
++ * it, which the 4:3 frames never see but the wider ones do, beside the
++ * neighbouring section. Keep every section's scenery shown then. Only the
++ * drawn models: the lifts' collision follows the native rule. */
++static void portWideSectionsShow(void)
++{
++    HU3D_MODELID *scenery[] = {
++        &lbl_1_bss_2F4[0][0], &lbl_1_bss_2CC[0][0], &lbl_1_bss_2BC[0][0], &lbl_1_bss_2BC[0][1],
++        &lbl_1_bss_2F4[1][0], &lbl_1_bss_2CC[1][0], &lbl_1_bss_2CC[1][1], &lbl_1_bss_2CC[1][2],
++        &lbl_1_bss_2CC[1][3], &lbl_1_bss_2BC[1][0], &lbl_1_bss_2BC[1][1], &lbl_1_bss_2B4[0][0],
++        &lbl_1_bss_2B4[0][1],
++        &lbl_1_bss_2F4[2][0], &lbl_1_bss_2F4[2][1], &lbl_1_bss_2CC[2][0], &lbl_1_bss_2CC[2][1],
++        &lbl_1_bss_2CC[2][2], &lbl_1_bss_2CC[2][3], &lbl_1_bss_2CC[2][4], &lbl_1_bss_2BC[2][0],
++        &lbl_1_bss_2BC[2][1],
++        &lbl_1_bss_2F4[3][0], &lbl_1_bss_2F4[3][1], &lbl_1_bss_2F4[3][2], &lbl_1_bss_2CC[3][0],
++        &lbl_1_bss_2CC[3][1], &lbl_1_bss_2CC[3][2], &lbl_1_bss_2BC[3][0], &lbl_1_bss_2B4[1][0],
++        &lbl_1_bss_2B4[1][1],
++    };
++    s32 i;
++
++    if (!mp6_widescreen_enabled() || mp6_widescreen_scale_factor() <= 1.0f) {
++        return;
++    }
++    for (i = 0; i < (s32)(sizeof(scenery) / sizeof(scenery[0])); i++) {
++        Hu3DModelAttrReset(*scenery[i], HU3D_ATTR_DISPOFF);
++    }
++    for (i = 0; i < 37; i++) {
++        Hu3DModelAttrReset(lbl_1_bss_30C[i].model, HU3D_ATTR_DISPOFF);
++    }
++}
++
+@@ -1485,0 +1535 @@
++    portWideSectionsShow();

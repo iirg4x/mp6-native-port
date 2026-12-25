@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_modes, native_namespace
+from tools import apply_patches, build, native_overlays
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,10 +60,20 @@ RESET_OWNERS = {
 def patched(decomp, unit):
     rel = f"src/REL/{MODULE}/{unit}.c"
     original = (decomp / rel).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (rel + ".patch")
+    patch = ROOT / "compat/decomp" / (rel.replace('/', '__') + ".patch")
     if patch.exists():
         original = apply_patches.apply_unified_diff(original, patch.read_text(encoding="utf-8"), rel)
     return apply_patches.with_rel_state(original, rel)
+
+
+def sprite_anim_data_read_macro():
+    """game/sprite.h's HuSprAnimDataRead, for probes that stub its two calls."""
+    header = (Path(apply_patches.require_pinned_decomp()) / "include/game/sprite.h").read_text(
+        encoding="utf-8")
+    match = re.search(r"^#define HuSprAnimDataRead\(\w+\) [^\n]+$", header, re.M)
+    if match is None:
+        raise AssertionError("game/sprite.h no longer defines HuSprAnimDataRead")
+    return match.group()
 
 
 def function_body(source, name):
@@ -116,7 +126,7 @@ def execute_reset_owners(testcase, decomp, module, units, entry_unit):
         apply_patches.apply_all(out_dir=str(patched_root))
         flags_by_unit = {
             Path(rel).stem: flags
-            for rel, flags in native_modes.sources(decomp)
+            for rel, flags in native_overlays.modes.sources(decomp)
             if Path(rel).parent.name == module
         }
         objects = []
@@ -210,53 +220,11 @@ def execute_preview_draw(testcase, preview):
         executable = temporary / "preview_draw_probe.exe"
         source.write_text(r'''#include <assert.h>
 
-typedef short s16;
-typedef float f32;
+#include <dolphin/gx/GXEnum.h>
 typedef f32 Mtx[3][4];
 typedef struct HU3D_MODEL_s { int unused; } HU3D_MODEL;
 typedef struct ANIMDATA_s { int tag; } ANIMDATA;
 
-#define GX_VA_POS 0
-#define GX_VA_TEX0 1
-#define GX_DIRECT 2
-#define GX_VTXFMT0 0
-#define GX_POS_XYZ 3
-#define GX_F32 4
-#define GX_TEX_ST 5
-#define GX_CULL_NONE 6
-#define GX_TRUE 1
-#define GX_FALSE 0
-#define GX_LEQUAL 7
-#define GX_BM_BLEND 8
-#define GX_BL_SRCALPHA 9
-#define GX_BL_INVSRCALPHA 10
-#define GX_LO_NOOP 11
-#define GX_COLOR0A0 12
-#define GX_COLOR1A1 13
-#define GX_SRC_REG 14
-#define GX_DF_CLAMP 15
-#define GX_AF_SPOT 16
-#define GX_TG_MTX2x4 17
-#define GX_TG_TEX0 18
-#define GX_IDENTITY 19
-#define GX_FALSE 0
-#define GX_PTIDENTITY 20
-#define GX_TEVSTAGE0 21
-#define GX_TEXMAP0 22
-#define GX_TEXMAP1 23
-#define GX_COLOR0 24
-#define GX_CC_ZERO 25
-#define GX_CC_TEXC 26
-#define GX_TEV_ADD 27
-#define GX_TB_ZERO 28
-#define GX_CS_SCALE_1 29
-#define GX_TEVPREV 30
-#define GX_CA_ZERO 31
-#define GX_CA_TEXA 32
-#define GX_TEXCOORD0 33
-#define GX_QUADS 34
-#define GX_CLAMP 35
-#define GX_TF_RGB565 5
 #define TOURNAMENT_PREVIEW_CAPTURE_WIDTH 284
 #define TOURNAMENT_PREVIEW_CAPTURE_HEIGHT 256
 
@@ -307,7 +275,7 @@ static int HuTHPStartCheck(void) {
 thp_checks += 1;
 return thp_started;
 }
-static void Hu3DTexLoad(void *texture, int width, int height, int format,
+static void fn_800360D8(void *texture, int width, int height, int format,
                     int wrap_s, int wrap_t, int mipmap, int map) {
 (void)texture; (void)width; (void)height; (void)format;
 (void)wrap_s; (void)wrap_t; (void)mipmap; (void)map;
@@ -429,11 +397,12 @@ return 0;
 
 
 
-def execute_preview_control(testcase, preview):
+def execute_preview_control(testcase, preview, *, framebuffer=False):
     """Execute the patched preview entry points against bounded native stubs."""
     create = function_body(preview, "fn_1_0")
     start_movie = function_body(preview, "fn_1_6F4")
     capture = function_body(preview, "fn_1_854")
+    anim_data_read = sprite_anim_data_read_macro()
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
         temporary = Path(temporary)
         source = temporary / "preview_probe.c"
@@ -459,9 +428,18 @@ int movie[2][1];
 } MGDATA;
 
 #define HUSPR_NONE (-1)
-#define HU_MEMNUM_OVL 3
-#define HEAP_MODEL 4
-#define GX_TF_RGB565 5
+#define HU_MEMNUM_OVL 0x10000000
+#define HEAP_MODEL 2
+#if FRAMEBUFFER_PREVIEW
+#define GX_TF_RGB565 4
+#define PREVIEW_FORMAT GX_TF_RGB565
+#define PREVIEW_BYTES 2
+#else
+#define GX_TF_RGBA8 6
+#define PREVIEW_FORMAT GX_TF_RGBA8
+#define PREVIEW_BYTES 4
+#endif
+#define HUSPR_DRAWNO_BACK 127
 #define DATA_mgmrensho 0
 #define DATA_mgmtournament 0
 #define HU3D_CAM0 1
@@ -474,22 +452,16 @@ static MGDATA MgDataTbl[1] = {
 };
 static ANIMDATA frame_animation = { 1 };
 static ANIMDATA still_animation = { 2 };
-static unsigned char framebuffer[284 * 256 * 2];
+static unsigned char movie_frame[284 * 256 * PREVIEW_BYTES];
 
 static int movie_create_result;
 static int movie_create_calls;
 static int member_set_calls;
 static int draw_no_calls;
-static int pos_set_calls;
+static int placement_calls;
 static int last_member;
 static int thp_started;
-static int render_width;
-static int framebuffer_copy_calls;
-static int framebuffer_copy_x;
-static int framebuffer_copy_y;
-static int framebuffer_copy_width;
-static int framebuffer_copy_height;
-static void *framebuffer_copy_destination;
+static int copy_calls;
 
 static void fn_1_898(void *model, void *matrix) {
 (void)model;
@@ -516,13 +488,13 @@ static void Hu3DModelScaleSet(HU3D_MODELID model, f32 x, f32 y, f32 z) {
 (void)model;
 assert(x == 1.0f && y == 1.0f && z == 1.0f);
 }
-static void *HuDataSelHeapReadNum(int data, s16 overlay, s16 heap) {
+static void *HuDataSelHeapReadNum(int data, s32 overlay, s16 heap) {
 (void)data;
 (void)overlay;
 (void)heap;
 return &frame_animation;
 }
-static void *HuDataReadNumHeapShortForce(int data, s16 overlay, s16 heap) {
+static void *fn_80009B04(int data, s32 overlay, s16 heap) {
 (void)data;
 (void)overlay;
 (void)heap;
@@ -531,6 +503,7 @@ return &still_animation;
 static ANIMDATA *HuSprAnimRead(void *data) {
 return (ANIMDATA *)data;
 }
+''' + anim_data_read + r'''
 static HUSPR_GROUPID HuSprGrpCreate(s16 member_count) {
 assert(member_count == 1);
 return 12;
@@ -548,25 +521,32 @@ member_set_calls += 1;
 last_member = sprite;
 }
 static void HuSprGrpDrawNoSet(HUSPR_GROUPID group, s16 draw_no) {
-assert(group == 12 && draw_no == 127);
+assert(group == 12 && draw_no == HUSPR_DRAWNO_BACK);
 draw_no_calls += 1;
 }
+#if FRAMEBUFFER_PREVIEW
 static void HuSprPosSet(HUSPR_GROUPID group, s16 member, f32 x, f32 y) {
 assert(group == 12 && member == 0 && x == 128.0f && y == 128.0f);
-pos_set_calls += 1;
+placement_calls += 1;
 }
+#else
+static void HuSprScaleSet(HUSPR_GROUPID group, s16 member, f32 x, f32 y) {
+assert(group == 12 && member == 0 && x == 0.0f && y == 0.0f);
+placement_calls += 1;
+}
+#endif
 static void HuSprGrpMemberKill(HUSPR_GROUPID group, s16 member) {
 assert(group == 12 && member == 0);
 }
 void fn_1_854(s16 previewLayer);
 static int GXGetTexBufferSize(s16 width, s16 height, int format, s16 mipmap, s16 aa) {
-assert(width == 284 && height == 256 && format == GX_TF_RGB565);
+assert(width == 284 && height == 256 && format == PREVIEW_FORMAT);
 assert(mipmap == 0 && aa == 0);
-return sizeof(framebuffer);
+return sizeof(movie_frame);
 }
-static void *HuMemDirectMallocNum(s16 alignment, int size, s16 heap) {
-assert(alignment == 0 && size == (int)sizeof(framebuffer) && heap == HU_MEMNUM_OVL);
-return framebuffer;
+static void *HuMemDirectMallocNum(s16 alignment, int size, s32 heap) {
+assert(alignment == 0 && size == (int)sizeof(movie_frame) && heap == HU_MEMNUM_OVL);
+return movie_frame;
 }
 static void Hu3DCameraLayerHookSet(s16 camera, s16 layer, void (*hook)(s16)) {
 assert(camera == 1 && layer == 0 && hook == fn_1_854);
@@ -575,17 +555,27 @@ static void HuTHPClose(void) {}
 static int HuTHPProcCheck(void) { return 0; }
 static void HuPrcVSleep(void) {}
 static int HuTHPStartCheck(void) { return thp_started; }
-static int mp6_widescreen_render_width(void) { return render_width; }
-static void Hu3DFbCopyExec(s16 x, s16 y, s16 width, s16 height, int format,
-                       s16 clear, void *destination) {
-assert(format == GX_TF_RGB565 && clear == 0);
-framebuffer_copy_calls += 1;
-framebuffer_copy_x = x;
-framebuffer_copy_y = y;
-framebuffer_copy_width = width;
-framebuffer_copy_height = height;
-framebuffer_copy_destination = destination;
+static void record_frame(void *destination, unsigned width, unsigned height) {
+assert(thp_started && destination == movie_frame);
+assert(width == 284 && height == 256);
+++copy_calls;
+movie_frame[0] = (u8)copy_calls;
+movie_frame[sizeof(movie_frame) - 1] = (u8)(0xf0 | copy_calls);
 }
+#if FRAMEBUFFER_PREVIEW
+static int live_width;
+static int mp6_widescreen_render_width(void) { return live_width; }
+static void fn_8002BCDC(s16 x, s16 y, s16 width, s16 height, int format, int clear, void *dst) {
+assert(x == (live_width - 640) / 2 && y == 0);
+assert(format == GX_TF_RGB565 && clear == 0);
+record_frame(dst, width, height);
+}
+#else
+static int mp6_thp_copy_frame_rgba8(void *destination, unsigned width, unsigned height) {
+record_frame(destination, width, height);
+return 1;
+}
+#endif
 
 HU3D_MODELID lbl_1_bss_A4;
 HUSPR_GROUPID lbl_1_bss_A2;
@@ -608,7 +598,6 @@ s16 lbl_1_bss_0;
 
 int main(void) {
 Point3d position = { 0.0f, 0.0f, 0.0f };
-int widths[] = { 640, 848, 1120 };
 int i;
 
 /* A missing movie must not bind HUSPR_NONE, while selection/still state survives. */
@@ -618,52 +607,54 @@ assert(lbl_1_bss_90 == &MgDataTbl[0]);
 assert(lbl_1_bss_98 == &still_animation);
 assert(movie_create_calls == 1);
 assert(member_set_calls == 0);
-assert(draw_no_calls == 0 && pos_set_calls == 0);
+assert(draw_no_calls == 0 && placement_calls == 0);
 fn_1_6F4();
 assert(lbl_1_bss_90 == &MgDataTbl[0]);
 assert(lbl_1_bss_98 == &still_animation);
 assert(member_set_calls == 0);
-assert(draw_no_calls == 0 && pos_set_calls == 0);
+assert(draw_no_calls == 0 && placement_calls == 0);
 assert(movie_create_calls == 2);
 
 /* Both creation sites bind an actual sprite, and the follow-up failure is benign. */
 movie_create_result = 17;
 fn_1_0(0, 0, &position);
 assert(member_set_calls == 1 && last_member == 17);
-assert(draw_no_calls == 1 && pos_set_calls == 1);
+assert(draw_no_calls == 1 && placement_calls == 1);
 movie_create_result = 23;
 fn_1_6F4();
 assert(member_set_calls == 2 && last_member == 23);
-assert(draw_no_calls == 2 && pos_set_calls == 2);
+assert(draw_no_calls == 2 && placement_calls == 2);
 movie_create_result = HUSPR_NONE;
 fn_1_6F4();
 assert(member_set_calls == 2);
-assert(draw_no_calls == 2 && pos_set_calls == 2);
+assert(draw_no_calls == 2 && placement_calls == 2);
 assert(lbl_1_bss_90 == &MgDataTbl[0]);
 
-/* Inactive THP performs no copy; active THP centers the native 284x256 image. */
-lbl_1_bss_94 = framebuffer;
+/* Tournament takes a centered RGB565 copy. Endurance Alley reads RGBA8
+ * from the decoder. A stopped movie leaves both the still and last frame intact. */
+assert(lbl_1_bss_94 == movie_frame);
 thp_started = 0;
-for (i = 0; i < 3; ++i) {
-    render_width = widths[i];
-    fn_1_854(0);
-}
-assert(framebuffer_copy_calls == 0);
+fn_1_854(0);
+assert(copy_calls == 0 && movie_frame[0] == 0 && lbl_1_bss_98 == &still_animation);
 thp_started = 1;
-for (i = 0; i < 3; ++i) {
-    render_width = widths[i];
+for (i = 1; i <= 3; ++i) {
+#if FRAMEBUFFER_PREVIEW
+    const int widths[] = { 640, 854, 1101 };
+    live_width = widths[i - 1];
+#endif
     fn_1_854(0);
-    assert(framebuffer_copy_x == (widths[i] - 640) / 2);
-    assert(framebuffer_copy_y == 0);
-    assert(framebuffer_copy_width == 284 && framebuffer_copy_height == 256);
-    assert(framebuffer_copy_destination == framebuffer);
+    assert(copy_calls == i);
+    assert(movie_frame[0] == i && movie_frame[sizeof(movie_frame) - 1] == (0xf0 | i));
 }
-assert(framebuffer_copy_calls == 3);
+thp_started = 0;
+fn_1_854(0);
+assert(copy_calls == 3 && movie_frame[0] == 3 && lbl_1_bss_98 == &still_animation);
 return 0;
 }
 ''', encoding="utf-8")
         result = subprocess.run([
             build.ZIG, "cc", *build.COMMON_FLAGS, "-UNDEBUG",
+            f"-DFRAMEBUFFER_PREVIEW={int(framebuffer)}", "-Werror=implicit-function-declaration",
             str(source), "-o", str(executable),
         ], cwd=ROOT, capture_output=True, text=True, timeout=60)
         testcase.assertEqual(result.returncode, 0,
@@ -681,8 +672,8 @@ class NativeModes(unittest.TestCase):
         cls.decomp = Path(apply_patches.require_pinned_decomp())
 
     def test_only_complete_units_are_selected_and_namespaced(self):
-        self.assertEqual(native_modes.MODULES[MODULE], UNITS)
-        units = [(rel, flags) for rel, flags in native_modes.sources(self.decomp)
+        self.assertEqual(native_overlays.modes.MODULES[MODULE], UNITS)
+        units = [(rel, flags) for rel, flags in native_overlays.modes.sources(self.decomp)
                  if Path(rel).parent.name == MODULE]
         self.assertEqual([rel for rel, _ in units], [
             f"src/REL/{MODULE}/{unit}.c" for unit in UNITS
@@ -691,11 +682,11 @@ class NativeModes(unittest.TestCase):
 
         files = [self.decomp / f"src/REL/{MODULE}/{unit}.c" for unit in UNITS]
         files += sorted((self.decomp / f"include/REL/{MODULE}").glob("*.h"))
-        expected = native_namespace.namespace_flags(
+        expected = native_overlays.namespace_flags(
             files, "mgmrensho",
             extra_names={"_prolog", "_epilog", "_ctors", "_dtors", "ObjectSetup"},
         )
-        self.assertEqual(native_modes.namespace_flags(self.decomp, MODULE), expected)
+        self.assertEqual(native_overlays.modes.namespace_flags(self.decomp, MODULE), expected)
         for rel, flags in units:
             self.assertEqual(flags[:len(expected)], expected, rel)
             source = (self.decomp / rel).read_text(encoding="utf-8")
@@ -711,9 +702,13 @@ class NativeModes(unittest.TestCase):
         self.assertEqual(preview.count("HuSprGrpMemberSet(lbl_1_bss_A2, 0"), 2)
         capture = function_body(preview, "fn_1_854")
         self.assertIn("if (HuTHPStartCheck() != 0)", capture)
-        self.assertIn("(s16)((mp6_widescreen_render_width() - 640) / 2)", capture)
-        self.assertEqual(capture.count("Hu3DFbCopyExec("), 1)
-        self.assertIn("#include \"mp6_widescreen.h\"", preview)
+        self.assertEqual(capture.count("mp6_thp_copy_frame_rgba8(lbl_1_bss_94, 284, 256)"), 1)
+        self.assertNotIn("fn_8002BCDC(", capture)
+        self.assertNotIn("mp6_widescreen_render_width", capture)
+        self.assertIn('#include "mp6_thp_video.h"', preview)
+        draw = function_body(preview, "fn_1_898")
+        self.assertIn("fn_800360D8(lbl_1_bss_94, 284, 256, GX_TF_RGBA8", draw)
+        self.assertEqual(draw.count("GXEnd();"), 2)
         loop = function_body(startup, "fn_1_EAD8")
         self.assertRegex(loop, r"s16 stop;\s+\n\s*stop = 1;")
         self.assertIn("while (stop != 0)", loop)
@@ -721,8 +716,10 @@ class NativeModes(unittest.TestCase):
     def test_preview_entry_signature_matches_main_declaration(self):
         preview = patched(self.decomp, "preview")
         startup = patched(self.decomp, "main")
-        declaration = re.search(
-            r"extern HU3D_MODELID fn_1_0\(([^)]*)\);", startup)
+        header = f"REL/{MODULE}/module_types.h"
+        self.assertIn(f'#include "{header}"', startup)
+        declaration = re.search(r"HU3D_MODELID fn_1_0\(([^)]*)\);",
+                                (self.decomp / "include" / header).read_text())
         definition = re.search(
             r"HU3D_MODELID fn_1_0\(([^)]*)\)\s*\{", preview)
         self.assertIsNotNone(declaration)
@@ -765,7 +762,7 @@ class NativeModes(unittest.TestCase):
             temporary = Path(temporary)
             patched_root = temporary / "patched"
             apply_patches.apply_all(out_dir=str(patched_root))
-            for index, (rel, flags) in enumerate(native_modes.sources(self.decomp)):
+            for index, (rel, flags) in enumerate(native_overlays.modes.sources(self.decomp)):
                 source = patched_root / rel
                 if not source.is_file():
                     source = self.decomp / rel

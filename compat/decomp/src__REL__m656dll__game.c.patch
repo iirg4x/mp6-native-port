@@ -1,0 +1,14 @@
+--- a/src/REL/m656dll/game.c
++++ b/src/REL/m656dll/game.c
+@@ -1,0 +2 @@
++#include "mp6_widescreen.h"
+@@ -483,0 +485 @@
++    work->sprGroup = mp6_widescreen_sprite_band(work->sprGroup, 11, 0, 64.0f, 0.0f, 608.0f);
+@@ -485 +487 @@
+-        for (index = 0; index < 11; index++) {
++        for (index = 0; index < HuSprGrpData[work->sprGroup].sprNum; index++) {
+@@ -591,0 +594,4 @@
++        /* cosmo is a separate flat, repeat-wrapped starfield. Extend both
++         * geometry and UVs before linking the second view so stars keep
++         * their original size and both cameras share the same wider sky. */
++        mp6_widescreen_extrude_model_repeat(work->model38);

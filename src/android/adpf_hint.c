@@ -21,17 +21,37 @@
  * 2026-10-21: every build, 40053 included, showed exactly 60 frames/s where
  * the same build had shown 112 that morning), so the in-between frames were
  * never displayed. MP6_FRAME_RATE_VOTE=0 disables it.
+ *
+ * And the dev builds' GPU Boost Test (include/mp6_gpu_boost.h,
+ * mp6_gpu_boost_tick): switchable app-side levers that may make the system
+ * clock the GPU and the render threads higher when Unlocked FPS wants more
+ * frames than it gets. Measured on a Galaxy Tab S10 Ultra (Dimensity 9300+,
+ * Mali-G720): with VSync Off the GPU took 5.5-6.2 ms a frame in every scene
+ * whatever it drew, its clock at 420-650 MHz of 260-1300 at 75-90% busy, i.e.
+ * the frame-based GPU governor sizes the clock to its own frame target rather
+ * than to the work. All levers are off unless selected.
  */
 #include <stdint.h>
 
 #ifdef __ANDROID__
 #include <SDL3/SDL.h>
+#include <android/api-level.h>
 #include <android/log.h>
+#include <aurora/aurora.h> /* aurora_gpu_stats_read, aurora_end_frame_seq */
 #include <jni.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+#include "mp6_display.h"  /* refresh rate and VSync Off (uncapped) */
+#include "mp6_gpu_boost.h"
+#include "mp6_perf.h"     /* gpu_boost= in a running capture */
 #endif
 
 #include "mp6_host_section.h" /* statics are host state (tools/build.py carve-out) */
@@ -62,7 +82,6 @@ static void adpf_init(int64_t targetNs)
     if (env != NULL && *env == '0') return;
     lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
     if (lib == NULL) {
-        __android_log_print(ANDROID_LOG_INFO, "MP6", "ADPF unavailable: no libandroid.so");
         return;
     }
     getManager = (PfnGetManager)dlsym(lib, "APerformanceHint_getManager");
@@ -70,28 +89,19 @@ static void adpf_init(int64_t targetNs)
     s_updateTarget = (PfnUpdateTarget)dlsym(lib, "APerformanceHint_updateTargetWorkDuration");
     s_reportActual = (PfnReportActual)dlsym(lib, "APerformanceHint_reportActualWorkDuration");
     if (getManager == NULL || createSession == NULL || s_updateTarget == NULL || s_reportActual == NULL) {
-        __android_log_print(ANDROID_LOG_INFO, "MP6", "ADPF unavailable: API missing (Android 13+ needed)");
         return;
     }
     manager = getManager();
     if (manager == NULL) {
-        __android_log_print(ANDROID_LOG_INFO, "MP6", "ADPF unavailable: no hint manager");
         return;
     }
     tid = (int32_t)gettid();
     s_session = createSession(manager, &tid, 1, targetNs);
     if (s_session == NULL) {
-        typedef int64_t (*PfnRate)(APerformanceHintManager *);
-        PfnRate rate = (PfnRate)dlsym(lib, "APerformanceHint_getPreferredUpdateRateNanos");
-        __android_log_print(ANDROID_LOG_INFO, "MP6", "ADPF unavailable: the device declined a hint session "
-                            "(tid %d, preferred update rate %lld ns)", (int)tid,
-                            rate != NULL ? (long long)rate(manager) : -2LL);
         return;
     }
     s_targetNs = targetNs;
     s_state = 1;
-    __android_log_print(ANDROID_LOG_INFO, "MP6", "ADPF performance hint session active (target %.2f ms)",
-                        (double)targetNs / 1e6);
 }
 
 /* Once per tick from the game thread: the work the tick actually did and
@@ -114,7 +124,7 @@ typedef int32_t (*PfnSetFrameRate)(void *window, float frameRate, int8_t compati
 static int s_voteState; /* 0 untried, 1 available, -1 unavailable/disabled */
 static PfnSetFrameRate s_setFrameRate;
 static void *s_votedWindow;
-static float s_votedRate = -1.0f;
+static int s_votedHigh = -1;
 
 static float frame_rate_panel_max(SDL_Window *win)
 {
@@ -158,15 +168,13 @@ void mp6_android_frame_rate_tick(int wantHigh)
     if (win == NULL) return;
     native = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
     if (native == NULL) return;
-    rate = wantHigh ? frame_rate_panel_max(win) : 0.0f;
-    if (native == s_votedWindow && rate == s_votedRate) return;
+    wantHigh = wantHigh != 0;
+    if (native == s_votedWindow && wantHigh == s_votedHigh) return;
+    rate = wantHigh ? frame_rate_panel_max(win) : 0.0f; /* enumerates display modes: not per tick */
     /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT (0): a game's own rate. */
-    if (s_setFrameRate(native, rate, 0) == 0) {
-        __android_log_print(ANDROID_LOG_INFO, "MP6", "display refresh vote: %.0f Hz (%s)", (double)rate,
-                            rate > 0.0f ? "Unlocked FPS" : "cleared");
-    }
+    (void)s_setFrameRate(native, rate, 0);
     s_votedWindow = native;
-    s_votedRate = rate;
+    s_votedHigh = wantHigh;
 }
 
 /* The rate the panel is actually refreshing at right now
@@ -207,6 +215,7 @@ float mp6_android_display_refresh_hz(void)
     (*env)->DeleteLocalRef(env, activity);
     return hz;
 }
+
 #else
 float mp6_android_display_refresh_hz(void)
 {
@@ -222,5 +231,16 @@ void mp6_adpf_report_tick(int64_t workNs, int64_t targetNs)
 {
     (void)workNs;
     (void)targetNs;
+}
+
+void mp6_gpu_boost_tick(int unlocked, int64_t tickPeriodNs)
+{
+    (void)unlocked;
+    (void)tickPeriodNs;
+}
+
+int mp6_gpu_boost_wants_gpu_stats(void)
+{
+    return 0;
 }
 #endif

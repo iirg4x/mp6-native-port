@@ -1,0 +1,19 @@
+--- a/src/REL/m654DLL/camera.cpp
++++ b/src/REL/m654DLL/camera.cpp
+@@ -36,2 +36,2 @@
+-int lbl_1_bss_48 = minutesToFrames(1L);
+-float lbl_1_bss_4C = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++int lbl_1_bss_48 = (60 * (1L * 60));
++float lbl_1_bss_4C = 0.016666666666666666 * (0.016666666666666666 * (980.665f));
+@@ -47 +47 @@
+-        fn_1_1978(this, &lbl_1_rodata_90[0].first, &lbl_1_rodata_90[0].second, secondsToFrames<long>(1));
++        fn_1_1978(this, &lbl_1_rodata_90[0].first, &lbl_1_rodata_90[0].second, (60 * static_cast<long>(1)));
+@@ -50 +50 @@
+-        fn_1_1978(this, &lbl_1_rodata_90[0].second, &lbl_1_rodata_90[1].first, secondsToFrames<long>(2));
++        fn_1_1978(this, &lbl_1_rodata_90[0].second, &lbl_1_rodata_90[1].first, (60 * static_cast<long>(2)));
+@@ -94 +94 @@
+-        fn_1_1978(this, &lbl_1_rodata_90[1].first, &this->targetPose, secondsToFrames<long>(3));
++        fn_1_1978(this, &lbl_1_rodata_90[1].first, &this->targetPose, (60 * static_cast<long>(3)));
+@@ -118 +118 @@
+-    int transitionFrames = secondsToFrames<long>(3);
++    int transitionFrames = (60 * static_cast<long>(3));

@@ -1,0 +1,11 @@
+--- a/src/REL/m677DLL/path_follower.cpp
++++ b/src/REL/m677DLL/path_follower.cpp
+@@ -48 +48 @@
+-    std::vector<Vec> route(1, *point);
++    RelVector<Vec> route(1, *point);
+@@ -53 +53 @@
+-void fn_1_22254(PathFollower *self, std::vector<Vec> *route)
++void fn_1_22254(PathFollower *self, RelVector<Vec> *route)
+@@ -83,0 +84,2 @@
++    if (distanceToTarget == 0.0)
++        return requestedDistance;

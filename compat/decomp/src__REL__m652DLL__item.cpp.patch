@@ -1,0 +1,13 @@
+--- a/src/REL/m652DLL/item.cpp
++++ b/src/REL/m652DLL/item.cpp
+@@ -26,2 +26,2 @@
+-M652Positions lbl_1_data_118 = {{{cmToWorld(0.0f), cmToWorld(1005.0f), cmToWorld(-40.0f)},
+-                               {cmToWorld(0.0f), cmToWorld(962.0f), cmToWorld(-2840.0f)}}};
++M652Positions lbl_1_data_118 = {{{(0.0f), (1005.0f), (-40.0f)},
++                               {(0.0f), (962.0f), (-2840.0f)}}};
+@@ -108 +108 @@
+-        heightLimit = lbl_1_data_118.values[1].z + cmToWorld(300.0f);
++        heightLimit = lbl_1_data_118.values[1].z + (300.0f);
+@@ -176 +176 @@
+-        this->setDurationFrames((s32)secondsToFrames(1.5));
++        this->setDurationFrames((s32)(60 * 1.5));

@@ -2,6 +2,7 @@
  * states; geometry and sampling are exercised by native model tests. */
 #include <SDL3/SDL.h>
 #include "touch_pad_draw.hpp"
+#include <cstdlib>
 #include "../gx/ui/launcher_state.hpp"
 #include "mp6_console.h"
 #include "mp6_mic.h"
@@ -91,8 +92,6 @@ static int host_hit(float x, float y)
     }
     if (inside(g_pad.layout.menu, x, y))
         return 0;
-    if ((!mp6_launcher_menu_visible() || mp6_console_is_open()) && inside(g_pad.layout.console, x, y))
-        return 1;
     if (mic_button_shown() && inside(g_pad.layout.mic, x, y, 1.15f))
         return 7;
     return -1;
@@ -210,11 +209,7 @@ extern "C" void mp6_touch_pad_event(const SDL_Event *event)
             if (!canceled && host_hit(x, y) == action)
             {
                 if (action == 0) {
-                    mp6_console_close();
                     mp6_launcher_toggle_menu();
-                } else if (action == 1) {
-                    if (mp6_console_is_open()) mp6_console_close();
-                    else mp6_console_open();
                 }
                 else if (action == 2 || action == 3)
                     finish_edit(action == 2);
@@ -327,8 +322,6 @@ extern "C" void mp6_touch_pad_draw(void)
     else
     {
         draw_system(dl, g_pad.layout, false);
-        if (!mp6_launcher_menu_visible() || mp6_console_is_open())
-            draw_system(dl, g_pad.layout, true, mp6_console_is_open() != 0);
         if (mic_button_shown())
         {
             bool held = false;

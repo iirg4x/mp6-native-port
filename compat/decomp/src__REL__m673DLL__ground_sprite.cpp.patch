@@ -1,0 +1,8 @@
+--- a/src/REL/m673DLL/ground_sprite.cpp
++++ b/src/REL/m673DLL/ground_sprite.cpp
+@@ -2,0 +3 @@
++#include "mp6_ambient_occlusion.h"
+@@ -19,0 +21 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -91,0 +94 @@
++    GXEnd();

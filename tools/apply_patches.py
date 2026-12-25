@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Apply the Port's per-file adaptations to a local source staging tree.
 
-The pinned decomp checkout is read-only. compat/decomp/ mirrors its source
-paths with one zero-context unified diff per changed file. Removed lines and
+The pinned decomp checkout is read-only. compat/decomp/ holds one
+zero-context unified diff per changed file, named by its decomp path with
+"/" as "__" (src__game__frand.c.patch). Removed lines and
 hunk counts are verified; source drift is an error, never a fuzzy match.
 Non-UTF8 source comments round-trip losslessly using surrogateescape.
 
@@ -111,7 +112,7 @@ def _parse_hunks(patch_text):
     last_touched = None  # which side(s) the most recent body line went to --
     # needed so a following "\ No newline at end of file" marker (real
     # unified-diff hunks emit one per side, immediately after that side's
-    # true last line -- e.g. compat/decomp/src/game/frand.c.patch's
+    # true last line -- e.g. compat/decomp/src__game__frand.c.patch's
     # hunk ends ON the file's actual last line, which has no trailing
     # newline) strips the trailing '\n' splitlines() attached from the
     # PATCH TEXT (irrelevant) off the correct collected line(s), instead
@@ -171,15 +172,50 @@ def _parse_hunks(patch_text):
 REL_STATE_DIR = os.path.join(NATIVE_ROOT, "src", "rel_state")
 
 
+def flat_name(rel):
+    """compat/decomp and src/rel_state are flat: 'src/game/frand.c' is stored
+    as 'src__game__frand.c'."""
+    return rel.replace("\\", "/").replace("/", "__")
+
+
+def unflat_name(flat):
+    """Inverse of flat_name. An empty piece between separators means the next
+    component starts with "__" (src__dolphin__os____start.c)."""
+    parts, lead = [], False
+    for piece in flat.split("__"):
+        if piece == "":
+            lead = True
+            continue
+        parts.append("__" + piece if lead else piece)
+        lead = False
+    return "/".join(parts)
+
+
+def _rel_from_file(base, path, suffix):
+    rel = os.path.relpath(path, base)[:-len(suffix)].replace(os.sep, "/")
+    return rel if "/" in rel else unflat_name(rel)
+
+
+def patch_file(rel, patches_dir=DEFAULT_PATCHES_DIR):
+    """The patch for decomp source *rel* (a nested layout is still read, for
+    test fixtures)."""
+    flat = os.path.join(patches_dir, flat_name(rel) + ".patch")
+    nested = os.path.join(patches_dir, rel.replace("/", os.sep) + ".patch")
+    return flat if os.path.isfile(flat) or not os.path.isfile(nested) else nested
+
+
+def rel_state_file(rel, rel_state_dir=REL_STATE_DIR):
+    return os.path.join(rel_state_dir, flat_name(rel) + ".inc")
+
+
 def discover_rel_states(rel_state_dir=REL_STATE_DIR):
     """Decomp-relative paths ('src/REL/...c') that have a state-reset block
-    in src/rel_state (<path>.inc)."""
+    in src/rel_state."""
     out = []
     for root, _dirs, files in os.walk(rel_state_dir):
         for f in files:
-            if f.endswith(".c.inc"):
-                rel = os.path.relpath(os.path.join(root, f), rel_state_dir)[:-len(".inc")]
-                out.append("src/" + rel.replace(os.sep, "/"))
+            if f.endswith((".c.inc", ".cpp.inc")):
+                out.append(_rel_from_file(rel_state_dir, os.path.join(root, f), ".inc"))
     return sorted(out)
 
 
@@ -190,7 +226,7 @@ def with_rel_state(source_text, relative):
     relative = relative.replace("\\", "/")
     if not relative.startswith("src/REL/"):
         return source_text
-    inc = os.path.join(NATIVE_ROOT, "src", "rel_state", *relative[len("src/"):].split("/")) + ".inc"
+    inc = rel_state_file(relative)
     if not os.path.exists(inc):
         return source_text
     with open(inc, encoding="utf-8") as f:
@@ -203,7 +239,7 @@ def generated_source(decomp_root, relative):
     relative = relative.replace("\\", "/")
     with open(os.path.join(decomp_root, *relative.split("/")), encoding="utf-8") as f:
         text = f.read()
-    patch = os.path.join(NATIVE_ROOT, "compat", "decomp", *relative.split("/")) + ".patch"
+    patch = patch_file(relative)
     if os.path.exists(patch):
         with open(patch, encoding="utf-8") as f:
             text = apply_unified_diff(text, f.read(), label=relative)
@@ -279,17 +315,13 @@ def _write_if_changed(path, content):
 
 
 def discover_patches(patches_dir):
-    """Returns a sorted list of relative-to-decomp paths (e.g.
-    'src/game/decode.c') for every *.patch file under patches_dir."""
+    """Sorted decomp-relative paths (e.g. 'src/game/decode.c') of every
+    *.patch under patches_dir."""
     out = []
     for root, _dirs, files in os.walk(patches_dir):
         for f in files:
-            if not f.endswith(".patch"):
-                continue
-            abs_patch = os.path.join(root, f)
-            rel = os.path.relpath(abs_patch, patches_dir)
-            rel = rel[:-len(".patch")]
-            out.append(rel.replace(os.sep, "/"))
+            if f.endswith(".patch"):
+                out.append(_rel_from_file(patches_dir, os.path.join(root, f), ".patch"))
     return sorted(out)
 
 
@@ -320,7 +352,7 @@ def apply_all(decomp_root=DEFAULT_DECOMP, patches_dir=DEFAULT_PATCHES_DIR, out_d
                 os.remove(candidate)
     for rel in active:
         src_path = os.path.join(decomp_root, rel.replace("/", os.sep))
-        patch_path = os.path.join(patches_dir, rel.replace("/", os.sep) + ".patch")
+        patch_path = patch_file(rel, patches_dir)
         out_path = os.path.join(out_dir, rel.replace("/", os.sep))
         # errors="surrogateescape", not strict: the decomp is READ-ONLY and a
         # few of its files carry stray single-byte cp1252 punctuation inside

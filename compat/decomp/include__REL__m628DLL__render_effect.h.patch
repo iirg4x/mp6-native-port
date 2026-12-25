@@ -1,0 +1,11 @@
+--- a/include/REL/m628DLL/render_effect.h
++++ b/include/REL/m628DLL/render_effect.h
+@@ -57 +57 @@
+-    std::vector<Vec> points;
++    RelVector<Vec> points;
+@@ -113 +113 @@
+-    std::vector<RenderPoint> elements; // Per-particle positions, sizes and lifetime states.
++    RelVector<RenderPoint> elements; // Per-particle positions, sizes and lifetime states.
+@@ -176 +176 @@
+-    std::vector<LineFadeState> frames; // Independently updated fading lines.
++    RelVector<LineFadeState> frames; // Independently updated fading lines.

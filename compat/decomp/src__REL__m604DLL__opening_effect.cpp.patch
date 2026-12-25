@@ -1,0 +1,5 @@
+--- a/src/REL/m604DLL/opening_effect.cpp
++++ b/src/REL/m604DLL/opening_effect.cpp
+@@ -16 +16 @@
+-static const unsigned long sModels[2] = {0x3F002E, 0x3F0017};
++static const u32 sModels[2] = {0x3F002E, 0x3F0017};

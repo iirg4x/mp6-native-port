@@ -1,0 +1,5 @@
+--- a/src/REL/m677DLL/particle_model_effect.cpp
++++ b/src/REL/m677DLL/particle_model_effect.cpp
+@@ -100 +100 @@
+-    static Vec velocity = { 0.0f, 0.0f, 0.0f };
++    Vec velocity;

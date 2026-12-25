@@ -1,0 +1,5 @@
+--- a/src/REL/m628DLL/module_entry.cpp
++++ b/src/REL/m628DLL/module_entry.cpp
+@@ -14 +14 @@
+-extern "C" const s32 heapSize = 0x100000;
++extern const s32 heapSize = 0x100000;

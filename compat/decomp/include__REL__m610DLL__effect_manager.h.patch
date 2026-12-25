@@ -1,0 +1,7 @@
+--- a/include/REL/m610DLL/effect_manager.h
++++ b/include/REL/m610DLL/effect_manager.h
+@@ -23,2 +23,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> models;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> models;

@@ -122,15 +122,44 @@ static u32 read_u32(const u8* ptr, bool bigEndian) {
   return bigEndian ? bswap(value) : value;
 }
 
+namespace gfx {
+struct Range {
+  u32 offset;
+  u32 size;
+};
+static std::vector<u8> staged;
+
+static Range push_storage(const u8* data, u32 size) {
+  const auto offset = static_cast<u32>(staged.size());
+  staged.insert(staged.end(), data, data + size);
+  return {offset, size};
+}
+} // namespace gfx
+
+static gfx::Range stage_vertex_array(const void* data, const void* bytes, u32 size);
+static const u8* array_for_draw = nullptr;
+static gfx::Range range_from_draw{};
+
 struct ArrayStub {
   u8* data;
   u32 stride;
+  gfx::Range cachedRange{};
 };
 struct StateStub {
   std::array<ArrayStub, 16> arrays{};
+  u32 positionBounds = 0;
+  // The invalidation now marks draw state directly. Observe that write
+  // where the previous fixture observed mark_pipeline_state_dirty().
+  struct {
+    bool value = false;
+    void operator=(bool dirty) {
+      value = dirty;
+      if (dirty) note("invalidate");
+    }
+  } stateDirty;
 } g_gxState;
 
-static void invalidate_vertex_cache() {
+static void invalidate_vertex_cache_original() {
   note("invalidate");
 }
 
@@ -162,6 +191,9 @@ static void handle_draw(u8 cmd, const u8*, u32& pos, u32 size, bool bigEndian) {
   if (pos < size) ++pos;
   note("draw:" + std::to_string(cmd) + ":" + std::to_string(before) + ":" +
        std::to_string(pos) + ":" + std::to_string(bigEndian));
+  if (array_for_draw != nullptr) {
+    range_from_draw = stage_vertex_array(array_for_draw, array_for_draw, 8);
+  }
 }
 
 static void handle_aurora(const u8*, u32& pos, u32 size, bool bigEndian) {
@@ -409,9 +441,45 @@ static void run_bp_tests() {
   }
 }
 
+static void run_array_upload_tests() {
+  gfx::staged.clear();
+  alignas(128) std::array<u8, 128> storage{};
+  auto* first = storage.data();
+  auto* second = storage.data() + 64;
+  first[0] = 1;
+  second[0] = 2;
+  next_array_upload_epoch();
+  const auto a = stage_vertex_array(first, first, 8);
+  const auto b = stage_vertex_array(second, second, 8);
+  assert(a.offset != b.offset && gfx::staged[b.offset] == 2);
+  assert(stage_vertex_array(first, first, 8).offset == a.offset);
+  assert(gfx::staged.size() == 16);
+  assert(stage_vertex_array(first, first, 16).offset != a.offset);
+
+  g_gxState.arrays[0].cachedRange = a;
+  g_gxState.stateDirty = false;
+  invalidate_vertex_cache();
+  assert(g_gxState.stateDirty.value);
+  assert(g_gxState.arrays[0].cachedRange.size == 0);
+  first[0] = 3;
+  const auto updated = stage_vertex_array(first, first, 8);
+  assert(updated.offset != a.offset && gfx::staged[updated.offset] == 3);
+
+  const u8 stream[] = {GX_DRAW_TRIANGLES, 0};
+  first[0] = 4;
+  array_for_draw = first;
+  process_candidate(stream, sizeof(stream), true);
+  array_for_draw = nullptr;
+  assert(range_from_draw.offset != updated.offset && gfx::staged[range_from_draw.offset] == 4);
+  first[0] = 5;
+  const auto next_decode = stage_vertex_array(first, first, 8);
+  assert(next_decode.offset != range_from_draw.offset && gfx::staged[next_decode.offset] == 5);
+}
+
 int main() {
   run_process_tests();
   run_bp_tests();
+  run_array_upload_tests();
   std::printf("PASS FIFO process cases=%llu BP mapping cases=65558 valid=56\n",
               static_cast<unsigned long long>(process_cases));
   if (process_cases != 21844u) return 1;

@@ -1,0 +1,4 @@
+--- a/include/REL/m624DLL/sequence_owner.h
++++ b/include/REL/m624DLL/sequence_owner.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

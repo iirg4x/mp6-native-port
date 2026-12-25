@@ -1,0 +1,5 @@
+--- a/include/REL/m603DLL/flow.h
++++ b/include/REL/m603DLL/flow.h
+@@ -7,0 +8,2 @@
++public:
++    MP6_REL_ALLOCATORS

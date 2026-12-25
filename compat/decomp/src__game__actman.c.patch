@@ -1,0 +1,35 @@
+--- a/src/game/actman.c
++++ b/src/game/actman.c
+@@ -81 +81 @@
+-    MGPLAYER *player = (MGPLAYER *)obj->work[0];
++    MGPLAYER *player = (MGPLAYER *)obj->data;
+@@ -110,0 +111,4 @@
++        /* MP6_NATIVE_PORT: data borrows a slot of the shared player array. Left
++         * set, omDelObjEx frees it: player 0 is the array's block base (the whole
++         * array is released while in use), any other slot is a rejected free. */
++        obj->data = NULL;
+@@ -189 +193,3 @@
+-    obj->work[0] = (u32)playerP;
++    if(obj != NULL) {
++        obj->data = playerP;
++    }
+@@ -1010,2 +1016,2 @@
+-                if(((playerP->actor->colGroundAttr & 0x7F)
+-                    && playerP->actor->colNorm.y > 0
++                if((((playerP->actor->colGroundAttr & 0x7F)
++                    && playerP->actor->colNorm.y > 0)
+@@ -1039,2 +1045,2 @@
+-            if(((playerP->actor->colGroundAttr & 0x7F)
+-                && playerP->actor->colNorm.y > 0
++            if((((playerP->actor->colGroundAttr & 0x7F)
++                && playerP->actor->colNorm.y > 0)
+@@ -1677,2 +1683,2 @@
+-            if(((playerP->actor->colGroundAttr & 0x7F)
+-                    && playerP->actor->colNorm.y > 0
++            if((((playerP->actor->colGroundAttr & 0x7F)
++                    && playerP->actor->colNorm.y > 0)
+@@ -1692,3 +1698 @@
+-                        /* This comparison's result is discarded; it does not change motion
+-                         * or start an attack. */
+-                        playerP->motNo == 3;
++                        playerP->motNo = 3;

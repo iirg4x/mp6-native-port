@@ -1,0 +1,5 @@
+--- a/include/REL/m639DLL/sphere.h
++++ b/include/REL/m639DLL/sphere.h
+@@ -8 +8 @@
+-void fn_1_DECC(std::vector<Sphere> *positions);
++void fn_1_DECC(RelVector<Sphere> *positions);

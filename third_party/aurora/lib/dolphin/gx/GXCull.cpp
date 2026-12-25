@@ -1,4 +1,5 @@
 #include "gx.hpp"
+#include "dolphin/gx/GXAurora.h"
 #include "__gx.h"
 
 extern "C" {
@@ -9,13 +10,27 @@ void GXSetScissor(u32 left, u32 top, u32 width, u32 height) {
   const u32 bm = tp + height - 1;
   const u32 rt = lf + width - 1;
 
-  SET_REG_FIELD(0, __gx->suScis0, 11, 0, tp);
-  SET_REG_FIELD(0, __gx->suScis0, 11, 12, lf);
-  SET_REG_FIELD(0, __gx->suScis1, 11, 0, bm);
-  SET_REG_FIELD(0, __gx->suScis1, 11, 12, rt);
-
+  // BP endpoints are inclusive, biased by 342 and only 11 bits wide.
+  // Never let an oversize X overwrite the register address. Display lists
+  // still contain only the two hardware words, with their original size.
+  constexpr u32 mask = 0x7ff;
+  SET_REG_FIELD(0, __gx->suScis0, 11, 0, tp & mask);
+  SET_REG_FIELD(0, __gx->suScis0, 11, 12, lf & mask);
+  SET_REG_FIELD(0, __gx->suScis1, 11, 0, bm & mask);
+  SET_REG_FIELD(0, __gx->suScis1, 11, 12, rt & mask);
   GX_WRITE_RAS_REG(__gx->suScis0);
   GX_WRITE_RAS_REG(__gx->suScis1);
+
+  const bool extended = !__gx->inDispList && (tp | lf | bm | rt) > mask;
+  __gx->logicalScissor.extended = extended;
+  if (extended) {
+    __gx->logicalScissor = {left, top, width, height, true};
+    GX_WRITE_AURORA(GX2_SET_LOGICAL_SCISSOR);
+    GX_WRITE_U32(left);
+    GX_WRITE_U32(top);
+    GX_WRITE_U32(width);
+    GX_WRITE_U32(height);
+  }
   __gx->bpSent = 1;
 }
 

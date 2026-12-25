@@ -6,6 +6,7 @@ static int motionReapplyCalls, motionForgetCalls, tileForgetCalls;
 void mp6_widescreen_motion_reapply(void) { ++motionReapplyCalls; }
 void mp6_widescreen_motion_forget(int16_t modelId) { (void)modelId; ++motionForgetCalls; }
 void mp6_widescreen_tile_forget(int16_t modelId) { (void)modelId; ++tileForgetCalls; }
+void mp6_widescreen_native_fade(int16_t modelId, int bits, float radius) { (void)modelId; (void)bits; (void)radius; }
 static int kills;
 void Hu3DModelKill(HU3D_MODELID modelId)
 {

@@ -1,0 +1,17 @@
+--- a/src/REL/m677DLL/bomb_hey_falls_event.cpp
++++ b/src/REL/m677DLL/bomb_hey_falls_event.cpp
+@@ -22 +22 @@
+-static float lbl_1_bss_C8 = cmToWorld(150.0f);
++static float lbl_1_bss_C8 = 150.0f;
+@@ -117 +117 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {
+@@ -141 +141 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {
+@@ -175 +175 @@
+-            if (!::updateCountdown(transitionCountdown)) {
++            if (!advanceFrameCountdown(transitionCountdown)) {
+@@ -187 +187 @@
+-            if (!::updateCountdown(transitionCountdown)) {
++            if (!advanceFrameCountdown(transitionCountdown)) {

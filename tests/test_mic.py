@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+from tests.build_profiles import PROFILES, compiler_flags
 from tools import apply_patches, build
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,19 +12,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def patched(rel):
     original = (Path(build.DECOMP) / rel).read_text(encoding='utf-8', errors='surrogateescape')
-    patch = (ROOT / 'compat/decomp' / (rel + '.patch')).read_text(encoding='utf-8', errors='surrogateescape')
+    patch = (ROOT / 'compat/decomp' / (rel.replace('/', '__') + '.patch')).read_text(encoding='utf-8', errors='surrogateescape')
     return apply_patches.apply_unified_diff(original, patch, rel)
 
 
 class Microphone(unittest.TestCase):
     def test_engine_matches_spoken_words(self):
+        for dev in PROFILES:
+            with self.subTest(developer_tools=dev):
+                self.check_engine(dev)
+
+    def check_engine(self, dev):
         with tempfile.TemporaryDirectory(prefix='mic-', dir=ROOT / 'build') as temp:
             exe = Path(temp) / 'test.exe'
-            result = subprocess.run([build.ZIG, 'cc', *build.COMMON_FLAGS, '-O1', '-UNDEBUG',
+            result = subprocess.run([build.ZIG, 'cc', *build.COMMON_FLAGS, *compiler_flags(dev), '-O1', '-UNDEBUG',
                                      '-I', 'src/host', 'tests/native/mic_engine_selftest.c',
                                      'src/mic/mic_engine.c', 'src/mic/mic_host.c', '-o', str(exe)],
                                     cwd=ROOT, capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stderr)
+            if not dev:
+                binary = exe.read_bytes()
+                self.assertNotIn(b'[MIC] answer:', binary)
+                self.assertNotIn(b'gsapi_GetResultString', binary)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -39,6 +50,7 @@ class Microphone(unittest.TestCase):
         shims = (ROOT / 'src/null/shims_manual.c').read_text(encoding='utf-8')
         self.assertNotIn('s32 MICProbeEx(', shims)
         self.assertNotIn('int gsapi_EngineGetParam(', shims)
+        self.assertNotIn('gsapi_GetResultString(', shims)
 
     def test_game_mic_runs_its_speech_thread_inline(self):
         mic = patched('src/game/mic.c')
@@ -48,7 +60,9 @@ class Microphone(unittest.TestCase):
         self.assertIn('MCThreadStep();', periodic)
         self.assertNotIn('OSSetAlarm', periodic)
         # Result nodes are host pointers, never narrowed through u32.
-        self.assertIn('uintptr_t resultNode', mic)
+        # Upstream types them as the SDK's struct _GSAPI_RESULT pointers.
+        self.assertIn('struct _GSAPI_RESULT *resultNode', mic)
+        self.assertNotRegex(mic, r'u32\s+resultNode')
 
     def test_backends_only_run_from_the_main_loop(self):
         bridge = (ROOT / 'src/gx/aurora_bridge.c').read_text(encoding='utf-8')

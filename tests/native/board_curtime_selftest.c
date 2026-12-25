@@ -36,7 +36,7 @@ s16 mbObjModelIDGet(s16 object)
     return object + 100;
 }
 
-void Hu3DModelLightInfoSet(s16 model, s16 slot)
+void fn_80029850(s16 model, s16 slot)
 {
     light_model = model;
     light_slot = slot;

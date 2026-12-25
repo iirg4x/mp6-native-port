@@ -1,0 +1,5 @@
+--- a/include/REL/m677DLL/route_runner.h
++++ b/include/REL/m677DLL/route_runner.h
+@@ -23 +23 @@
+-    std::list<Vec> path;
++    RelList<Vec> path;

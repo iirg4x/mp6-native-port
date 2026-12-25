@@ -1,0 +1,7 @@
+--- a/src/REL/m610DLL/torch_effect.cpp
++++ b/src/REL/m610DLL/torch_effect.cpp
+@@ -64,2 +64,2 @@
+-    /* The stored Particle part is passed to the hook without adjusting the pointer. */
+-    TorchEffect *effect = static_cast<TorchEffect *>(particle->work);
++    /* Particle stores its base pointer in the native particle data. */
++    TorchEffect *effect = static_cast<TorchEffect *>(static_cast<Particle *>(particle->work));

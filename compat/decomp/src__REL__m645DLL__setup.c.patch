@@ -1,0 +1,89 @@
+--- a/src/REL/m645DLL/setup.c
++++ b/src/REL/m645DLL/setup.c
+@@ -13 +13,2 @@
+-#include "include/humath.h"
++#include "humath.h"
++#include "mp6_widescreen.h"
+@@ -63,0 +65,11 @@
++
++typedef struct M645RouteGeometry {
++    MinigameTriangle triangle;
++    M645Bounds bounds;
++} M645RouteGeometry;
++
++typedef struct M645CollisionList {
++    s16 partCount;
++    u8 beforeParts[2];
++    M645RouteGeometry *parts;
++} M645CollisionList;
+@@ -162 +174 @@
+-        lbl_1_bss_160[playerIndex] = fn_1_164(0x14, 0x68, fn_1_8738);
++        lbl_1_bss_160[playerIndex] = fn_1_164(0x14, sizeof(M645CharacterSetupWork), fn_1_8738);
+@@ -167,2 +179,2 @@
+-    fn_1_164(0x15, 8, fn_1_557C);
+-    lbl_1_bss_15C = fn_1_164(0x28, 8, fn_1_405C);
++    fn_1_164(0x15, sizeof(M645CollisionList), fn_1_557C);
++    lbl_1_bss_15C = fn_1_164(0x28, 2 * sizeof(*lbl_1_bss_15C), fn_1_405C);
+@@ -467,0 +480,11 @@
++        /* Widescreen: this view is 576 wide with a black bar either side,
++         * which widening only scales up. When wide, fill the frame instead
++         * at the same scale (same vertical angle and height), so the native
++         * 576 columns are unchanged and the bars become scene. */
++        if (mp6_widescreen_scale_factor() > 1.0f) {
++            Hu3DCameraPerspectiveSet(lbl_1_rodata_B4[lbl_1_bss_158], 35.0f,
++                20.0f, 15000.0f, 640.0f / 480.0f);
++            Hu3DCameraViewportSet(lbl_1_rodata_B4[lbl_1_bss_158], 0.0f,
++                0.0f, 640.0f, 480.0f,
++                0.0f, 1.0f);
++        }
+@@ -504,0 +528,27 @@
++/* Widescreen: the sky panel ends 1453.9 units either side of the tower and
++ * the brick wall in front of it at 1457.5, inside what the wide winner view
++ * sees; the lawn ends at 1453.9 too. Both walls are in one mesh with the
++ * tower, so each side gets a mirror image of the whole backdrop standing on
++ * the sky's end: the sky and the bricks turn back on themselves there, and
++ * the copied tower stays far outside any view. The copy sits half a unit
++ * further back, so the 3.7 units of brick it shares with the original wall
++ * are behind it, not in its plane. Copies always exist so model numbering
++ * is the same at every size, and show only when the scene is set up wide.
++ * The lawn is continued in place. Play is unchanged. */
++static void mp6_m645_widen_backdrop(s16 backdrop, s16 ground)
++{
++    s32 side;
++
++    for (side = 0; side < 2; side++) {
++        s16 copy = fn_80025D4C(backdrop);
++        fn_80026B8C(copy, 4);
++        fn_80026760(copy, side ? 2.0f * 1453.85f : 2.0f * -1453.93f, 0.0f, -0.5f);
++        fn_800268B0(copy, -1.0f, 1.0f, 1.0f);
++        fn_800269E8(copy, 1 << 23);
++        if (mp6_widescreen_scale_factor() <= 1.0f) {
++            fn_800269E8(copy, 1);
++        }
++    }
++    mp6_widescreen_extend_terrain_outer_sides(ground, "stage02", 0.0f, 2.0f, 1);
++}
++
+@@ -525,0 +576 @@
++    mp6_m645_widen_backdrop((*modelIds)[0], (*modelIds)[1]);
+@@ -551 +602 @@
+-        work[stageIndex] = fn_1_164(40, 220, fn_1_43C0);
++        work[stageIndex] = fn_1_164(40, sizeof(M645SceneWork), fn_1_43C0);
+@@ -729 +780 @@
+-        scene->routeObjects[route] = fn_1_164(0x28, 0x1C, fn_1_4A64);
++        scene->routeObjects[route] = fn_1_164(0x28, sizeof(M645RouteObject), fn_1_4A64);
+@@ -975,11 +1025,0 @@
+-
+-typedef struct M645RouteGeometry {
+-    MinigameTriangle triangle;
+-    M645Bounds bounds;
+-} M645RouteGeometry;
+-
+-typedef struct M645CollisionList {
+-    s16 partCount;
+-    u8 beforeParts[2];
+-    M645RouteGeometry *parts;
+-} M645CollisionList;
+@@ -1993 +2033 @@
+-        linked = fn_1_164(0x1E, 0x10, fn_1_649C);
++        linked = fn_1_164(0x1E, sizeof(M645LinkedModelWork), fn_1_649C);

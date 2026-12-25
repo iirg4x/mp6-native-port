@@ -1,0 +1,13 @@
+--- a/src/REL/m611DLL/motion_candidates.cpp
++++ b/src/REL/m611DLL/motion_candidates.cpp
+@@ -55,1 +54,0 @@
+-    printf("Takara\n");
+@@ -71,1 +70,1 @@
+-    static f64 exclusionRange = 360.0;
++    static const f64 exclusionRange = 360.0;
+@@ -105,3 +103,0 @@
+-    // Prints the X component twice for each offset.
+-    printf("%f %f /  %f %f\n", firstOffset->x, firstOffset->x,
+-           secondOffset->x, secondOffset->x);
+@@ -356,0 +353,1 @@
++        GXEnd();

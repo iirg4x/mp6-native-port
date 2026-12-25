@@ -1,0 +1,7 @@
+--- a/src/REL/m634DLL/motion_effect.cpp
++++ b/src/REL/m634DLL/motion_effect.cpp
+@@ -180 +180 @@
+-        MotionRecord sprite = static_cast<const std::vector<MotionRecord> &>(motions).at(index);
++        MotionRecord sprite = static_cast<const RelVector<MotionRecord> &>(motions).at(index);
+@@ -207,0 +208 @@
++                GXEnd();

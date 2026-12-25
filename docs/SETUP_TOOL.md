@@ -57,16 +57,8 @@ just locate a Python 3 interpreter and run it. Six steps, each idempotent
    same two error messages, as `src/content/content_import.cpp`'s
    `validate_game_id()`) and extracts it via a small ctypes binding
    against `nod`'s C FFI (`setup/lib/nod_ffi.py`) directly into the decomp
-   checkout's `orig/GP6E01/{sys,files}` -- full disc minus `files/movie/`
-   by default (336MB of FMVs the current boot-to-menu slice never reads;
-   `--include-movies` opts back in). Then runs the decomp's own,
-   pre-existing `dtk dol split` (via its `configure.py` + a single `ninja`
-   target) just far enough to materialize `build/GP6E01/include/*.inc` --
-   small data blobs several source files `#include` directly, which
-   `tools/build.py` assumes already exist. This needs only the small `dtk`
-   CLI (fetched by the decomp's own tooling, unchanged); never the
-   MWCC/binutils/sjiswrap toolchain the decomp's own byte-matching gate
-   uses, which this port has never needed.
+   checkout's `orig/GP6E01/{sys,files}`. The setup tool checks that the
+   files needed for the runtime graphics import are present.
 5. **Aurora** -- detect-and-reuse an existing build (the normal case);
    otherwise print the exact manual recipe or, with `--build-aurora`,
    attempt it (best-effort -- see section 5).
@@ -83,20 +75,9 @@ there is exactly one place the extracted disc needs to live, and it's
 inside the (already git-ignored) decomp checkout, never inside this
 repository.
 
-**Why the decomp's own `dtk dol split` has to run at all.** This was not
-obvious going in: `tools/build.py` searches
-`<decomp>/build/GP6E01/include` for a handful of `#include`d data blobs
-(font bitmaps, the boot-warning screens' packed data, ...). That directory
-is *inside* the decomp's own gitignored `build/`, so a fresh decomp clone
-never has it. It turns out to be produced, as an unmodeled side effect, by
-one specific ninja edge -- `dtk dol split orig/GP6E01/sys/main.dol
-build/GP6E01` (`tools/project.py`'s `"split"` rule) -- which needs the
-real disc's `main.dol` + `.rel` files (hence: disc extraction must finish
-*before* this runs) but needs nothing else the decomp's real byte-matching
-gate needs (no compiler, no linker). Targeting that one ninja output
-(`build/GP6E01/config.json`) instead of the default `ninja` target (which
-would chase the full matching-gate build, and everything MWCC/binutils/
-sjiswrap that implies) keeps this step to a few seconds.
+**Disc graphics** are read locally at run time. Setup no longer generates
+data headers from the disc. The player imports just the required ranges of
+the main executable and boot module alongside the normal data files.
 
 **Why Aurora is detect-and-reuse, not build-every-time.** Building Aurora
 is a ~20-60 minute, network-heavy CMake project (Dawn/RmlUi/abseil
@@ -128,17 +109,12 @@ Native compatibility changes belong in `compat/decomp/`.
 
 ## 5. Aurora-from-scratch: what's real, what's unexercised
 
-`--build-aurora` clones Aurora at its pinned commit (refusing to touch an
-*existing* Aurora checkout -- it stays read-only once present, same as
-every other lane on this project touches it), generates the zig CMake
-compiler-wrapper scripts, configures + builds both trees (plain and
-RmlUi-enabled) from the vendored `third_party/aurora/` source, and
-applies the dependency fixes in `compat/aurora/deps/` to the matching CMake
-`FetchContent` sources under each `_deps/*-src` after configure. The
-exact CMake invocations were ground-truthed against this workspace's own
-`external_refs/repos/aurora/{build,build-rmlui}/CMakeCache.txt` (i.e. what
-actually configured the two trees this project already has), not guessed
-from prose.
+`--build-aurora` generates the Zig CMake compiler wrappers and configures
+both build trees (plain and RmlUi-enabled) from the vendored
+`third_party/aurora/` source. For each tree, it applies the fixes in
+`compat/aurora/deps/` to the fetched dependencies under `_deps/*-src`
+between configure and build. The manual recipe prints the same sequence
+for Windows Command Prompt.
 
 **What this project's own verification did NOT exercise**: a real,
 from-scratch `--build-aurora` run. Aurora already being fully built and
@@ -193,16 +169,13 @@ post-check raised anyway). Fixed by searching the debug output directory
 for whatever `.apk` gradle actually produced instead of guessing its name.
 
 On-device asset import is not this tool's job at all: the APK's own
-first-run onboarding (`src/gx/ui/content_setup.cpp`,
-`docs/A4_ANDROID_UI.md`) reads the user's disc directly on the device. The
-one piece genuinely not exercised here is the on-device smoke itself (no
-attached device in this environment) -- `gate_android.py`'s own tier-2/3
-language already treats that as an expected, non-blocking skip.
+first-run onboarding (`src/gx/ui/content_setup.cpp`) reads the user's disc
+directly on the device. On-device checks are manual.
 
-## 7. End-to-end verification transcript
+## 7. Historical setup verification
 
-See the parent conversation/report for the full quoted console output.
-Summary of what was actually run, all on this development machine:
+These tests predate the runtime graphics import in v0.6.0. Current builds
+skip the disc-splitting step described in this older run.
 
 **Stage A -- genuine fresh-user simulation** (isolated directory tree,
 *not* the shared canonical checkouts): a fresh clone of this setup-enabled

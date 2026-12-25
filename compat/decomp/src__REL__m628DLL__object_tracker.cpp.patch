@@ -1,0 +1,5 @@
+--- a/src/REL/m628DLL/object_tracker.cpp
++++ b/src/REL/m628DLL/object_tracker.cpp
+@@ -62 +62 @@
+-    std::vector<GameObject *> entries;
++    RelVector<GameObject *> entries;

@@ -1,0 +1,14 @@
+--- a/include/REL/m622DLL/scene_models.h
++++ b/include/REL/m622DLL/scene_models.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS
+@@ -44,0 +46 @@
++    MP6_REL_ALLOCATORS
+@@ -57,0 +60 @@
++    MP6_REL_ALLOCATORS
+@@ -77,0 +81 @@
++    MP6_REL_ALLOCATORS
+@@ -96,0 +101 @@
++    MP6_REL_ALLOCATORS
+@@ -118,0 +124 @@
++    MP6_REL_ALLOCATORS

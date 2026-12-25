@@ -1,0 +1,10 @@
+--- a/src/REL/m623DLL/player_state.cpp
++++ b/src/REL/m623DLL/player_state.cpp
+@@ -5,0 +6 @@
++#include "mp6_water.h"
+@@ -23,0 +25 @@
++#include "REL/m623DLL/motion_controller.h"
+@@ -229,0 +232,3 @@
++    const Vec *travel = body->getPositionDelta();
++    mp6_water_rider(playerState->player.number(), playerState->viewIndex, position.x,
++                    bodyPosition->y - 100.0f, position.z, travel->x, travel->z);

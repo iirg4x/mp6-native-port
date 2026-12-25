@@ -1,0 +1,23 @@
+--- a/src/REL/m663dll/game_init.c
++++ b/src/REL/m663dll/game_init.c
+@@ -14,0 +15,2 @@
++#include "mp6_widescreen.h"
++#include <string.h>
+@@ -122 +124 @@
+-    actorParam.narrowHook = (COL_NARROW_HOOK)fn_1_94E0;
++    actorParam.narrowHook = fn_1_94E0;
+@@ -199,0 +202,14 @@
++        }
++        /* Widescreen: the mist ring behind the clearing is only its back
++         * half, cut straight across just outside the 4:3 frame. A wide view
++         * gets the front half too, so the cut never shows. */
++        if (mp6_widescreen_enabled() && mp6_widescreen_scale_factor() > 1.0f) {
++            HSF_DATA *hsf = Hu3DData[lbl_1_bss_750[modelIndex].modelId].hsf;
++            s16 objectIndex;
++            for (objectIndex = 0; objectIndex < hsf->objectNum; objectIndex++) {
++                if (hsf->object[objectIndex].name != NULL &&
++                    strcmp(hsf->object[objectIndex].name, "back_grad") == 0) {
++                    mp6_widescreen_mirror_mesh(lbl_1_bss_750[modelIndex].modelId, "back_grad", 0, 2, 0.0f);
++                    break;
++                }
++            }

@@ -5,6 +5,7 @@
 
 #include "game/hu3d.h"
 #include "mp6_widescreen.h"
+#include "mp6_rt_scene.h"
 #include "extrude_types.inc"
 
 static HU3D_MODEL models[HU3D_MODEL_MAX];
@@ -19,6 +20,9 @@ static float scale = 1.0f;
 void InitVtxParm(HSF_DATA *data) { assert(data == &hsf); }
 void EnvelopeProc(HSF_DATA *data) { assert(data == &hsf); }
 static int grows, refuses, kills, attrSets, rebakes;
+static int restoring_roles;
+
+void HuMemDirectFree(void *ptr) { free(ptr); }
 
 float mp6_widescreen_scale_factor(void) { return scale; }
 void GXInvalidateVtxCache(void) {}
@@ -32,13 +36,23 @@ void MakeDisplayList(HU3D_MODELID modelId, u32 mallocNo)
 {
     assert(modelId >= 0 && modelId < HU3D_MODEL_MAX);
     (void)mallocNo;
+    if (restoring_roles) {
+        HSF_DATA *data = models[modelId].hsf;
+        for (int i = 0; i < data->objectNum; ++i) {
+            assert(!data->object[i].constData);
+            HSF_CONSTDATA *cd = calloc(1, sizeof(*cd));
+            assert(cd);
+            cd->attr = 1; /* Recomputed material bit. */
+            data->object[i].constData = cd;
+        }
+    }
     ++rebakes;
 }
 
 static HSF_OBJECT *mp6_ws_extend_locate(s16 modelId, const char *name)
 {
     if (modelId != 0 || models[0].hsf == NULL || name == NULL ||
-        strcmp(name, "meshstage_si13") != 0) {
+        (strcmp(name, "meshstage_si13") != 0 && strcmp(name, "obj2") != 0)) {
         return NULL;
     }
     return &object;
@@ -494,8 +508,37 @@ static void kill_fixture(void)
     ++kills;
 }
 
+static void test_rebuilt_shadow_roles(void)
+{
+    HSF_OBJECT meshes[4] = {0};
+    HSF_DATA data = {.objectNum = 4, .object = meshes};
+    const u32 roles[] = {MP6_RT_CONST_AO_ONLY, MP6_RT_CONST_SHADOW_DECAL,
+                         MP6_RT_CONST_RASTER_ONLY | HU3D_CONST_SHADOW_MAP | HU3D_CONST_SHADOW_MAP_TPLVL,
+                         MP6_RT_CONST_RECEIVER_ONLY};
+    for (int i = 0; i < data.objectNum; ++i) {
+        HSF_CONSTDATA *cd = calloc(1, sizeof(*cd));
+        assert(cd);
+        cd->attr = roles[i] | MP6_RT_CONST_CAMERA_CULLED;
+        cd->shadowAlpha = 61;
+        meshes[i].type = HSF_OBJ_MESH;
+        meshes[i].constData = cd;
+    }
+    models[0].hsf = &data;
+    restoring_roles = 1;
+    mp6_ws_rebuild_display_list(0, 0);
+    restoring_roles = 0;
+    for (int i = 0; i < data.objectNum; ++i) {
+        HSF_CONSTDATA *cd = meshes[i].constData;
+        assert(cd && cd->attr == (roles[i] | 1u));
+        assert(cd->shadowAlpha == (i == 2 ? 61 : 0));
+        free(cd);
+    }
+    models[0].hsf = NULL;
+}
+
 int main(void)
 {
+    test_rebuilt_shadow_roles();
     /* M675's asymmetric trapezoid: reflect its left silhouette, not an
      * extrapolated slope. Native corners, STs, normals and winding survive. */
     reset_fixture();
@@ -635,6 +678,54 @@ int main(void)
     assert_selected_edges(1.0f);
     assert(memcmp(&nativeMin, &object.mesh.mesh.min, sizeof(nativeMin)) == 0);
     assert(memcmp(&nativeMax, &object.mesh.mesh.max, sizeof(nativeMax)) == 0);
+
+    /* On the Daft Rafts cliff, each new bottom corner descends along the
+     * side plane. Reapply at multiple aspects without accumulating drift. */
+    reset_wall_fixture();
+    HSF_BITMAP bricks = {.name = "kabe", .sizeX = 256, .sizeY = 128};
+    HSF_ATTRIBUTE cliff = {.bitmap = &bricks};
+    s32 tileIndex = 0;
+    HSF_MATERIAL surfaces[8] = {[7] = {.attrNum = 1, .attr = &tileIndex}};
+    hsf.material = surfaces;
+    hsf.attribute = &cliff;
+    hsf.attributeNum = 1;
+    const float widths[] = {1.0f, 1.625f, 1.8f, 2.4f, 8.0f/3.0f, 1.625f, 1.0f};
+    for (size_t i = 0; i < sizeof(widths)/sizeof(widths[0]); ++i) {
+        scale = widths[i];
+        mp6_widescreen_extend_rafts_cliff(0);
+        assert(grows == 1 && entry.edgeCount == 2);
+        assert_wall_native_prefix();
+        assert(cliff.wrapS == (scale > 1.0f) && cliff.wrapT == cliff.wrapS);
+        float distance = 60.0f * (scale - 1.0f);
+        assert(fabsf(object.mesh.mesh.min.y + distance) < 0.001f);
+        for (int e = 0; e < 2; ++e) {
+            for (int j = 0; j < 2; ++j) {
+                int k = WALL_VERTICES + 2*e + j;
+                HuVecF base = entry.edges[e].pos[j];
+                HuVecF p = ((HuVecF *)vertex.data)[k];
+                HuVec2f uv = ((HuVec2f *)st.data)[k];
+                assert(fabsf(fabsf(p.x) - 20 - distance) < 0.001f);
+                assert(fabsf(p.y - (base.y == 0 ? -distance : base.y)) < 0.001f);
+                float dz = (p.x-base.x) * (base.x < 0 ? 0.25f : 0.5f) + p.y-base.y;
+                if (scale > 1.8f) dz += (scale - 1.8f) * fabsf(base.x);
+                assert(fabsf(p.z - base.z - dz) < 0.001f);
+                assert(fabsf(uv.x - p.x*0.1f) < 0.001f);
+                assert(fabsf(uv.y - p.y*0.2f) < 0.001f);
+            }
+        }
+    }
+    assert(memcmp(&wallNativeMin, &object.mesh.mesh.min, sizeof(wallNativeMin)) == 0);
+    assert(memcmp(&wallNativeMax, &object.mesh.mesh.max, sizeof(wallNativeMax)) == 0);
+    reset_wall_fixture();
+    bricks.name = "different";
+    hsf.material = surfaces;
+    hsf.attribute = &cliff;
+    hsf.attributeNum = 1;
+    scale = 1.625f;
+    mp6_widescreen_extend_rafts_cliff(0);
+    assert(grows == 1 && !entry.cliffTile && !cliff.wrapS && !cliff.wrapT);
+    assert(object.mesh.mesh.min.y == 0);
+    assert_wall_native_prefix();
 
     /* The wall planner handles a mixed TRI/QUAD XY surface whose Z plane
      * leans with X/Y. Material 7 sits farther out but must not affect the

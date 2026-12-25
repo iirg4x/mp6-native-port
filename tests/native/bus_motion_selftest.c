@@ -25,7 +25,6 @@ typedef struct OMOBJ {
 /* MGMFREE_MODEL_STATE_TYPE */
 
 enum {
-    HU3D_ATTR_DISPOFF = 0x20,
     MGMFREE_SE_RANDOM_MODEL_DISPLAY_START = 1220,
 };
 
@@ -106,7 +105,7 @@ void Hu3DModelPosSetV(s16 model, const Vec *position)
     Hu3DModelPosSet(model, position->x, position->y, position->z);
 }
 
-void Hu3DMotionSet(s16 model, s16 motion)
+void fn_8002C95C(s16 model, s16 motion)
 {
     assert(model >= 0 && model < 16);
     (void)motion;
@@ -115,13 +114,13 @@ void Hu3DMotionSet(s16 model, s16 motion)
     g_motion_time[model] = 0.0f;
 }
 
-f32 Hu3DMotionTimeGet(s16 model)
+f32 fn_8002D4E0(s16 model)
 {
     assert(model >= 0 && model < 16);
     return g_motion_time[model];
 }
 
-void Hu3DMotionTimeSet(s16 model, f32 time)
+void fn_8002D414(s16 model, f32 time)
 {
     assert(model >= 0 && model < 16);
     g_motion_time[model] = time;
@@ -150,7 +149,7 @@ void fn_1_6848(s16 mode)
     (void)mode;
 }
 
-void mp6_widescreen_tile_x(s16 model, f32 period, f32 anchor)
+void mp6_widescreen_tile_x_culled(s16 model, f32 period, f32 anchor)
 {
     (void)model;
     (void)period;

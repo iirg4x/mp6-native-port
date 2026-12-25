@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def source():
     dep = Path(apply_patches.require_pinned_decomp())
     original = (dep/'src/board/star.c').read_text()
-    patch = (ROOT/'compat/decomp/src/board/star.c.patch').read_text()
+    patch = (ROOT/'compat/decomp/src__board__star.c.patch').read_text()
     return original, apply_patches.apply_unified_diff(original, patch)
 
 
@@ -22,10 +22,12 @@ class BoardStarNative(unittest.TestCase):
     def compile_run(self, subject, fixture, expected=0):
         with tempfile.TemporaryDirectory(prefix='star-native-', dir=ROOT/'build') as tmp:
             folder = Path(tmp)
-            (folder/'star_subject.inc').write_text(subject)
+            # star.c names its sound effects with the decomp's msm_se.h constants.
+            (folder/'star_subject.inc').write_text('#include "msm_se.h"\n' + subject)
             exe = folder/'test.exe'
             result = subprocess.run([build.ZIG, 'cc', '-O2', '-UNDEBUG',
                 '-I'+str(folder), '-I'+str(ROOT/'include'),
+                '-idirafter', str(Path(apply_patches.require_pinned_decomp())/'include'),
                 str(ROOT/'tests/native'/fixture), '-o', str(exe)],
                 capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -69,9 +71,9 @@ class BoardStarNative(unittest.TestCase):
         original, text = source()
         for name in ('mbStarGetMain', 'mbZtarGetMain'):
             body = function(text, name)
-            self.assertIn('_SetFlag(FLAG_BOARD_STAR_RESET)', body)
-            self.assertIn('_ClearFlag(FLAG_BOARD_STAR_RESET)', body)
-            self.assertNotIn('FLAG_BOARD_TURN_NOSTART', body)
+            self.assertIn('fn_8006A1C4(65570)', body)
+            self.assertIn('fn_8006A268(65570)', body)
+            self.assertNotIn('65569', body)
         self.assertIn('int mbGuideModelGet(OMOBJ *obj);', text)
         provider = (Path(build.DECOMP)/'src/board/guide.c').read_text()
         self.assertRegex(provider, r'\bint mbGuideModelGet\(OMOBJ \*obj\)')

@@ -7,20 +7,12 @@
 
 /* aurora/aurora.h; game files do not see Aurora's headers. */
 void aurora_texture_sources_released(const void *begin, const void *end);
+void mp6_native_models_released(const void *start, const void *end);
 
 static Mp6HeapIndex g_heapIndex[MP6_HEAP_INDEX_MAX];
 static int32_t g_heapIndexCount;
 static int g_heapIndexOverflow;
 
-int mp6_heap_index_verify(void)
-{
-    static int state = -1;
-    if (state < 0) {
-        const char *e = getenv("MP6_HEAP_HINT_VERIFY");
-        state = (e && e[0] && e[0] != '0') ? 1 : 0;
-    }
-    return state;
-}
 
 Mp6HeapIndex *mp6_heap_index_find(void *heapHead)
 {
@@ -53,6 +45,8 @@ void mp6_heap_index_drop_range(void *start, void *end)
     /* Every release of game memory comes through here, so it is also where
      * Aurora learns which converted textures lost their source. */
     aurora_texture_sources_released(start, end);
+    /* And resident model geometry made from display lists in it. */
+    mp6_native_models_released(start, end);
     while (i < g_heapIndexCount) {
         char *head = (char *)g_heapIndex[i].head;
         if (head >= (char *)start && head < (char *)end) {
@@ -104,6 +98,67 @@ void mp6_heap_index_remove(Mp6HeapIndex *entry, void *block)
     entry->freeCount--;
 }
 
+static uint32_t tag_hash(uint32_t tag)
+{
+    tag *= 0x9E3779B1u;
+    return (tag ^ (tag >> 15)) & (MP6_HEAP_TAG_MAX - 1);
+}
+
+void mp6_heap_index_tag_add(Mp6HeapIndex *entry, uint32_t tag, int32_t delta)
+{
+    uint32_t at;
+    if (entry == NULL || !entry->tagsValid) return;
+    at = tag_hash(tag);
+    while (entry->tags[at].count != 0 && entry->tags[at].tag != tag) {
+        at = (at + 1) & (MP6_HEAP_TAG_MAX - 1);
+    }
+    if (entry->tags[at].count == 0) {
+        /* A new tag; a free of a tag never counted means the table lost track. */
+        if (delta <= 0 || entry->tagSlots >= MP6_HEAP_TAG_MAX * 3 / 4) {
+            entry->tagsValid = 0;
+            return;
+        }
+        entry->tags[at].tag = tag;
+        entry->tags[at].count = delta;
+        entry->tagSlots++;
+        return;
+    }
+    entry->tags[at].count += delta;
+    if (entry->tags[at].count < 0) {
+        entry->tagsValid = 0;
+        return;
+    }
+    if (entry->tags[at].count == 0) {
+        /* Linear probing: pull later entries of the run back over the hole. */
+        uint32_t hole = at, next = at;
+        entry->tagSlots--;
+        for (;;) {
+            uint32_t home;
+            next = (next + 1) & (MP6_HEAP_TAG_MAX - 1);
+            if (entry->tags[next].count == 0) break;
+            home = tag_hash(entry->tags[next].tag);
+            /* Move it when its home is not in (hole, next]. */
+            if (((next - home) & (MP6_HEAP_TAG_MAX - 1)) >= ((next - hole) & (MP6_HEAP_TAG_MAX - 1))) {
+                entry->tags[hole] = entry->tags[next];
+                entry->tags[next].count = 0;
+                hole = next;
+            }
+        }
+    }
+}
+
+int32_t mp6_heap_index_tag_count(const Mp6HeapIndex *entry, uint32_t tag)
+{
+    uint32_t at;
+    if (entry == NULL || !entry->indexed || !entry->tagsValid) return -1;
+    at = tag_hash(tag);
+    while (entry->tags[at].count != 0) {
+        if (entry->tags[at].tag == tag) return entry->tags[at].count;
+        at = (at + 1) & (MP6_HEAP_TAG_MAX - 1);
+    }
+    return 0;
+}
+
 void mp6_heap_index_register(void *head, int32_t heapSize)
 {
     Mp6HeapIndex *entry;
@@ -122,4 +177,7 @@ void mp6_heap_index_register(void *head, int32_t heapSize)
     entry->indexed = 1;
     entry->freeCount = 1;
     entry->freeBlocks[0] = head;
+    entry->tagsValid = 1;
+    entry->tagSlots = 0;
+    memset(entry->tags, 0, sizeof(entry->tags));
 }

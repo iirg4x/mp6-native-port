@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_boards
-from tests.test_native_modes import strip_native_function_bodies
+from tools import apply_patches, build, native_overlays
+from tests.test_native_modes import function_body, strip_native_function_bodies
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ def patched_source(decomp, module, unit):
     """Return the actual pinned source after its authored compatibility patch."""
     relative = f"src/REL/{module}/{unit}.c"
     original = (Path(decomp) / relative).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (relative + ".patch")
+    patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
     if patch.exists():
         original = apply_patches.apply_unified_diff(original, patch.read_text(encoding="utf-8"), relative)
     return apply_patches.with_rel_state(original, relative)
@@ -135,9 +135,9 @@ class NativeBoards(unittest.TestCase):
                 "AssertionError('dependency read during selector import')); "
                 "Path.read_text = reject; Path.read_bytes = reject; "
                 "Path.glob = reject; Path.rglob = reject; "
-                "from tools import native_boards; "
-                "assert native_boards.MODULES['w03Dll'] == ('board', 'prolog'); "
-                "assert native_boards.MODULES['w04Dll'] == ('board', 'prolog')",
+                "from tools import native_overlays; "
+                "assert native_overlays.boards.MODULES['w03Dll'] == ('board', 'prolog'); "
+                "assert native_overlays.boards.MODULES['w04Dll'] == ('board', 'prolog')",
             ],
             cwd=ROOT,
             env=env,
@@ -147,10 +147,10 @@ class NativeBoards(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         for module, spec in BOARD_SPECS.items():
-            self.assertEqual(native_boards.MODULES[module], spec["units"])
+            self.assertEqual(native_overlays.boards.MODULES[module], spec["units"])
 
         bridge = (ROOT / "src/os/dll_bridge.c").read_text(encoding="utf-8")
-        all_sources = list(native_boards.sources(self.decomp))
+        all_sources = list(native_overlays.boards.sources(self.decomp))
         for module, spec in BOARD_SPECS.items():
             with self.subTest(module=module):
                 units = spec["units"]
@@ -165,7 +165,7 @@ class NativeBoards(unittest.TestCase):
                 self.assertTrue(
                     all(Path(path).parent.name == module for path, _ in selected)
                 )
-                flags = native_boards.namespace_flags(self.decomp, module)
+                flags = native_overlays.boards.namespace_flags(self.decomp, module)
                 prefix = spec["prefix"]
                 self.assertIn(f"-D_prolog={prefix}_prolog", flags)
                 self.assertIn(f"-D_epilog={prefix}_epilog", flags)
@@ -179,7 +179,7 @@ class NativeBoards(unittest.TestCase):
             with self.subTest(module=module):
                 source = patched_source(self.decomp, module, "board")
                 self.assertTrue(
-                    (ROOT / f"compat/decomp/src/REL/{module}/board.c.patch").exists()
+                    (ROOT / f"compat/decomp/src__REL__{module}__board.c.patch").exists()
                 )
                 globals_ = set(
                     re.findall(
@@ -205,7 +205,7 @@ class NativeBoards(unittest.TestCase):
             temporary = Path(temporary)
             patched_root = temporary / "patched"
             apply_patches.apply_all(out_dir=str(patched_root))
-            selected = list(native_boards.sources(self.decomp))
+            selected = list(native_overlays.boards.sources(self.decomp))
             for relative, flags in selected:
                 module = Path(relative).parent.name
                 if module not in BOARD_SPECS:
@@ -253,7 +253,7 @@ class NativeBoards(unittest.TestCase):
 
     def test_real_board_resets_restore_data_and_clear_bss(self):
         """Execute only the actual patched reset owner, with no gameplay stubs."""
-        all_sources = list(native_boards.sources(self.decomp))
+        all_sources = list(native_overlays.boards.sources(self.decomp))
         for module, spec in BOARD_SPECS.items():
             prefix = spec["prefix"]
             with self.subTest(module=module):
@@ -306,9 +306,37 @@ class NativeBoards(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_effects_release_the_particle_payload_once(self):
+        player = apply_patches.generated_source(self.decomp, "src/board/player.c")
+        effect = apply_patches.generated_source(self.decomp, "src/board/effect.c")
+        manager = apply_patches.generated_source(self.decomp, "src/game/objmain.c")
+        work = player[player.index("typedef struct PlayerMetalWork"):
+                      player.index("} PLAYERBIRIQWORK;") + len("} PLAYERBIRIQWORK;")]
+        confetti = effect[effect.index("typedef struct confettiEffData_s"):
+                          effect.index("static void EffConfettiOMExec(")]
+        callbacks = [work, confetti, function_body(manager, "omDelObjEx"),
+                     function_body(player, "PlayerMetalOMExec"),
+                     function_body(player, "PlayerBiriQOMExec")]
+        callbacks.extend(function_body(effect, name) for name in (
+            "EffConfettiAdd", "EffConfettiUpdate", "EffConfettiOMExec",
+            "mbEffConfettiKill", "mbEffConfettiReset", "mbEffConfettiCreate"))
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
+            here = Path(directory)
+            exe = here / "effects.exe"
+            (here / "callbacks.inc").write_text("\n".join(callbacks), encoding="utf-8")
+            result = subprocess.run(
+                [build.ZIG, "cc", *build.COMMON_FLAGS, "-I", str(here), "-UNDEBUG",
+                 "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                 "tests/native/board_effects_selftest.c", "-o", str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(exe)], cwd=here, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_w02_native_views_share_work_and_sprite_pointer_layouts(self):
         """Execute real recovered types, not a Python model of PPC offsets."""
-        source = patched_source(self.decomp, "w02Dll", "text_A0")
+        source = patched_source(self.decomp, "w02Dll", "board")
         source = source.split("\ns16 lbl_1_bss_5C;", 1)[0]
         source += r'''
 #include <stddef.h>
@@ -316,7 +344,6 @@ class NativeBoards(unittest.TestCase):
 #define SAME_FIELD(A, B, field) \
     _Static_assert(offsetof(A, field) == offsetof(B, field), "native pointer offset")
 SAME_FIELD(SpriteRenderHook, EventSpriteHook, particles);
-SAME_FIELD(SpriteRenderHook, SpriteHook, particles);
 SAME_FIELD(SpriteRenderHook, spriteinitializeSpriteHook, particles);
 SAME_FIELD(SpriteRenderHook, MarkerHook, particles);
 SAME_FIELD(SpriteRenderHook, textSpriteHook, particles);
@@ -345,7 +372,7 @@ int main(void)
             result = subprocess.run(
                 [build.ZIG, "cc", *[f for f in build.COMMON_FLAGS if f != "-w"],
                  "-I", str(ROOT / "include"), "-I", str(self.decomp / "include"),
-                 *native_boards.namespace_flags(self.decomp, "w02Dll"),
+                 *native_overlays.boards.namespace_flags(self.decomp, "w02Dll"),
                  "-Werror=incompatible-pointer-types", "-fsanitize=undefined",
                  "-fno-sanitize-recover=all", str(probe), "-o", str(executable)],
                 cwd=ROOT, capture_output=True, text=True, timeout=60)

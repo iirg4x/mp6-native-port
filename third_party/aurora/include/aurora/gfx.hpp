@@ -8,7 +8,11 @@
 namespace aurora::gfx {
 
 /// Optional timestamps for a custom pass; call only on the render worker.
+#ifndef AURORA_PLAYER_BUILD
 const wgpu::PassTimestampWrites* gpu_pass_timestamps(const char* label) noexcept;
+#else
+inline constexpr const wgpu::PassTimestampWrites* gpu_pass_timestamps(const char*) noexcept { return nullptr; }
+#endif
 
 inline constexpr size_t InlineDrawPayloadSize = 128;
 
@@ -36,7 +40,47 @@ struct DrawContext {
   uint32_t sampleCount = 1;
   uint32_t targetWidth = 0;
   uint32_t targetHeight = 0;
+  /// [MP6] Not Undefined: the pass has a second color target of this format
+  /// (motion vectors for a temporal upscaler). Pipelines drawn in it must
+  /// declare that target too; leave its write mask empty unless the draw
+  /// reports motion (previous minus current position, render-target UV).
+  wgpu::TextureFormat motionFormat = wgpu::TextureFormat::Undefined;
+  /// [MP6] Not Undefined: the pass also has a material target of this format,
+  /// after the motion target when both exist. Pipelines drawn in it must
+  /// declare it. Only GX draws write it; leave its write mask empty.
+  wgpu::TextureFormat materialFormat = wgpu::TextureFormat::Undefined;
+  /// Conservative pixel bounds of the pass's GX draws. A coverage pass may
+  /// seed its private depth only in this area. Unknown coverage is full size.
+  struct Bounds {
+    uint32_t x, y, width, height;
+  } gxBounds{};
 };
+
+/// [MP6] Format of the material target (unlit receiver color, alpha as tag).
+inline constexpr wgpu::TextureFormat MaterialFormat = wgpu::TextureFormat::RGBA8Unorm;
+/// Appends the extra color targets of the pass (motion, then material) with
+/// empty write masks after a custom pipeline's own targets. Returns the count.
+template <typename Targets>
+uint32_t append_pass_targets(const DrawContext& ctx, Targets& targets, uint32_t count) {
+  if (ctx.motionFormat != wgpu::TextureFormat::Undefined) {
+    targets[count++] = wgpu::ColorTargetState{.format = ctx.motionFormat, .writeMask = wgpu::ColorWriteMask::None};
+  }
+  if (ctx.materialFormat != wgpu::TextureFormat::Undefined) {
+    targets[count++] = wgpu::ColorTargetState{.format = ctx.materialFormat, .writeMask = wgpu::ColorWriteMask::None};
+  }
+  return count;
+}
+/// [MP6] Single-sample EFB passes of the frames that follow carry the
+/// material target while this is on. Game thread.
+void set_material_target(bool enabled) noexcept;
+/// The pass being recorded has the material target. Game thread.
+bool recording_material_pass() noexcept;
+/// The texture an encoder task copies the material target into, for the
+/// frame being recorded. Null when that frame has no material target.
+wgpu::TextureView material_snapshot_view(uint32_t& width, uint32_t& height) noexcept;
+/// The texture an encoder task copies the material target into, for the
+/// frame being recorded. Null when that frame has no material target.
+wgpu::TextureView material_snapshot_view(uint32_t& width, uint32_t& height) noexcept;
 
 /// Invoked on the render worker thread while replaying the pass the draw was
 /// recorded into. The encoder's pipeline/bind-group/viewport/scissor state is
@@ -50,6 +94,9 @@ struct DrawTypeDescriptor {
   const char* label = nullptr;
   DrawCallback draw = nullptr;
   void* userdata = nullptr;
+  // [MP6] Its pipelines never test or write depth (pass statistics count
+  // the depth use of a pass's draws, MP6_EFB_PASS_STATS=2).
+  bool depthFree = false;
 };
 
 wgpu::Device device() noexcept;
@@ -63,6 +110,12 @@ uint32_t sample_count() noexcept;
 bool uses_reversed_z() noexcept;
 /// Port AO recovery policy, fixed by the selected adapter for this device.
 bool ao_compatibility_mode() noexcept;
+/// [MP6] The EFB's sample count, whether or not a frame is being recorded.
+uint32_t efb_sample_count() noexcept;
+/// Expected motion attachment for a presented frame, before recording starts.
+wgpu::TextureFormat warmup_motion_format() noexcept;
+/// [MP6] The EFB's size in render pixels. Not tied to a frame being recorded.
+void efb_size(uint32_t& width, uint32_t& height) noexcept;
 
 DrawTypeId register_draw_type(const DrawTypeDescriptor& desc);
 void unregister_draw_type(DrawTypeId type) noexcept;
@@ -70,6 +123,8 @@ void unregister_draw_type(DrawTypeId type) noexcept;
 /// current position in the command stream. Payload (<= InlineDrawPayloadSize)
 /// is copied. Returns false (with a warning) outside an active render pass.
 bool push_custom_draw(DrawTypeId type, const void* payload, size_t payloadSize);
+/// A custom draw whose outputs are consumed only by this frame's scene effects.
+bool push_frame_effect_draw(DrawTypeId type, const void* payload, size_t payloadSize);
 
 // Custom render pipelines in the shared pipeline cache. A type is a pure
 // function from a small POD key (no padding, no pointers) to a pipeline; the
@@ -94,6 +149,9 @@ struct PipelineTypeDescriptor {
 PipelineTypeId register_pipeline_type(const PipelineTypeDescriptor& desc);
 // The pipeline for key, built now on this thread if nothing has built it yet.
 wgpu::RenderPipeline custom_pipeline(PipelineTypeId type, const void* key, size_t keySize);
+// Best-effort preparation on the existing compile workers. A real draw
+// still calls custom_pipeline and owns any first-use recording.
+void prewarm_custom_pipeline(PipelineTypeId type, const void* key, size_t keySize);
 
 /// Generational handle: 0 is never valid, and IDs are not reused after unregister_encoder_task_type.
 using EncoderTaskId = uint64_t;
@@ -112,6 +170,22 @@ struct EncoderTaskContext {
   uint32_t targetWidth = 0;
   uint32_t targetHeight = 0;
   uint32_t sampleCount = 1;
+  /// [MP6] The frame's motion-vector target (RG16Float, previous minus current
+  /// position in render-target UV), or null when the frame records none. It
+  /// holds the EFB passes encoded so far; copy it, never sample it in a pass
+  /// of this frame that draws to the EFB.
+  wgpu::Texture motion;
+  /// [MP6] No pass after this task writes the motion target (the effect
+  /// asked for ResolveDesc::lastMotionRead), so it may be sampled directly.
+  bool motionFinal = false;
+  /// [MP6] The frame's material target and the texture a task copies the
+  /// part it needs into (CopyTextureToTexture), or null when the frame has
+  /// none. The target holds the EFB passes encoded so far; a pass of this
+  /// frame that draws to the EFB can sample only the copy.
+  wgpu::Texture material;
+  wgpu::Texture materialSnapshot;
+  // Raster jitter in EFB pixels, captured for this frame.
+  float jitter[2]{};
 };
 
 /// Invoked on the render worker thread with the frame's command encoder,
@@ -122,6 +196,10 @@ struct EncoderTaskContext {
 /// buffers before the task was pushed is GPU-visible inside it.
 using EncoderTaskCallback = void (*)(const EncoderTaskContext& ctx, const wgpu::CommandEncoder& cmd,
                                      const void* payload, size_t payloadSize, void* userdata);
+// Same ordering as an encoder task. Aurora's native GPU interop may submit
+// commands and replace the encoder. Use the updated handle for later commands.
+using InteropEncoderTaskCallback = void (*)(const EncoderTaskContext& ctx, wgpu::CommandEncoder& cmd,
+                                           const void* payload, size_t payloadSize, void* userdata);
 
 struct EncoderTaskDescriptor {
   const char* label = nullptr;
@@ -130,6 +208,11 @@ struct EncoderTaskDescriptor {
   // Seal/store EFB depth and expose it to this ordered task, without a copy.
   // The task must consume depth before returning; this is not a snapshot API.
   bool readsDepth = false;
+  InteropEncoderTaskCallback interopCallback = nullptr;
+  // [MP6] Pushed with push_frame_effect_task, it only changes the frame's
+  // picture and keeps nothing for later frames: a frame that is never shown
+  // leaves it out, and it does not keep that frame's earlier passes alive.
+  bool skipWhenHidden = false;
 };
 
 EncoderTaskId register_encoder_task_type(const EncoderTaskDescriptor& desc);
@@ -140,6 +223,22 @@ void unregister_encoder_task_type(EncoderTaskId type) noexcept;
 /// (with a warning) outside an active render pass or while an offscreen pass
 /// is open.
 bool push_encoder_task(EncoderTaskId type, const void* payload, size_t payloadSize);
+/// The task only produces color for the current frame. The worker may report
+/// that color is unobserved; the callback still executes in order.
+bool push_frame_effect_task(EncoderTaskId type, const void* payload, size_t payloadSize);
+bool effect_output_unobserved() noexcept;
+
+/// The current recording (zero outside a frame), and the last frame whose
+/// commands have all left the render worker. Skipped effects can release
+/// their CPU-side inputs at that point. This is not a GPU completion fence.
+uint64_t recording_frame_id() noexcept;
+uint64_t retired_frame_id() noexcept;
+
+/// Reject visible output without dropping the frame's graphics dependencies.
+void invalidate_recording_frame_output() noexcept;
+void invalidate_worker_frame_output() noexcept;
+/// Zero for an ordinary, hidden or replay packet.
+uint64_t recording_frame_output_recovery() noexcept;
 
 /// Append transient data to the shared per-frame streaming buffers. Returned
 /// ranges are valid for the current frame only. Returns an empty Range (with a
@@ -152,7 +251,14 @@ Range push_storage(const uint8_t* data, size_t length);
 struct ResolveDesc {
   bool color = true;
   bool depth = false;
+  // [MP6] For a frame effect (resolve_frame_effect): no later effect of this
+  // frame reads motion vectors. Unless a temporal upscaler reads them, the EFB
+  // passes after this one then write none.
+  bool lastMotionRead = false;
 };
+
+// Preserve work that produces the EFB for a reader outside its scene effects.
+void preserve_efb_output() noexcept;
 
 struct ResolvedTargets {
   wgpu::TextureView color;  // single-sample snapshot; null if not requested
@@ -170,6 +276,24 @@ struct ResolvedTargets {
 /// close, discarding its output). Depth is left null when unsupported by the
 /// device. Returns false (with a warning) outside an active render pass.
 bool resolve_pass(const ResolveDesc& desc, ResolvedTargets& out);
+struct ResolveRegion {
+  float left, top, right, bottom; // EFB-normalized clip rectangle
+  float filterRadiusOverTargetHeight = 0.f;
+};
+
+/// Like resolve_pass, with EFB-coordinate snapshots populated within the
+/// conservative pixel bounds of region plus its declared filter halo.
+/// Consumers must only sample this coverage. Texture sizes and coordinates
+/// remain those of the EFB. Offscreen and invalid regions use full snapshots.
+bool resolve_pass_region(const ResolveDesc& desc, ResolvedTargets& out, const ResolveRegion& region);
+/// The snapshot is consumed only by effects that modify the current frame.
+bool resolve_frame_effect(const ResolveDesc& desc, ResolvedTargets& out,
+                          const ResolveRegion* region = nullptr);
+
+/// All reads of this private snapshot (including any paired depth) have
+/// been queued on the current EFB pass. Its storage may be reused after
+/// that pass. Never release an exported view or a pending batched read.
+void retire_effect_snapshot(const wgpu::TextureView& color);
 
 /// Game-thread serial of potential GX depth writes to the EFB (not offscreen
 /// targets). Drains pending FIFO state without breaking the pass or waiting for
@@ -198,6 +322,11 @@ struct BorrowedPassDepth {
 /// select a sample. No EFB depth writes occur during this offscreen bracket.
 /// Returns false with an empty output without opening a pass on invalid input.
 bool create_pass_from_efb_depth(BorrowedPassDepth& out);
+
+/// Open the compatibility coverage target with a private R32 depth copy.
+/// Only valid for its seed draw, within that draw's gxBounds. The snapshot
+/// must not be published to a later pass or used as a full EFB copy.
+bool create_coverage_pass(ResolvedTargets& out);
 
 /// Seal EFB writes and open a same-size color-only coverage target using the
 /// existing single-sample EFB depth attachment read-only. All draws MUST have

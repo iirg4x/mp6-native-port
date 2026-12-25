@@ -1,0 +1,16 @@
+--- a/include/REL/framework/model_motion.h
++++ b/include/REL/framework/model_motion.h
+@@ -12 +12 @@
+-    typedef std::pair<unsigned long, short> Entry;
++    typedef std::pair<u32, short> Entry;
+@@ -16,2 +16,2 @@
+-    void addMotion(unsigned long dataNum);
+-    void addMotions(const unsigned long *dataNums, unsigned long count);
++    void addMotion(u32 dataNum);
++    void addMotions(const u32 *dataNums, u32 count);
+@@ -19 +19 @@
+-    void shiftMotion(int dataNum, float length, float start, unsigned long attr);
++    void shiftMotion(int dataNum, float length, float start, u32 attr);
+@@ -25 +25 @@
+-    std::vector<Entry> motions;
++    RelVector<Entry> motions;

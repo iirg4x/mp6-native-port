@@ -1,91 +1,61 @@
-/* MP6 native port -- the ENHANCEMENTS seam.
+/* The enhancements seam: the one place consumers ask whether an enhancement is
+ * on and how far. Enhancements are deliberate improvements over the GameCube
+ * and can each be turned off; fixes and portability work aren't switchable,
+ * and vsync is a display preference.
  *
- * The port ships enhanced BY DEFAULT and every enhancement has a faithful-off
- * switch. This header is the single front door every consumer uses to ask
- * "is enhancement X on, and how far?" -- so a consumer never reads the
- * launcher config, never parses an environment variable, and never has to
- * know which of the two it is looking at.
+ * The six (user-facing table in docs/SETTINGS.md): widescreen, Unlocked FPS,
+ * shadow quality, anti-aliasing, SFX voice count (16 or 32), expanded
+ * heaps (x1 or x4).
  *
- * WHAT IS AND IS NOT AN ENHANCEMENT. An enhancement is a deliberate,
- * user-visible improvement over what the GameCube did, and it is therefore
- * switchable. Bug fixes, seam guards, and host-portability work are NOT
- * enhancements -- they are always on and have no switch. VSync is a host
- * display preference, not an enhancement; it stays on the Video page.
+ * Every accessor resolves: its MP6_ENH_* lever, else MP6_ENH_PRESET
+ * (vanilla | vanilla-plus | modern), else the launcher's published config,
+ * else retail. Automation never publishes, so it is retail unless a lever opts
+ * in. A fresh interactive install's Modern default lives in launcher_core.cpp.
  *
- * The six switches (docs/SETTINGS.md has the user-facing table):
- *   1. Widescreen        -- dynamic true-wide render + camera/cull/UI re-derivation
- *   2. Unlocked FPS      -- interpolated presents between authored 60Hz ticks
- *   3. Shadow quality    -- the projected shadow map's linear scale ladder
- *   4. Anti-aliasing     -- the MSAA/SSAA/FXAA ladder
- *   5. Extended SFX voices -- the mixer's voice table, 16 (retail) or 32
- *   6. Expanded heaps    -- HuMem capacities at retail size or x4
- *
- * RESOLUTION ORDER, identical for every accessor below:
- *
- *   1. that switch's own MP6_ENH_* environment lever, when set,
- *   2. else MP6_ENH_PRESET (vanilla | vanilla-plus | modern), when set,
- *   3. else the value the launcher published from mp6_config.json,
- *   4. else -- and this is the load-bearing default -- RETAIL.
- *
- * Step 4 is why this header is safe to consult from anywhere, including the
- * headless build and automation mode. docs/TESTING.md's automation contract
- * is that an automated invocation boots byte-identically to a build with no
- * launcher at all; automation never reads mp6_config.json, so nothing ever
- * calls mp6_enh_set_values() there and every accessor answers exactly what
- * the GameCube did. The MP6_ENH_* levers exist precisely so a scripted gate
- * can still opt INTO an enhancement without a config file.
- *
- * The launcher's own "Modern by default" lives one layer up, in the config
- * defaults (src/gx/ui/launcher_core.cpp): a first interactive run with
- * no mp6_config.json gets the Modern preset and publishes it here. That is a
- * user-facing default, not a default of this seam.
- *
- * PRESETS. Three named tiers plus a derived "Custom":
- *   Vanilla      -- exactly the GameCube. Every switch at retail.
- *   Vanilla Plus -- the GameCube, smooth and clean: the authored 4:3
- *                   composition is preserved, technical quality is raised.
- *   Modern       -- full modern presentation, widescreen included.
- * Selecting a preset writes all six values. The preset LABEL is never
- * authoritative: it is derived from the six values with
- * mp6_enh_preset_derive(), which answers Custom when they match no tier.
- * That is what keeps a hand-edited config, an old config, and the UI from
- * ever disagreeing about which tier is showing.
- *
- * The preset table and the derivation are PURE (no config, no environment,
- * no I/O) so they are unit-testable on their own -- tools/enh_preset_selftest.c
- * compiles src/enh/mp6_enhancements.c and drives them directly.
- */
+ * Presets: Vanilla (exactly the GameCube), Vanilla Plus (4:3 kept, quality
+ * raised), Modern (everything, widescreen included). A preset writes all six
+ * values; the label is derived from them (mp6_enh_preset_derive, Custom when
+ * none match), so config, UI and file can't disagree. The table and derivation
+ * are pure, for tools/enh_preset_selftest.c. */
 #ifndef MP6_ENHANCEMENTS_H
 #define MP6_ENHANCEMENTS_H
 
+#include "mp6_build.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* ---------------------------------------------------------------------
- * Resolved accessors -- the seam. Cheap; safe to call before the launcher
- * has run (they answer retail until it publishes).
- *
- * WHEN A CHANGE TAKES EFFECT is the consumer's contract, not this seam's.
- * Accessors always answer current preferences. Render-resource changes are
- * queued at a frame boundary; voice-table changes take the mixer lock.
- * Only allocated game heaps stay fixed until restart. Older Aurora builds
- * also retain their startup MSAA/SSAA targets.
- * --------------------------------------------------------------------- */
+/* Resolved accessors: cheap, retail until the launcher publishes. They answer
+ * the current preference; when it takes effect is the consumer's business
+ * (render resources at a frame boundary, voices under the mixer lock, game
+ * heaps at restart). */
 
 int mp6_enh_widescreen(void);      /* 0 = fixed 4:3, 1 = dynamic true-wide. LIVE. */
 int mp6_enh_unlocked_fps(void);    /* 0 = present == tick, 1 = interpolated presents. LIVE. */
 int mp6_enh_shadow_quality(void);  /* shadow-map linear scale: 1 (retail), 2, 4, 8, 16. LIVE. */
+/* Windows preferences for the Ray Traced choices in Lighting and Ambient
+ * Occlusion. The renderer checks capability and keeps the raster fallbacks. */
+int mp6_rt_shadows_enabled(void);
+int mp6_rt_shadows_launch_override(void); /* MP6_RT_SHADOWS 0/1, or -1 if unset or invalid. */
+void mp6_rt_shadows_set_enabled(int enabled); /* Publish the live launcher preference. */
+int mp6_rt_gi_enabled(void); /* Diffuse bounce, gated by Ray Traced lighting. */
+int mp6_rt_gi_launch_override(void); /* MP6_RT_GI 0/1, or -1 for the live setting. */
+void mp6_rt_gi_set_enabled(int enabled);
+int mp6_rt_pbr_enabled(void); /* Metal and roughness response with ray-traced GI. */
+int mp6_rt_pbr_launch_override(void);
+void mp6_rt_pbr_set_enabled(int enabled);
+int mp6_rt_ao_enabled(void);
+int mp6_rt_ao_launch_override(void); /* MP6_RT_AO 0/1, or -1 if unset or invalid. */
+void mp6_rt_ao_set_enabled(int enabled);
 int mp6_enh_aa_mode(void);         /* Mp6EnhAaMode; live with MP6_AURORA_LIVE_AA. */
 int mp6_enh_ambient_occlusion(void); /* 0 Off, 1 Subtle, 2 Strong. LIVE; opt-in. */
+int mp6_enh_bloom(void);           /* 0 Off, 1 Subtle, 2 Strong. LIVE; Modern only. */
+/* Camera effects, one setting: bit 0 depth of field, bit 1 motion blur
+ * (Mp6EnhCameraEffects). LIVE; opt-in, every preset leaves them off. */
+int mp6_enh_camera_effects(void);
+int mp6_enh_depth_of_field(void);  /* 0 / 1, from mp6_enh_camera_effects */
+int mp6_enh_motion_blur(void);     /* 0 / 1, from mp6_enh_camera_effects */
 
-/* Device measurement aid. MP6_AO_AB=1|2 alternates AO between the configured
- * level and Off at every [MP6-TICKRATE] window (src/gx/aurora_bridge.c), so a
- * single session on a phone yields matched AO-on/AO-off windows. AO stays off
- * while the setting is Off, so the tester chooses when the A/B starts.
- * Returns the level in force, or -1 when the A/B is not active. */
-int mp6_enh_ao_ab_level(void);
-void mp6_enh_ao_ab_flip(void);
 
 /* MP6_AO_AB_PARTS=1 extends the A/B to a knockout cycle: full AO, Off, then
  * AO with one component removed per window, so whole-frame timings price each
@@ -96,15 +66,11 @@ enum Mp6AoAbVariant {
     MP6_AO_AB_NO_BLUR, MP6_AO_AB_CAP960, MP6_AO_AB_NO_APPLY,
     MP6_AO_AB_NO_PASSES,    /* apply queued, but no depth/GTAO/blur passes */
     MP6_AO_AB_NO_COMPOSITE, /* apply queued and encoded, no composite draw */
-    MP6_AO_AB_EVERY_FRAME,  /* recompute AO on interpolated frames too */
     MP6_AO_AB_VARIANTS
 };
-int mp6_enh_ao_ab_variant(void); /* Mp6AoAbVariant, or -1 when inactive */
-const char *mp6_enh_ao_ab_variant_name(int variant);
-/* MP6_AO_AB_GPU=1: also arm GPU pass timestamps for the A/B windows. */
-int mp6_enh_ao_ab_gpu_timing(void);
+#define mp6_enh_ao_ab_variant() (-1)
 
-/* 16 (retail) or 32. Applied under the mixer lock. Shrinking retires voices
+/* 32 (retail) or 16. Applied under the mixer lock. Shrinking retires voices
  * in removed slots; surviving voice handles and slot indices do not move. */
 int mp6_enh_sfx_voices(void);
 
@@ -127,19 +93,64 @@ enum Mp6EnhAaMode {
     MP6_ENH_AA_MSAA4X = 1,
     MP6_ENH_AA_FXAA = 2,
     MP6_ENH_AA_SSAA15 = 3,
-    MP6_ENH_AA_SSAA2X = 4
+    MP6_ENH_AA_SSAA2X = 4,
+    /* Upscalers (see AuroraUpscaler): FSR 1, then DLSS, XeSS and FSR 3.1+
+     * from native-resolution anti-aliasing down to Ultra Performance. */
+    MP6_ENH_AA_FSR1_QUALITY = 5,
+    MP6_ENH_AA_FSR1_BALANCED = 6,
+    MP6_ENH_AA_FSR1_PERFORMANCE = 7,
+    MP6_ENH_AA_DLAA = 8,
+    MP6_ENH_AA_DLSS_QUALITY = 9,
+    MP6_ENH_AA_DLSS_BALANCED = 10,
+    MP6_ENH_AA_DLSS_PERFORMANCE = 11,
+    MP6_ENH_AA_DLSS_ULTRA_PERFORMANCE = 12,
+    MP6_ENH_AA_XESS_NATIVE = 13,
+    MP6_ENH_AA_XESS_ULTRA_QUALITY = 14,
+    MP6_ENH_AA_XESS_QUALITY = 15,
+    MP6_ENH_AA_XESS_BALANCED = 16,
+    MP6_ENH_AA_XESS_PERFORMANCE = 17,
+    MP6_ENH_AA_XESS_ULTRA_PERFORMANCE = 18,
+    MP6_ENH_AA_FSR_NATIVE = 19,
+    MP6_ENH_AA_FSR_QUALITY = 20,
+    MP6_ENH_AA_FSR_BALANCED = 21,
+    MP6_ENH_AA_FSR_PERFORMANCE = 22,
+    MP6_ENH_AA_FSR_ULTRA_PERFORMANCE = 23,
+    MP6_ENH_AA_LAST = MP6_ENH_AA_FSR_ULTRA_PERFORMANCE
+};
+
+enum Mp6EnhCameraEffects {
+    MP6_ENH_CAMERA_OFF = 0,
+    MP6_ENH_CAMERA_DEPTH_OF_FIELD = 1,
+    MP6_ENH_CAMERA_MOTION_BLUR = 2,
+    MP6_ENH_CAMERA_BOTH = 3
 };
 
 enum Mp6EnhPreset {
     MP6_ENH_PRESET_CUSTOM = 0,
     MP6_ENH_PRESET_VANILLA = 1,
     MP6_ENH_PRESET_VANILLA_PLUS = 2,
-    MP6_ENH_PRESET_MODERN = 3
+    MP6_ENH_PRESET_MODERN = 3,
+    /* Modern Plus: Modern with the best picture this device can draw. Its
+     * table row carries FXAA; the launcher picks the best full-resolution
+     * temporal AA the device has (DLAA, XeSS Native AA, FSR Native AA) when
+     * the preset is chosen, and any of those still derives to Modern Plus. */
+    MP6_ENH_PRESET_MODERN_PLUS = 4
 };
 
 /* The shipped default tier. Changing this one constant changes what a fresh
  * install comes up as, and nothing else -- every other site derives. */
 #define MP6_ENH_PRESET_DEFAULT MP6_ENH_PRESET_MODERN
+
+/* Android and web (phones, and the iPhone home-screen app) keep the same four
+ * tier names with values tuned for phone GPUs: src/enh/mp6_enhancements.c
+ * holds both tables. Tests on a PC set it to 1 to check the phone table. */
+#ifndef MP6_ENH_MOBILE_PRESETS
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#define MP6_ENH_MOBILE_PRESETS 1
+#else
+#define MP6_ENH_MOBILE_PRESETS 0
+#endif
+#endif
 
 typedef struct Mp6EnhValues {
     int widescreen;    /* 0 / 1 */
@@ -149,6 +160,8 @@ typedef struct Mp6EnhValues {
     int sfxVoices;     /* 16 / 32 */
     int heapScale;     /* 1 / 4 */
     int ambientOcclusion; /* 0 / 1 / 2; all presets leave it off */
+    int bloom;         /* 0 / 1 / 2; Modern (phones: Modern Plus): Subtle */
+    int cameraEffects; /* Mp6EnhCameraEffects; all presets leave it off */
 } Mp6EnhValues;
 
 /* ---------------------------------------------------------------------
@@ -159,6 +172,20 @@ typedef struct Mp6EnhValues {
  * unknown value fill the shipped default tier -- "Custom" names a set of
  * values, it does not carry any of its own. */
 void mp6_enh_preset_values(int preset, Mp6EnhValues *out);
+
+/* The picture settings a tier also sets that live outside the enhancements
+ * block (launcher config keys video.per_pixel_lighting, video.anisotropy,
+ * video.texture_upscale). bestNativeAa: the launcher swaps the tier's FXAA
+ * for the best native-resolution temporal AA the GPU has. */
+typedef struct Mp6EnhPresetExtras {
+    int perPixelLighting; /* 0 / 1 */
+    int anisotropy;       /* 1 / 2 / 4 / 8 / 16 */
+    int textureUpscale;   /* 1 / 2 */
+    int bestNativeAa;     /* 0 / 1 */
+} Mp6EnhPresetExtras;
+
+/* Fills *out for `preset` (Custom and unknown values: the default tier). */
+void mp6_enh_preset_extras(int preset, Mp6EnhPresetExtras *out);
 
 /* The shipped defaults: mp6_enh_preset_values(MP6_ENH_PRESET_DEFAULT, out). */
 void mp6_enh_defaults(Mp6EnhValues *out);

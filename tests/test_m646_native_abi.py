@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class M646NativeAbi(unittest.TestCase):
     def test_native_owners_and_shared_collision(self):
         apply_patches.require_pinned_decomp()
-        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+        with tempfile.TemporaryDirectory(prefix='m646-native-abi-') as temporary:
             directory = Path(temporary)
             patched = directory / 'patched'
             apply_patches.apply_all(out_dir=str(patched))

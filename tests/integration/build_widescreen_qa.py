@@ -8,7 +8,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tools'))
-from native_minigames import MODULES
+from native_overlays import minigames
+MODULES = minigames.MODULES
 
 COMPILED_MINIGAMES = tuple(sorted({name.lower() for name in MODULES} | {'m616dll', 'm670dll'}))
 
@@ -35,7 +36,7 @@ static void qa_prepare_mode(s16 overlay)
     for (int game = 0; (s16)MgDataTbl[game].ovl != DLL_NONE; ++game) {
         switch (MgDataTbl[game].ovl) {
         /* COMPILED_MINIGAME_CASES */
-            GWMgUnlockSet(game + GW_MGNO_BASE);
+            fn_8003CCAC(game + 601);
             ++unlocked;
             break;
         default: break;
@@ -86,7 +87,7 @@ static void qa_prepare_minigame(s16 overlay)
     int game = MgNoGet(overlay);
     if (game < 0) return;
     const char *night = getenv("MP6_WS_QA_NIGHT");
-    if (night) GwMgNightF = strcmp(night, "1") == 0;
+    if (night) lbl_802C0278 = strcmp(night, "1") == 0;
     const char *cpu = getenv("MP6_WS_QA_ALL_CPU");
     const char *difficultyText = getenv("MP6_WS_QA_CPU_DIFFICULTY");
     int difficulty = difficultyText ? atoi(difficultyText) : 0;
@@ -105,7 +106,7 @@ static void qa_prepare_minigame(s16 overlay)
             if (levelsValid) GwPlayerConf[p].comDif = levels[p] - '0';
             else if (difficulty >= 0 && difficulty <= 3) GwPlayerConf[p].comDif = difficulty;
         }
-        CharMotionInit(GwPlayerConf[p].charNo);
+        fn_800565B4(GwPlayerConf[p].charNo);
     }
     printf("[WIDE-QA] minigame setup game=%d type=%d groups=%d,%d,%d,%d\n",
            game, type, GwPlayerConf[0].grpNo, GwPlayerConf[1].grpNo,
@@ -123,9 +124,9 @@ static void qa_prepare_solo_results(void)
 {
     mbSaveInit(6);
     mbSaveStoryInit(1, 0, 1);
-    GWSingleDataInit();
-    GWSingleMgRecordNumSet(0);
-    GWSingleMgWinNumSet(0);
+    fn_8003D028();
+    fn_8003D454(0);
+    fn_8003D444(0);
     GwCommon.confSingleDiff = 1;
     GwCommon.storyMgPack = 0;
     GwSystem.turnPlayerNo = 0;
@@ -209,7 +210,7 @@ def party_menu_probe(source):
 def mode_select_probe(source):
     """Observe the native mdsel -> Party choice in QA-generated source."""
     source = '#include "mp6_events.h"\n' + source
-    anchor = '            omOvlCall(DLL_mdpartydll, 0, 0);'
+    anchor = '            omOvlCall(91, 0, 0);'
     replacement = '''            {
                 static const char *const qa_mode_name[] = {
                     "party", "minigame", "extras", "unknown"
@@ -258,10 +259,10 @@ def layer_scope_probe(source):
                 hookFunc(layer);
                 qa_ao_layer_event("qa.ao.layer.hook", layer, "posthook");
                 qa_ao_active_layer = -1;''')
-    source = once(source, 'void Hu3DLayerHookReset(s16 layerNo)\n{', '''void Hu3DLayerHookReset(s16 layerNo)
+    source = once(source, 'void fn_80025980(s16 layerNo)\n{', '''void fn_80025980(s16 layerNo)
 {
     qa_ao_layer_event("qa.ao.layer.reset", layerNo, "reset");''')
-    source = once(source, 'void Hu3DZClearLayerSet(s16 layerNo)\n{', '''void Hu3DZClearLayerSet(s16 layerNo)
+    source = once(source, 'void fn_8002C2AC(s16 layerNo)\n{', '''void fn_8002C2AC(s16 layerNo)
 {
     qa_ao_layer_event("qa.ao.layer.install", layerNo, "clear");''')
     source = once(source, '    mp6_ao_depth_cleared(Hu3DCameraNo);', '''    mp6_ao_depth_cleared(Hu3DCameraNo);
@@ -422,7 +423,7 @@ def bus_motion_probe(source):
             if (object->type != HSF_OBJ_MESH || !object->mesh.vertex) continue;
             Mtx world;
             HuVecF *vertices = object->mesh.vertex->data;
-            Hu3DModelObjMtxGet(obj->mdlId[5], object->name, world);
+            fn_80023398(obj->mdlId[5], object->name, world);
             for (int v = 0; v < object->mesh.vertex->count; ++v) {
                 HuVecF position, projected;
                 PSMTXMultVec(world, &vertices[v], &position);
@@ -434,11 +435,11 @@ def bus_motion_probe(source):
             }
         }
         OSReport("[BUS-EXIT] tick=%u phase=%.6f timer=%.6f k=%.6f left=%.6f right=%.6f width=%.6f\\n",
-            qaBusTick, Hu3DMotionTimeGet(obj->mdlId[5]),
+            qaBusTick, fn_8002D4E0(obj->mdlId[5]),
             lbl_1_bss_A8[5].value.countdown, mp6_widescreen_scale_factor(),
             left, right, width);
         int near = lbl_1_bss_A8[5].value.countdown <= 6.0f &&
-                   Hu3DMotionTimeGet(obj->mdlId[5]) > 100.0f;
+                   fn_8002D4E0(obj->mdlId[5]) > 100.0f;
         if (near && !qaBusEdge) mp6_event_post("qa.bus.near-restart", 0, "edge");
         qaBusEdge = near;
         static int qaBusExit;
@@ -459,15 +460,118 @@ def bus_motion_probe(source):
                           'record->value.countdown -= qaBusTimerStep')
 
 
+def _stat_key(path, memo):
+    """(size, mtime, ctime) of a path, once per build; None when missing."""
+    key = memo.get(path, False)
+    if key is False:
+        try:
+            info = os.stat(path)
+            key = [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        except OSError:
+            key = None
+        memo[path] = key
+    return key
+
+
+class FastUpToDate:
+    """--fast: trust a unit whose command and every file its last depfile
+    named still have the size and timestamps they had after the last good
+    QA build, instead of re-hashing ~170k dependency paths (about 90 s).
+    Anything else (no record, changed stat, new compat header patch, other
+    compiler) falls through to build.py's own content check. QA only."""
+
+    def __init__(self, build, output):
+        self.build, self.path = build, output/'fast-uptodate.json'
+        self.memo, self.seen = {}, {}
+        try:
+            self.record = json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            self.record = {}
+        if self.record.get('global') != self.global_key():
+            self.record = {}
+        self.units = self.record.get('units', {})
+
+    def global_key(self):
+        headers = sorted(str(p) for p in (ROOT/'compat'/'decomp').glob('include__*.patch'))
+        paths = headers + [os.path.realpath(self.build.ZIG), str(ROOT/'tools'/'build.py')]
+        return [[path, _stat_key(path, self.memo)] for path in paths]
+
+    def needs_rebuild(self, original):
+        def check(src, obj, cmd):
+            self.seen[obj] = cmd
+            unit = self.units.get(obj)
+            if (unit and unit['cmd'] == cmd and
+                    all(_stat_key(path, self.memo) == key for path, key in unit['stats'])):
+                return False
+            return original(src, obj, cmd)
+        return check
+
+    def save(self):
+        self.memo = {}
+        units = {}
+        for obj, cmd in self.seen.items():
+            depfile = obj + '.d'
+            old = self.units.get(obj)
+            depfile_key = _stat_key(depfile, self.memo)
+            if old and old.get('depfile') == depfile_key:
+                deps = old['deps']
+            else:
+                deps = sorted({os.path.realpath(dep if os.path.isabs(dep) else os.path.join(ROOT, dep))
+                               for dep in self.build._parse_depfile(depfile)})
+            paths = [obj, depfile, obj + '.cmd.json'] + deps
+            units[obj] = dict(cmd=cmd, depfile=depfile_key, deps=deps,
+                              stats=[[path, _stat_key(path, self.memo)] for path in paths])
+        self.path.write_text(json.dumps({'global': self.global_key(), 'units': units}),
+                             encoding='utf-8')
+
+
+def cached_zig_tree(step_toolchain, output):
+    """--fast: reuse the verified Zig tree identity while every file in the
+    tree keeps its size and timestamps (the full check hashes 20k files)."""
+    verify = step_toolchain.verified_required_zig_tree
+
+    def verified():
+        root = os.path.dirname(step_toolchain.zig_exe_path())
+        digest = hashlib.sha256()
+        for current, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in step_toolchain._ZIG_TREE_EXCLUDED_DIRS)
+            for name in sorted(filenames):
+                info = os.stat(os.path.join(current, name))
+                digest.update(f'{current}/{name}:{info.st_size}:{info.st_mtime_ns}\n'.encode())
+        cache = output/'fast-zig-tree.json'
+        try:
+            saved = json.loads(cache.read_text(encoding='utf-8'))
+            if saved['stat'] == digest.hexdigest():
+                return saved['tree']
+        except (OSError, ValueError, KeyError):
+            pass
+        tree = verify()
+        cache.write_text(json.dumps(dict(stat=digest.hexdigest(), tree=tree)), encoding='utf-8')
+        return tree
+    return verified
+
+
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('-j', type=int, default=2, help='compile jobs')
+    parser.add_argument('--fast', action='store_true',
+                        help='trust unchanged file stats since the last --fast QA build (iteration)')
+    options = parser.parse_args()
     os.environ.setdefault('MP6_DISC_ROOT', str(ROOT/'build/disc-cache/orig/GP6E01'))
-    os.environ.setdefault('MP6_DECOMP_INC_DATA', str(ROOT/'build/disc-cache/split/include'))
     sys.path.insert(0, str(ROOT/'tools'))
     import build
     output = ROOT/'build/widescreen-qa'
     output.mkdir(exist_ok=True)
     configure, collect = build.configure_windows, build.collect_units
     objects = None
+    fast = None
+    if options.fast:
+        sys.path.insert(0, str(ROOT))
+        from setup.lib import step_toolchain
+        step_toolchain.verified_required_zig_tree = cached_zig_tree(step_toolchain, output)
+        fast = FastUpToDate(build, output)
+        build.needs_rebuild = fast.needs_rebuild(build.needs_rebuild)
 
     def configure_qa(configuration):
         nonlocal objects
@@ -523,14 +627,14 @@ def main():
                                '    mp6_event_post("qa.ttwars.piece", 0, "created");')
             elif path.name == 'math_camera.c' and path.parent.name.lower() == 'm658dll':
                 changed = once(path.read_text(encoding='utf-8'),
-                    '            rootModelId = Hu3DModelCreate(resource);',
-                    '            rootModelId = Hu3DModelCreate(resource);\n'
+                    '            rootModelId = fn_80025A04(resource);',
+                    '            rootModelId = fn_80025A04(resource);\n'
                     '            printf("[WIDE-RESOURCE] m658 data=%08x model=%d\\n", '
                     'entry->resourceId, rootModelId);')
             elif path.name == 's03.c' and path.parent.name.lower() == 's03dll':
                 changed = once(path.read_text(encoding='utf-8'),
-                    '    modelId = mbObjCreate(DATANUM(DATA_s03, 4), NULL, FALSE);',
-                    '    modelId = mbObjCreate(DATANUM(DATA_s03, 4), NULL, FALSE);\n'
+                    '    modelId = mbObjCreate(DATANUM(0xc90000, 4), NULL, FALSE);',
+                    '    modelId = mbObjCreate(DATANUM(0xc90000, 4), NULL, FALSE);\n'
                     '    printf("[WIDE-RESOURCE] s03 data=4 model=%d\\n", mbObjModelIDGet(modelId));')
             elif path.name == 'hsfman.c' and path.parent.name.lower() == 'game':
                 changed = layer_scope_probe(path.read_text(encoding='utf-8'))
@@ -589,15 +693,35 @@ def main():
             mp6_event_post("qa.m659.result", lbl_1_data_0->winnerCount, "tie");
         }
         switch (lbl_1_data_0->winnerCount) {''')
+            elif path.name == 'm657.c' and path.parent.name.lower() == 'm657dll':
+                # All-CPU duels end however the CPUs time their landings; let QA
+                # pick the result (0/1: that team wins, t: tie, b: both win).
+                changed = '#include <stdlib.h>\n' + path.read_text(encoding='utf-8')
+                changed = once(changed, '            teamTime[i] = fn_1_3EEC(i);\n        }\n', '''            teamTime[i] = fn_1_3EEC(i);
+        }
+        {
+            const char *qaResult = getenv("MP6_WS_QA_M657_RESULT");
+            if (qaResult) {
+                switch (qaResult[0]) {
+                    case '0': teamTime[0] = 1; teamTime[1] = 2; break;
+                    case '1': teamTime[0] = 2; teamTime[1] = 1; break;
+                    case 't': teamTime[0] = teamTime[1] = 5; break;
+                    case 'b': teamTime[0] = teamTime[1] = 0; break;
+                }
+            }
+        }
+''')
             elif path.name == 'mp6_widescreen_camera.c':
                 # Inline QA-only helpers so their content participates in the
                 # generated-source hash, including edits outside include/.
                 changed = ('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
                            '#include "game/object.h"\n#include "mp6_boot.h"\n#include "mp6_events.h"\n'
-                           + (ROOT/'tests/integration/qa_scene_export.h').read_text(encoding='utf-8')
-                           + '\n') + path.read_text(encoding='utf-8')
+                           ) + path.read_text(encoding='utf-8')
                 changed = once(changed, '    offset[0] = offset[1] = offset[2] = 0.0f;\n',
                     '    offset[0] = offset[1] = offset[2] = 0.0f;\n'
+                    '    if (getenv("MP6_WS_QA_NO_OFFSTAGE")) return 0;\n')
+                changed = once(changed, '    for (int k = 0; k < 3; ++k) offset[k] = 0.0f;\n',
+                    '    for (int k = 0; k < 3; ++k) offset[k] = 0.0f;\n'
                     '    if (getenv("MP6_WS_QA_NO_OFFSTAGE")) return 0;\n')
                 changed = once(changed, '    for (i = 0; i < HU3D_CAM_MAX; ++i) apply_camera(i);', '''
     for (i = 0; i < HU3D_CAM_MAX; ++i) apply_camera(i);
@@ -629,7 +753,6 @@ def main():
             mp6_event_post("qa.scene.exit", 0, "requested");
         }
     }
-    mp6_qa_scene_export_tick();
     if (mp6_tick_count % 300 == 0) {
         static unsigned long dumpedSeq;
         if (Hu3DData && omcurovl != DLL_NONE && omcurovl != DLL_bootdll &&
@@ -674,7 +797,7 @@ def main():
                         !o->mesh.vertex || !o->mesh.face) continue;
                     mp6_widescreen_debug_dump_verts(model, o->name, label);
                     Mtx liveMtx;
-                    Hu3DModelObjMtxGet(model, o->name, liveMtx);
+                    fn_80023398(model, o->name, liveMtx);
                     printf("[WIDE-LIVE] %s/%s", label, o->name);
                     for (int row=0; row<3; ++row)
                         for (int col=0; col<4; ++col) printf(" %.5f", liveMtx[row][col]);
@@ -736,14 +859,18 @@ def main():
             obj = objects/name
             if changed is not None:
                 source = str(output/(name[:-2]+'_probe.c'))
-                Path(source).write_text(changed, encoding='utf-8')
+                # Rewrite only on change, so its timestamps mean something.
+                if not Path(source).is_file() or Path(source).read_text(encoding='utf-8') != changed:
+                    Path(source).write_text(changed, encoding='utf-8')
                 obj = output/'obj'/name
             result.append((source,flags,str(obj),flavor))
         return result
 
     build.configure_windows, build.collect_units = configure_qa, collect_qa
-    sys.argv = ['tools/build.py','--configuration','release','-j2']
+    sys.argv = ['tools/build.py','--configuration','release','-j%d' % options.j]
     code = build.main()
+    if code == 0 and fast:
+        fast.save()
     if code == 0:
         exe = output/'release/mp6native.exe'
         (output/'ready.json').write_text(json.dumps(dict(

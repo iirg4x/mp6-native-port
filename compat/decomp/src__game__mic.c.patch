@@ -1,0 +1,416 @@
+--- a/src/game/mic.c
++++ b/src/game/mic.c
+@@ -20,1 +20,4 @@
+-#include "game/window.h"
++#include "mp6_window.h"
++#include "mp6_build.h"
++#include <stdint.h>
++#include "game/frand.h"
+@@ -38,1 +40,0 @@
+-#define MIC_RESPONSE_RECORD_SIZE 96
+@@ -43,0 +46,1 @@
++#define MIC_CHOICE_CAPACITY 64
+@@ -63,0 +67,2 @@
++static void MCThreadCommand(s32 command);
++static void MCThreadStep(void);
+@@ -77,0 +83,1 @@
++int HuMCResponseGet2(void);
+@@ -142,1 +148,1 @@
+-static u32 PlayerSession[4] ATTRIBUTE_ALIGN(32);
++static struct _GSAPI_SESSIONDATA *PlayerSession[4] ATTRIBUTE_ALIGN(32);
+@@ -276,2 +282,1 @@
+-    /* Existing response storage causes an immediate return without a defined status value. */
+-    return;
++    return 0;
+@@ -283,1 +288,1 @@
+-  MCResponseBuf = HuMemDirectMallocNum(0,0x6000,MIC_ALLOC_TAG);
++  MCResponseBuf = HuMemDirectMallocNum(0, MIC_RESPONSE_CAPACITY * sizeof(*MCResponseBuf), MIC_ALLOC_TAG);
+@@ -285,1 +290,1 @@
+-  MCResultData = HuMemDirectMallocNum(0,128,MIC_ALLOC_TAG);
++  MCResultData = HuMemDirectMallocNum(0,MIC_RESULT_WORD_CAPACITY * sizeof(*MCResultData),MIC_ALLOC_TAG);
+@@ -394,1 +399,1 @@
+-      OSSendMessage(&MCMessageQueue,(OSMessage)2,1);
++      MCThreadCommand(2);
+@@ -580,1 +585,1 @@
+-  OSSendMessage(&MCMessageQueue,0,1);
++  MCThreadCommand(0);
+@@ -611,1 +616,1 @@
+-      OSSendMessage(&MCMessageQueue,(OSMessage)2,1);
++      MCThreadCommand(2);
+@@ -613,1 +618,1 @@
+-      OSSendMessage(&MCMessageQueue,0,1);
++      MCThreadCommand(0);
+@@ -643,1 +648,1 @@
+-  OSSendMessage(&MCMessageQueue,(OSMessage)2,1);
++  MCThreadCommand(2);
+@@ -697,1 +702,1 @@
+-  OSSendMessage(&MCMessageQueue,0,1);
++  MCThreadCommand(0);
+@@ -731,1 +736,1 @@
+-  OSSendMessage(&MCMessageQueue,(OSMessage)2,1);
++  MCThreadCommand(2);
+@@ -751,1 +756,1 @@
+-    if (MCResponseNo > MCResponseLastNo) {
++    if (MCResponseBuf && MCResponseNo > MCResponseLastNo) {
+@@ -796,4 +801,2 @@
+-  int result;
+-  OSTick start;
+-
+-  start = OSGetTick();
++  s32 result = MIC_RESULT_BUSY;
++  OSTick start = OSGetTick();
+@@ -802,3 +805,1 @@
+-    if (result != -1) {
+-      break;
+-    }
++    if (result != MIC_RESULT_BUSY) break;
+@@ -820,3 +820,0 @@
+-  s32 probeStatus;
+-  OSTick probeStartTick;
+-  s32 probeResult;
+@@ -828,8 +826,1 @@
+-  probeStartTick = OSGetTick();
+-  while (OSTicksToMilliseconds(OSGetTick() - probeStartTick) < 500) {
+-    if ((probeResult = MICProbeEx(channel)) != -1) {
+-      break;
+-    }
+-  }
+-  probeStatus = probeResult;
+-  if ((result = probeStatus) != 0) {
++  if ((result = HuMCProbe(channel)) != 0) {
+@@ -870,10 +861,1 @@
+-  s32 probeStatus;
+-  OSTick probeStartTick;
+-
+-  probeStartTick = OSGetTick();
+-  while (OSTicksToMilliseconds(OSGetTick() - probeStartTick) < 500) {
+-    if ((probeStatus = MICProbeEx(channel)) != -1) {
+-      break;
+-    }
+-  }
+-  return probeStatus;
++  return HuMCProbe(channel);
+@@ -925,0 +908,2 @@
++
++
+@@ -927,3 +911,6 @@
+-void MCExtHandler(s32 chan, s32 result)
+-
+-{
++
++static void MCExtHandler(s32 chan, s32 result)
++
++{
++  (void)chan;
++  (void)result;
+@@ -1032,1 +1019,1 @@
+-    MCSelWinWork.order = HuMemDirectMallocNum(0,64,MIC_ALLOC_TAG);
++    MCSelWinWork.order = HuMemDirectMallocNum(0,MIC_CHOICE_CAPACITY,MIC_ALLOC_TAG);
+@@ -1063,2 +1049,0 @@
+-
+-static char lbl_8023ABD9[] = "Error: HuMCSelWinItemRandSet() %d<%d\n";
+@@ -1082,1 +1067,5 @@
+-  if (HuMCMicSaveGet() != 2) {
++  /* Validate the shuffled set and the visible rows before replacing a live window. */
++  if (HuMCMicSaveGet() != 2 || !choiceCursor || !MCSelWinWork.order ||
++      itemCount <= 0 || itemCount > MIC_CHOICE_CAPACITY || fixedItem < 0 || fixedItem >= itemCount ||
++      shownCount <= 0 || shownCount > itemCount || shownCount > HUWIN_CHOICE_MAX ||
++      shownCount > HUWIN_INSERTMES_MAX || padNo < 0 || padNo >= 4) {
+@@ -1087,4 +1075,0 @@
+-  }
+-  if (itemCount < shownCount) {
+-    OSReport(lbl_8023ABD9,itemCount,shownCount);
+-    return -1;
+@@ -1130,1 +1115,1 @@
+-  HuWinMesMaxSizeGet(1,&windowSize,MCSelWinWork.item);
++  mp6_window_measure_text((const char *)MCSelWinWork.item, &windowSize);
+@@ -1151,0 +1137,1 @@
++  if (MCSelWinWork.winId == HUWIN_NONE) return -1;
+@@ -1153,1 +1139,1 @@
+-  for (itemIndex = 0; itemIndex < itemCount; itemIndex++) {
++  for (itemIndex = 0; itemIndex < shownCount; itemIndex++) {
+@@ -1212,0 +1199,9 @@
++}
++
++/* Queued pad answers must outlive the selection process and later selections. */
++static void MCQueueChoice(s16 word)
++{
++  static s16 words[MIC_RESPONSE_CAPACITY];
++  if (!MCResponseBuf) return;
++  words[MCResponseNo] = word;
++  MicWriteResponse(0, 1, &words[MCResponseNo], 10000, word + 1);
+@@ -1235,1 +1230,1 @@
+-        HuWinMesSet(MCSelWinWork.winId,(u32)MCSelWinWork.item);
++        mp6_window_set_text(MCSelWinWork.winId, (const char *)MCSelWinWork.item);
+@@ -1265,3 +1260,1 @@
+-          /* The queued result points to this process's local responseWord; the summary word is
+-           * one-based. */
+-          MicWriteResponse(0,1,&responseWord,10000,responseWord + 1);
++          MCQueueChoice(responseWord);
+@@ -1301,1 +1294,1 @@
+-  MCListenerProc->property = (void *)(((u32)padNo << 16) | (u16)contextId);
++  MCListenerProc->property = (void *)(uintptr_t)(((u32)padNo << 16) | (u16)contextId);
+@@ -1345,9 +1338,2 @@
+-  MCResponse_s *response;
+-  s16 zero;
+-  s16 index;
+-
+-  MCResponseNo = MCResponseLastNo = zero = 0;
+-  for (;;) {
+-    if (zero != MCResponseNo) {
+-      break;
+-    }
++  MCResponseNo = MCResponseLastNo = 0;
++  while (MCResponseBuf && MCResponseNo == 0) {
+@@ -1356,12 +1342,8 @@
+-  index = MCResponseNo - 1;
+-  while (index >= 0) {
+-    response = &MCResponseBuf[index];
+-    if (response->status == 0) {
+-      break;
+-    }
+-    index--;
+-  }
+-  if (index == -1) {
+-    return -1;
+-  }
+-  return *response->result;
++  if (!MCResponseBuf) return -1;
++  for (s32 index = MCResponseNo - 1; index >= 0; --index) {
++    const MCResponse_s *response = &MCResponseBuf[index];
++    if (response->status == 0 && response->count > 0 && response->result) {
++      return *response->result;
++    }
++  }
++  return -1;
+@@ -1386,1 +1368,1 @@
+-  packedContext = (u32)listenerProcess->property;
++  packedContext = (u32)(uintptr_t)listenerProcess->property;
+@@ -1399,1 +1381,1 @@
+-          if (queuedResponseCount != MCResponseNo) {
++          if (MCResponseNo > 0 && queuedResponseCount != MCResponseNo) {
+@@ -1419,1 +1401,1 @@
+-            OSSendMessage(&MCMessageQueue,(OSMessage)2,1);
++            MCThreadCommand(2);
+@@ -1421,1 +1403,1 @@
+-            OSSendMessage(&MCMessageQueue,0,1);
++            MCThreadCommand(0);
+@@ -1488,1 +1470,1 @@
+-    MCListenerProc->property = (void *)(((u32)padNo << 16) | (u16)contextId);
++    MCListenerProc->property = (void *)(uintptr_t)(((u32)padNo << 16) | (u16)contextId);
+@@ -1524,1 +1506,1 @@
+-  packedContext = (u32)listenerProcess->property;
++  packedContext = (u32)(uintptr_t)listenerProcess->property;
+@@ -1569,4 +1551,2 @@
+-  /* previousButton and previousResponseCount have no initial values before their first
+-   * comparisons. */
+-  u32 previousButton;
+-  s16 previousResponseCount;
++  u32 previousButton = 0;
++  s32 previousResponseCount = 0;
+@@ -1632,2 +1612,1 @@
+-/* Selects the session ID used by later context activation in microphone mode; IDs below four,
+- * including -1 to skip session switching and -2 to restore the baseline session, are accepted. */
++/* Player sessions are 0..3. -1 skips switching and -2 restores the baseline. */
+@@ -1640,1 +1619,1 @@
+-  if ((micMode == 1) && (playerIndex < 4)) {
++  if (micMode == 1 && playerIndex >= -2 && playerIndex < 4) {
+@@ -1655,1 +1634,1 @@
+-            gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[playerIndex]);
++            gsapi_EngineSessionDataFree(PlayerSession[playerIndex]);
+@@ -1674,1 +1653,1 @@
+-  if ((micMode != 1) || (MC_gsapiEngine == 0)) {
++  if (micMode != 1 || !MC_gsapiEngine || playerIndex < 0 || playerIndex >= 4) {
+@@ -1679,1 +1658,1 @@
+-    gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[playerIndex]);
++    gsapi_EngineSessionDataFree(PlayerSession[playerIndex]);
+@@ -1691,1 +1670,1 @@
+-  MCResponse_s *latestResponse;
++  MCResponse_s *latestResponse = NULL;
+@@ -1700,0 +1680,1 @@
++  if (!MCResponseBuf) return 0;
+@@ -1702,2 +1682,2 @@
+-    latestResponse = &MCResponseBuf[scanIndex];
+-    if (latestResponse->status == 0) {
++    if (MCResponseBuf[scanIndex].status == 0) {
++      latestResponse = &MCResponseBuf[scanIndex];
+@@ -1707,4 +1687,1 @@
+-  if (scanIndex == -1) {
+-    return 0;
+-  }
+-  if (latestResponse->entry[0].score == 0) {
++  if (!latestResponse || latestResponse->entry[0].score == 0) {
+@@ -1839,1 +1816,1 @@
+-      gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[MCSessionPrev]);
++      gsapi_EngineSessionDataFree(PlayerSession[MCSessionPrev]);
+@@ -1842,1 +1819,1 @@
+-          MC_gsapiEngine, (struct _GSAPI_SESSIONDATA **)(PlayerSession + MCSessionPrev));
++          MC_gsapiEngine, &PlayerSession[MCSessionPrev]);
+@@ -1858,1 +1835,1 @@
+-                        (struct _GSAPI_SESSIONDATA *)PlayerSession[MCSessionCur], 0),
++                        PlayerSession[MCSessionCur], 0),
+@@ -2015,0 +1993,41 @@
++/* MP6 native port: OS threads are not scheduled here, so MCThreadFunc never
++ * runs. Its command loop runs synchronously instead: a command does what the
++ * thread would have done on receiving it (start or stop the engine, so a
++ * caller's following OSSleepThread has nothing left to wait for), and
++ * MCThreadStep is the loop's per-pass body without a new command. */
++static void MCThreadStep(void)
++{
++  s32 micMode;
++
++  if (HuMCSelWinCheck() || (micMode = lbl_80265E30.mic, micMode != 1) || (MCSprStat == 4)) {
++    return;
++  }
++  if ((MicOpenF != 0) && (MCSprStat != 2)) {
++    if (MCSprStat == 1) {
++      MCSprStat = 2;
++    }
++    else {
++      MCSprStat = 3;
++    }
++  }
++  switch (MCSprStat) {
++    case 0:
++      MC_gsapiEngineError = gsapi_EngineStart(MC_gsapiEngine);
++      MCSprStat = (MC_gsapiEngineError < 0) ? 4 : 1;
++      break;
++    case 1:
++      gsapi_EngineRestart(0);
++      break;
++    case 2:
++      MC_gsapiEngineError = gsapi_EngineStop(MC_gsapiEngine);
++      MCSprStat = (MC_gsapiEngineError < 0) ? 4 : 3;
++      break;
++  }
++}
++
++static void MCThreadCommand(s32 command)
++{
++  MCSprStat = command;
++  MCThreadStep();
++}
++
+@@ -2036,3 +2054,4 @@
+-  OSCreateAlarm(&MCThreadAlarm);
+-  OSSetAlarm(&MCThreadAlarm,(OSTime)OSMillisecondsToTicks(5),MCThreadWakeup);
+-  OSSetThreadPriority(&MCThread,0);
++  /* MP6 native port: no OS thread runs MCThreadFunc, so the speech thread's
++   * per-frame work (the engine's audio/result pump) runs here, once per
++   * retrace, instead of being woken by a priority bump. */
++  MCThreadStep();
+@@ -2083,1 +2102,1 @@
+-        gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[thresholdSession]);
++        gsapi_EngineSessionDataFree(PlayerSession[thresholdSession]);
+@@ -2100,1 +2119,1 @@
+-          gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[abnormalSession]);
++          gsapi_EngineSessionDataFree(PlayerSession[abnormalSession]);
+@@ -2138,6 +2157,1 @@
+-/* Converts the engine's candidate list into the response queue for game modes. */
+-
+-static char lbl_8023AD88[] =
+-    "%d:%d(%d),%s\n\0"
+-    "NBEST Error %x\n";
+-
++/* Keep a response's candidates together across a wrap of the shared word pool. */
+@@ -2146,9 +2160,24 @@
+-
+-{
+-  struct _GSAPI_RESULT *candidate;
+-  s16 *candidateWords;
+-  s16 candidateIndex;
+-  s16 wordIndex;
+-  char *wordName;
+-  MCResponseEntry_s candidates[10];
+-
++{
++  MCResponseEntry_s candidates[10] = {0};
++  struct _GSAPI_RESULT *candidate = firstCandidate;
++  int entries = 0;
++  int words = 0;
++
++  if (!MCResponseBuf || !MCResultData) return;
++  while (candidate && entries < 10) {
++    /* The first and last tokens are boundaries, not recognized words. */
++    int count = (int)candidate->u16NbrWords - 2;
++    if (!candidate->pWordIds || count <= 0 || count > MIC_RESULT_WORD_CAPACITY - words) {
++      break;
++    }
++    candidates[entries].score = candidate->u16Conf;
++    candidates[entries].count = count;
++    words += count;
++    ++entries;
++    candidate = candidate->pNextBest;
++  }
++  if (entries == 0) {
++    MicWriteResponse(-2, 0, NULL, 0, -1);
++    return;
++  }
++  if (MCResultNum + words > MIC_RESULT_WORD_CAPACITY) MCResultNum = 0;
+@@ -2156,37 +2185,10 @@
+-  if (firstCandidate->u16NbrWords != 0) {
+-    for (candidate = firstCandidate, candidateIndex = 0; candidateIndex < 10; candidateIndex++) {
+-      if (!candidate || (candidate->u16NbrWords == 0)) {
+-        /* Missing candidates clear score and count only; their result pointer remains unset. */
+-        candidates[candidateIndex].score = 0;
+-        candidates[candidateIndex].count = 0;
+-        }
+-        else {
+-        if (((candidate->u16NbrWords + (-2)) + MCResultNum) >= MIC_RESULT_WORD_CAPACITY) {
+-          MCResultNum = 0;
+-        }
+-        candidateWords = &MCResultData[MCResultNum];
+-        /* Copy each candidate using the first candidate's word count, even when this candidate's
+-         * count differs; its reported count still comes from candidate. */
+-        for (wordIndex = 1; wordIndex < (firstCandidate->u16NbrWords - 1); wordIndex++) {
+-          MCResultData[MCResultNum++] = MicResultGet(candidate->pWordIds[wordIndex]);
+-          /* Ignore word-wordName lookup errors and log wordName even when the lookup leaves it
+-           * unassigned. */
+-          gsapi_GetResultString(MC_gsapiEngine, candidate->pWordIds[wordIndex], &wordName);
+-          OSReport(lbl_8023AD88, candidateIndex, MicResultGet(candidate->pWordIds[wordIndex]),
+-                   candidate->u16Conf, wordName);
+-        }
+-        candidates[candidateIndex].score = candidate->u16Conf;
+-        candidates[candidateIndex].count = candidate->u16NbrWords - 2;
+-        candidates[candidateIndex].result = candidateWords;
+-        candidate = candidate->pNextBest;
+-      }
+-    }
+-MicWriteResponseBuf(0,candidates);
+-    if (MCSessionCur >= 0) {
+-      MCSessionTimer[MCSessionCur] = 0;
+-    }
+-    ValidResultF = 1;
+-  }
+-  else {
+-    MicWriteResponse(-2,0,NULL,0,-1);
+-  }
++  for (int i = 0; i < entries; ++i, candidate = candidate->pNextBest) {
++    candidates[i].result = &MCResultData[MCResultNum];
++    for (int j = 1; j <= candidates[i].count; ++j) {
++      s32 word = MicResultGet(candidate->pWordIds[j]);
++      MCResultData[MCResultNum++] = word;
++    }
++  }
++  MicWriteResponseBuf(0, candidates);
++  if (MCSessionCur >= 0) MCSessionTimer[MCSessionCur] = 0;
++  ValidResultF = 1;
+@@ -2217,3 +2219,1 @@
+-/* Queues a single speech, pad or cancellation response using the supplied result pointer.
+- * Clears the other candidate scores but preserves their counts and pointers. The queue position
+- * caps at 255; subsequent writes overwrite slot 255 without advancing it. */
++/* Queue one speech, pad or cancellation result and clear unused candidates. */
+@@ -2226,0 +2227,1 @@
++  if (!MCResponseBuf) return 0;
+@@ -2237,1 +2238,1 @@
+-    response->entry[entryIndex].score = 0;
++    response->entry[entryIndex] = (MCResponseEntry_s){0};
+@@ -2333,1 +2334,1 @@
+-      gsapi_EngineSessionDataFree((struct _GSAPI_SESSIONDATA *)PlayerSession[MCSessionPrev]);
++      gsapi_EngineSessionDataFree(PlayerSession[MCSessionPrev]);
+@@ -2336,1 +2337,1 @@
+-          MC_gsapiEngine, (struct _GSAPI_SESSIONDATA **)(PlayerSession + MCSessionPrev));
++          MC_gsapiEngine, &PlayerSession[MCSessionPrev]);
+@@ -2352,1 +2353,1 @@
+-                        (struct _GSAPI_SESSIONDATA *)PlayerSession[MCSessionCur], 0),
++                        PlayerSession[MCSessionCur], 0),

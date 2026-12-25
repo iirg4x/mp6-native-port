@@ -19,6 +19,9 @@ struct Module {
 
   template <typename... T>
   void report(const AuroraLogLevel level, fmt::format_string<T...> fmt, T&&... args) noexcept {
+#ifdef AURORA_PLAYER_BUILD
+    if (level < LOG_ERROR) return;
+#endif
     if (g_config.logLevel > level) return;
 
     auto message = fmt::format(fmt, std::forward<T>(args)...);

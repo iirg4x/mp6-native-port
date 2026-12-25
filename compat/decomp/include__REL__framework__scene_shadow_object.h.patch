@@ -1,0 +1,8 @@
+--- a/include/REL/framework/scene_shadow_object.h
++++ b/include/REL/framework/scene_shadow_object.h
+@@ -18 +18 @@
+-typedef std::vector<int> ShadowCategories;
++typedef RelVector<int> ShadowCategories;
+@@ -20 +20 @@
+-typedef std::vector<Sphere *> ShadowSpheres;
++typedef RelVector<Sphere *> ShadowSpheres;

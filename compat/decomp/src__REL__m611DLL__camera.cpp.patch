@@ -1,0 +1,5 @@
+--- a/src/REL/m611DLL/camera.cpp
++++ b/src/REL/m611DLL/camera.cpp
+@@ -59 +59 @@
+-    std::vector<Sphere *> spheres;
++    ShadowSpheres spheres;

@@ -1,0 +1,44 @@
+--- a/include/REL/framework/thread.h
++++ b/include/REL/framework/thread.h
+@@ -6,0 +7 @@
++#include "host.h"
+@@ -24,0 +26 @@
++    MP6_REL_ALLOCATORS
+@@ -26,0 +29,8 @@
++    Mp6Coro *coroutine;
++    void *(*entryFunction)(void *);
++    void *entryArgument;
++    bool terminated;
++    static void nativeEntry(void *context);
++    bool hasTerminated() const { return terminated; }
++    void resume();
++    void suspend();
+@@ -28,2 +38,2 @@
+-    unsigned long *storage;
+-    CThread(void *(*entry)(void *), void *argument, unsigned long stackBytes,
++    u32 *storage;
++    CThread(void *(*entry)(void *), void *argument, u32 stackBytes,
+@@ -32 +42 @@
+-                 unsigned long stackBytes, OSPriority priority, unsigned short flags);
++                 u32 stackBytes, OSPriority priority, unsigned short flags);
+@@ -35 +45 @@
+-                    unsigned long *stackBuffer, unsigned long stackWords,
++                    u32 *stackBuffer, u32 stackWords,
+@@ -39 +49 @@
+-    unsigned long stackUsage();
++    u32 stackUsage();
+@@ -42,3 +52 @@
+-    static OSPriority currentPriority() {
+-        return OSGetThreadPriority(OSGetCurrentThread());
+-    }
++    static OSPriority currentPriority();
+@@ -51,2 +59,2 @@
+-    // Initializes the semaphore with the supplied count.
+-    ThreadSemaphore(int initialCount) { OSInitSemaphore(&semaphore, initialCount); }
++    // Native coroutines hand control back synchronously instead of blocking an OS thread.
++    ThreadSemaphore(int initialCount) : semaphore() { semaphore.count = initialCount; }
+@@ -57,0 +66 @@
++    MP6_REL_ALLOCATORS
+@@ -68 +77 @@
+-    ThreadEntry(unsigned long stackBytes);
++    ThreadEntry(u32 stackBytes);

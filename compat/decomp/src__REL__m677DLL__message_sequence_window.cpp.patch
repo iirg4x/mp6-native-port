@@ -1,0 +1,10 @@
+--- a/src/REL/m677DLL/message_sequence_window.cpp
++++ b/src/REL/m677DLL/message_sequence_window.cpp
+@@ -26,4 +25,0 @@
+-extern "C" {
+-extern unsigned char blockedPadMask;
+-}
+-
+@@ -31 +27 @@
+-unsigned char blockedPadMask;
++static unsigned char blockedPadMask;

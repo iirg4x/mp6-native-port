@@ -1,0 +1,11 @@
+--- a/src/REL/m634DLL/game_manager.cpp
++++ b/src/REL/m634DLL/game_manager.cpp
+@@ -18,0 +19 @@
++#include "mp6_widescreen.h"
+@@ -117,0 +119,6 @@
++    // Extend only the outer grass edges. Both halves share this local X seam.
++    const float groundSeamX = -500.0f / 7.0f;
++    mp6_widescreen_extend_floor(*fourthAnimation, "ground", 0.0f, groundSeamX, 0.0f);
++    mp6_widescreen_extend_floor(*fourthAnimation, nightFlag ? "ground1" : "ground2",
++        0.0f, groundSeamX, 0.0f);
++

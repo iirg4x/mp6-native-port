@@ -1,0 +1,102 @@
+--- a/src/REL/m631Dll/actor.c
++++ b/src/REL/m631Dll/actor.c
+@@ -3 +3,2 @@
+-#include "REL/m631Dll/utilities.h"
++#include "mp6_m631_native.h"
++#include "game/audio.h"
+@@ -18,0 +20,5 @@
++static void mp6_m631_animation_update(void *callbackData)
++{
++    fn_1_32C8((M631AnimationNode *)callbackData);
++}
++
+@@ -39,2 +45,2 @@
+-void fn_1_6724(M631ActorWork *state);
+-s32 fn_1_674C(M631ActorWork *callbackActor);
++void fn_1_6724(void *callbackData);
++s32 fn_1_674C(void *callbackData);
+@@ -43 +49 @@
+-void fn_1_6C2C(s32 callbackToken);
++void fn_1_6C2C(void *callbackData);
+@@ -56,3 +62,3 @@
+-void fn_1_A2F4(M631MotionController *state);
+-s32 fn_1_A334(M631MotionController *state);
+-s32 fn_1_A418(M631MotionController *state);
++void fn_1_A2F4(void *callbackData);
++s32 fn_1_A334(void *callbackData);
++s32 fn_1_A418(void *callbackData);
+@@ -60 +66 @@
+-               M631MotionPairNode *context, f64 distance);
++               M631MotionPairNode *context, f32 distance);
+@@ -251 +257 @@
+-        fn_1_AF2C(&actor->callbackWork, actor, (void (*)(void *))fn_1_6C2C,
++        fn_1_AF2C(&actor->callbackWork, actor, fn_1_6C2C,
+@@ -257,2 +263,2 @@
+-        fn_1_AF2C(&actor->callbackWork, actor, (void (*)(void *))fn_1_6724,
+-                  (s32 (*)(void *))fn_1_674C, fn_1_6A14, &actor->position);
++        fn_1_AF2C(&actor->callbackWork, actor, fn_1_6724,
++                  fn_1_674C, fn_1_6A14, &actor->position);
+@@ -313 +319 @@
+-                              (void (*)(void *))fn_1_32C8, fn_1_37FC,
++                              mp6_m631_animation_update, fn_1_37FC,
+@@ -479,3 +485,3 @@
+-void fn_1_6724(M631ActorWork *state)
+-{
+-    M631ActorWork *callbackState = state;
++void fn_1_6724(void *callbackData)
++{
++    M631ActorWork *callbackState = (M631ActorWork *)callbackData;
+@@ -488 +494 @@
+-s32 fn_1_674C(M631ActorWork *callbackActor) {
++s32 fn_1_674C(void *callbackData) {
+@@ -491 +497 @@
+-    actor = callbackActor;
++    actor = (M631ActorWork *)callbackData;
+@@ -582,4 +588,2 @@
+-void fn_1_6C2C(s32 callbackToken) {
+-    s32 ignoredToken;
+-
+-    ignoredToken = callbackToken;
++void fn_1_6C2C(void *callbackData) {
++    (void)callbackData;
+@@ -810,2 +814 @@
+-            fn_1_AF2C(&node->callback, node, (void (*)(void *))fn_1_A2F4,
+-                      (s32 (*)(void *))fn_1_A418,
++            fn_1_AF2C(&node->callback, node, fn_1_A2F4, fn_1_A418,
+@@ -816,3 +819,2 @@
+-            fn_1_AF2C(&node->callback, node, fn_1_A2A4, (s32 (*)(void *))fn_1_A334,
+-                      (void (*)(M631MotionPairNode *, M631MotionPairNode *, f32))fn_1_A4FC,
+-                      &node->sourcePosition);
++            fn_1_AF2C(&node->callback, node, fn_1_A2A4, fn_1_A334,
++                      fn_1_A4FC, &node->sourcePosition);
+@@ -1757,3 +1759,3 @@
+-void fn_1_A2F4(M631MotionController *state)
+-{
+-    M631MotionController *motion = state;
++void fn_1_A2F4(void *callbackData)
++{
++    M631MotionController *motion = (M631MotionController *)callbackData;
+@@ -1767,3 +1769,3 @@
+-s32 fn_1_A334(M631MotionController *state)
+-{
+-    M631MotionController *motion = state;
++s32 fn_1_A334(void *callbackData)
++{
++    M631MotionController *motion = (M631MotionController *)callbackData;
+@@ -1786,3 +1788,3 @@
+-s32 fn_1_A418(M631MotionController *state)
+-{
+-    return fn_1_A334(state);
++s32 fn_1_A418(void *callbackData)
++{
++    return fn_1_A334(callbackData);
+@@ -1794,3 +1796,3 @@
+-               M631MotionPairNode *context, f64 distance)
+-{
+-    M631MotionController *node = callback->owner;
++               M631MotionPairNode *context, f32 distance)
++{
++    M631MotionController *node = (M631MotionController *)callback->owner;
+@@ -1914 +1916 @@
+-                      (void (*)(void *))fn_1_32C8, fn_1_37FC,
++                      mp6_m631_animation_update, fn_1_37FC,

@@ -2,6 +2,9 @@
 #include "__gx.h"
 
 #include "../../gx/fifo.hpp"
+#ifdef _WIN32
+#include "../../gx/foreground_scope.hpp"
+#endif
 
 #include <cstring>
 
@@ -59,6 +62,10 @@ void GXCallDisplayList(const void* data, u32 nbytes) {
 
   // Write display list contents to the FIFO
   aurora::gx::fifo::write_data(data, nbytes);
+  aurora::gx::fifo::note_display_list();
+#ifdef _WIN32
+  aurora::gx::fifo::foregroundScope.note_draw(nbytes != 0, __gx->inDispList != 0);
+#endif
 
   // TEMP: debugging aid
   // aurora::gx::fifo::drain();

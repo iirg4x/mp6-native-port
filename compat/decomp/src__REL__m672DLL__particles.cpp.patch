@@ -1,0 +1,23 @@
+--- a/src/REL/m672DLL/particles.cpp
++++ b/src/REL/m672DLL/particles.cpp
+@@ -0,0 +1 @@
++#include "mp6_ambient_occlusion.h"
+@@ -169 +170 @@
+-        RisingParticle sprite = static_cast<const std::vector<RisingParticle>
++        RisingParticle sprite = static_cast<const RelVector<RisingParticle>
+@@ -188,0 +190 @@
++            GXEnd();
+@@ -358 +360 @@
+-        CollidingParticle particle = static_cast<const std::vector<CollidingParticle>
++        CollidingParticle particle = static_cast<const RelVector<CollidingParticle>
+@@ -383,0 +386 @@
++            GXEnd();
+@@ -426,0 +430 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -582,0 +587 @@
++        GXEnd();
+@@ -589 +594 @@
+-            RingParticle particle = static_cast<const std::vector<RingParticle>
++            RingParticle particle = static_cast<const RelVector<RingParticle>
+@@ -603,0 +609 @@
++            GXEnd();

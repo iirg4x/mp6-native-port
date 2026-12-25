@@ -1,0 +1,319 @@
+--- a/src/REL/m605DLL/player_character.cpp
++++ b/src/REL/m605DLL/player_character.cpp
+@@ -47,3 +47,3 @@
+-static inline float signedDistance(const Plane &plane, const Vector3 &point)
+-{
+-    return plane.distance + plane.normal.dot(point);
++static inline float signedDistance(const Plane &plane, const Vec &point)
++{
++    return plane.distance + PSVECDotProduct(&plane.normal, &point);
+@@ -113 +113 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8F10), this), 0);
++        [this](const EventPacket &event) { fn_1_8F10(event); }, 0);
+@@ -115 +115 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8EB8), this), 0);
++        [this](const EventPacket &event) { fn_1_8EB8(event); }, 0);
+@@ -117 +117 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8EB8), this), 3);
++        [this](const EventPacket &event) { fn_1_8EB8(event); }, 3);
+@@ -119 +119 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8BDC), this), 2);
++        [this](const EventPacket &event) { fn_1_8BDC(event); }, 2);
+@@ -121 +121 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8CE4), this), 3);
++        [this](const EventPacket &event) { fn_1_8CE4(event); }, 3);
+@@ -123 +123 @@
+-        std::bind1st(std::mem_fun(&PlayerCharacter::fn_1_8DEC), this), 4);
++        [this](const EventPacket &event) { fn_1_8DEC(event); }, 4);
+@@ -148,4 +147,0 @@
+-typedef struct PlayerCharacterCallbackView PlayerCharacterCallbackView;
+-
+-struct PlayerCharacterCollisionView;
+-
+@@ -153,37 +149 @@
+-
+-extern void fn_1_84DC(struct PlayerCharacterCollisionView *player, bool mode);
+-
+-typedef struct ObjectCallbackOwnerFlags {
+-    u8 : 2;
+-    u8 belowFloor:1;
+-} ObjectCallbackOwnerFlags;
+-
+-// Exposes the PlayerCharacter fields used by the callback update code.
+-struct PlayerCharacterCallbackView {
+-    u8 unk00[0x14]; /* No code names this field. */
+-    ObjectCallbackOwnerFlags flags14;
+-    f32 targetX;
+-    f32 flagStartTime;
+-    f32 angle;
+-    f32 targetAngle;
+-    Sphere body;
+-    u8 unk38[0xC]; /* No code names this field. */
+-    RegisteredValue projectedPosition;
+-    u8 unk60[0x1C]; /* No code names this field. */
+-    Vec velocity;
+-    Vec acceleration;
+-    EventHandlerManager channel1Events;
+-    EventHandlerManager channel0Events;
+-    s32 motionDataNum;
+-    OwnerCallback *currentState;
+-    // Returns the current character state.
+-    OwnerCallback *getCurrentState() const { return currentState; }
+-    PlayerConfigSelection *playerConfig;
+-    // Returns the player character and controller information.
+-    PlayerConfigSelection *getResource() const { return playerConfig; }
+-    // Tests whether the body, raised by the offset, lies below the course floor.
+-    bool isBelowFloor(f64 heightOffset)
+-    {
+-        return fn_1_49D0(body.center.y + heightOffset, body.center.z);
+-    }
+-};
++void fn_1_84DC(PlayerCharacter *player, bool mode);
+@@ -210 +170 @@
+-    if (reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor != 0) {
++    if (belowFloor != 0) {
+@@ -212 +172 @@
+-            lbl_1_bss_3C - reinterpret_cast<PlayerCharacterCallbackView *>(this)->flagStartTime;
++            lbl_1_bss_3C - flagStartTime;
+@@ -218,2 +178,2 @@
+-    reinterpret_cast<PlayerCharacterCallbackView *>(this)->getCurrentState()->updatePlayer(this);
+-    switch (reinterpret_cast<PlayerCharacterCallbackView *>(this)->getCurrentState()->getState())
++    currentState->updatePlayer(this);
++    switch (currentState->getState())
+@@ -223,3 +183,3 @@
+-        if ((reinterpret_cast<PlayerCharacterCallbackView *>(this)->velocity.x != 0.0f ||
+-             reinterpret_cast<PlayerCharacterCallbackView *>(this)->velocity.z != 0.0f) &&
+-            reinterpret_cast<PlayerCharacterCallbackView *>(this)->velocity.z > 0.0f)
++        if ((velocity.x != 0.0f ||
++             velocity.z != 0.0f) &&
++            velocity.z > 0.0f)
+@@ -227 +187 @@
+-            reinterpret_cast<PlayerCharacterCallbackView *>(this)->targetAngle =
++            targetAngle =
+@@ -230,2 +190,2 @@
+-                          (f64)reinterpret_cast<PlayerCharacterCallbackView *>(this)->velocity.x,
+-                          (f64)reinterpret_cast<PlayerCharacterCallbackView *>(this)->velocity.z) /
++                          (f64)velocity.x,
++                          (f64)velocity.z) /
+@@ -236 +196 @@
+-    reinterpret_cast<PlayerCharacterCallbackView *>(this)->acceleration.y += -980.665 / 1200.0;
++    acceleration.y += -980.665 / 1200.0;
+@@ -238,9 +198,6 @@
+-    fn_1_84DC(reinterpret_cast<PlayerCharacterCollisionView *>(
+-                 reinterpret_cast<PlayerCharacterCallbackView *>(this)),
+-             (0 != reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor)
+-                 ? false : true);
+-    wasFlagged = reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor;
+-    if (reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor == 0)
+-    {
+-        offsetFlagClearBefore = reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.radius;
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.center.y +=
++    fn_1_84DC(this, belowFloor == 0);
++    wasFlagged = belowFloor;
++    if (belowFloor == 0)
++    {
++        offsetFlagClearBefore = body.radius;
++        body.center.y +=
+@@ -250,6 +207,4 @@
+-            ObjectCallbackOwnerFlags *flags =
+-                &reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14;
+-            flags->belowFloor = (u8)(fn_1_1D60(lbl_1_bss_30, &body) | flags->belowFloor);
+-        }
+-        offsetFlagClearAfter = reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.radius;
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.center.y -=
++            belowFloor = (u8)(fn_1_1D60(lbl_1_bss_30, &body) | belowFloor);
++        }
++        offsetFlagClearAfter = body.radius;
++        body.center.y -=
+@@ -260,2 +215,2 @@
+-        offsetFlagSetBefore = reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.radius;
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.center.y += offsetFlagSetBefore;
++        offsetFlagSetBefore = body.radius;
++        body.center.y += offsetFlagSetBefore;
+@@ -263,6 +218,6 @@
+-        offsetFlagSetAfter = reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.radius;
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->body.center.y -= offsetFlagSetAfter;
+-    }
+-    if (reinterpret_cast<PlayerCharacterCallbackView *>(this)->isBelowFloor(20.0))
+-    {
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->getResource()->resetShadow();
++        offsetFlagSetAfter = body.radius;
++        body.center.y -= offsetFlagSetAfter;
++    }
++    if (fn_1_49D0(body.center.y + 20.0, body.center.z))
++    {
++        getResource()->resetShadow();
+@@ -272,6 +227,6 @@
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->getResource()->setShadow();
+-    }
+-    if (reinterpret_cast<PlayerCharacterCallbackView *>(this)->isBelowFloor(80.0))
+-    {
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->projectedPosition.clearFlag7();
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor = 1;
++        getResource()->setShadow();
++    }
++    if (fn_1_49D0(body.center.y + 80.0, body.center.z))
++    {
++        projectedPosition.clearFlag7();
++        belowFloor = 1;
+@@ -280,3 +235,3 @@
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->flags14.belowFloor != 0)
+-    {
+-        reinterpret_cast<PlayerCharacterCallbackView *>(this)->flagStartTime = lbl_1_bss_3C;
++        belowFloor != 0)
++    {
++        flagStartTime = lbl_1_bss_3C;
+@@ -288,21 +243,3 @@
+-typedef struct PlayerCharacterSceneView PlayerCharacterSceneView;
+-
+-// Exposes the PlayerCharacter fields used by ray-plane tests.
+-struct PlayerCharacterSceneView {
+-    u8 unk00[0x14]; /* No code names this field. */
+-    u8 rayHit : 1;
+-    u8 unk15[0x13]; /* No code names this field. */
+-    struct {
+-        Vector3 center;
+-        f32 radius;
+-    } body;
+-    Point3d previousPosition;
+-    u8 unk44[0x1C]; /* No code names this field. */
+-    Plane contactPlane;
+-    u8 unk70[0x40]; /* No code names this field. */
+-    TriangleCollision *collisionObject;
+-};
+-
+-template<class T, class Callback> void fn_1_A2EC(std::vector<T> *list, Callback callback);
+-
+-extern void fn_1_8058(PlayerCharacterSceneView *player);
++template<class T, class Callback> void fn_1_A2EC(RelVector<T> *list, Callback callback);
++
++extern void fn_1_8058(PlayerCharacter *player);
+@@ -315 +252 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -321,4 +258,4 @@
+-        PlayerCharacterSceneView *object =
+-            reinterpret_cast<PlayerCharacterSceneView *>(objects[index]);
+-        fn_1_84DC(reinterpret_cast<PlayerCharacterCollisionView *>(object), 0);
+-        fn_1_835C(reinterpret_cast<PlayerCharacter *>(object));
++        PlayerCharacter *object =
++            static_cast<PlayerCharacter *>(objects[index]);
++        fn_1_84DC(object, 0);
++        fn_1_835C(object);
+@@ -335 +272 @@
+-void fn_1_8058(PlayerCharacterSceneView *player)
++void fn_1_8058(PlayerCharacter *player)
+@@ -343,2 +280,4 @@
+-    Vector3 rayOrigin = player->body.center;
+-    Vector3 lowerRayTarget = player->body.center;
++    Vector3 rayOrigin;
++    Vector3 lowerRayTarget;
++    static_cast<Vec &>(rayOrigin) = player->body.center;
++    static_cast<Vec &>(lowerRayTarget) = player->body.center;
+@@ -451,31 +389,0 @@
+-typedef std::vector<PlaneRecord> CollisionList;
+-
+-typedef struct CollisionObjectFlags {
+-    u8 : 1;
+-    u8 contactFacesUp:1;
+-    u8 belowFloor:1;
+-} CollisionObjectFlags;
+-
+-// Exposes the PlayerCharacter fields used by swept-sphere collision resolution.
+-typedef struct PlayerCharacterCollisionView {
+-    u8 unk00[0x14]; /* No code names this field. */
+-    CollisionObjectFlags flags14;
+-    f32 targetX;
+-    f32 flagStartTime;
+-    f32 angle;
+-    f32 targetAngle;
+-    struct {
+-        Vector3 center;
+-        f32 radius;
+-    } body;
+-    Vector3 previousPosition;
+-    RegisteredValue projectedPosition;
+-    Plane contactPlane;
+-    Vec movementInput;
+-    Vector3 velocity;
+-    f32 accelerationX;
+-    u8 unk8C[0x24]; /* No code names this field. */
+-    TriangleCollision *collisionObject;
+-    TriangleCollision *GetCollisionObject() { return collisionObject; }
+-} PlayerCharacterCollisionView;
+-
+@@ -483 +391 @@
+-void fn_1_84DC(PlayerCharacterCollisionView *player, bool mode)
++void fn_1_84DC(PlayerCharacter *player, bool mode)
+@@ -493 +401 @@
+-    if (player->flags14.belowFloor == 0 && player->body.center.z < 46000.0f) {
++    if (player->belowFloor == 0 && player->body.center.z < 46000.0f) {
+@@ -516 +424 @@
+-    CollisionList collisions;
++    PlaneList collisions;
+@@ -520,3 +428,5 @@
+-    collision->sweepSphere(&player->previousPosition, &player->body.center, radius,
+-               &collisions);
+-    player->flags14.contactFacesUp = 0;
++    Vector3 start, end;
++    static_cast<Vec &>(start) = player->previousPosition;
++    static_cast<Vec &>(end) = player->body.center;
++    collision->sweepSphere(&start, &end, radius, &collisions);
++    player->contactFacesUp = 0;
+@@ -529 +439 @@
+-            player->flags14.contactFacesUp = 1;
++            player->contactFacesUp = 1;
+@@ -533 +443 @@
+-            Vector3 originalPosition = player->body.center;
++            Vec originalPosition = player->body.center;
+@@ -547 +457 @@
+-    if (player->flags14.contactFacesUp != 0) {
++    if (player->contactFacesUp != 0) {
+@@ -629 +539 @@
+-    std::vector<GameObject *> owners;
++    RelVector<GameObject *> owners;
+@@ -638 +548 @@
+-    std::vector<GameObject *> owners;
++    RelVector<GameObject *> owners;
+@@ -649 +559 @@
+-    std::vector<GameObject *> owners;
++    RelVector<GameObject *> owners;
+@@ -664,2 +574,2 @@
+-    std::vector<GameObject *> owners;
+-    std::vector<GameObject *> orderedOwners;
++    RelVector<GameObject *> owners;
++    RelVector<GameObject *> orderedOwners;
+@@ -870,25 +780,8 @@
+-void fn_1_A2EC(std::vector<T> *list, Callback callback)
+-{
+-    T *first;
+-    T *current;
+-    T *endCopy;
+-    T *pairStart;
+-    T *last;
+-    T currentValue;
+-    T firstValue;
+-
+-    first = list->begin();
+-    endCopy = list->end();
+-    last = endCopy - 1;
+-    while (first != last) {
+-        pairStart = first;
+-        first += 1;
+-        current = first;
+-        while (current != endCopy) {
+-            firstValue = *current;
+-            current += 1;
+-            currentValue = *pairStart;
+-            callback(currentValue, firstValue);
+-        }
+-    }
+-}
++void fn_1_A2EC(RelVector<T> *list, Callback callback)
++{
++    for (auto first = list->begin(); first != list->end(); ++first) {
++        for (auto second = first + 1; second != list->end(); ++second) {
++            callback(*first, *second);
++        }
++    }
++}

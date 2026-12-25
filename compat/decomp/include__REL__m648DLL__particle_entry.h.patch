@@ -1,0 +1,6 @@
+--- a/include/REL/m648DLL/particle_entry.h
++++ b/include/REL/m648DLL/particle_entry.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS
+@@ -16,0 +18 @@
++    MP6_REL_ALLOCATORS

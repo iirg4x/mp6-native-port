@@ -1,0 +1,10 @@
+--- a/src/REL/m654DLL/cpu_control.cpp
++++ b/src/REL/m654DLL/cpu_control.cpp
+@@ -69 +69 @@
+-    std::vector<Vec> sequence;
++    RelVector<Vec> sequence;
+@@ -144,2 +144,2 @@
+-int lbl_1_bss_0 = minutesToFrames(1L);
+-float lbl_1_bss_4 = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++int lbl_1_bss_0 = (60 * (1L * 60));
++float lbl_1_bss_4 = 0.016666666666666666 * (0.016666666666666666 * (980.665f));

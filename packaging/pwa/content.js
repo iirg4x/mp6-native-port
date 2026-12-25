@@ -196,7 +196,7 @@
     const bytes = async (off, len) => new Uint8Array(await blob.slice(off, off + len).arrayBuffer());
     const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
     const boot = await bytes(0, 0x440);
-    const fstOff = be32(boot, 0x424), fstSize = be32(boot, 0x428);
+    const dolOff = be32(boot, 0x420), fstOff = be32(boot, 0x424), fstSize = be32(boot, 0x428);
     const fst = await bytes(fstOff, fstSize);
     const count = be32(fst, 8);
     const strings = count * 12;
@@ -206,6 +206,10 @@
       return new TextDecoder('latin1').decode(fst.subarray(strings + o, end));
     };
     const ranges = new Map([['sys/boot.bin', [0, 0x440]], ['sys/fst.bin', [fstOff, fstSize]]]);
+    // Expose the visual data to the native reader without extracting a copy.
+    if (dolOff >= 0x440 && dolOff < fstOff && fstOff <= blob.size) {
+      ranges.set('sys/main.dol', [dolOff, fstOff - dolOff]);
+    }
     const walk = (first, end, prefix) => {
       let i = first;
       while (i < end) {
@@ -258,55 +262,77 @@
   // retail shadows and anti-aliasing.
   const HOST_BASE = '/mp6';
   const WEB_DEFAULT_CONFIG = {
-    'video.show_fps': true,
+    'video.show_fps': false,
     'enhancements.preset': 'Custom',
     'enhancements.widescreen': true,
     'enhancements.unlocked_fps': false,
     'enhancements.shadow_quality': 1,
     'enhancements.aa': 0,
-    'enhancements.sfx_voices': 16,
+    'enhancements.sfx_voices': 32,
     'enhancements.heap_scale': 1,
     'enhancements.ambient_occlusion': 0,
     'touch.enabled': true,
   };
-  function persistSaves() {
+  const syncStorage = (read) => new Promise((resolve, reject) => {
+    FS.syncfs(read, (err) => err ? reject(err) : resolve());
+  });
+
+  function installSaveWriter() {
+    // IDBFS snapshots the local file list at the start of each sync. If the
+    // page hides during a write, take another snapshot after that write ends.
+    let active = null, pending = false, failed = false;
+    async function drain() {
+      do {
+        pending = false;
+        try {
+          await syncStorage(false);
+          if (failed) Module.mp6SaveStatus?.('');
+          failed = false;
+        } catch (err) {
+          if (!failed) {
+            console.warn('mp6: could not write saved data', err);
+            Module.mp6SaveStatus?.('write');
+          }
+          failed = true;
+        }
+      } while (pending);
+      active = null;
+      return !failed;
+    }
+    const flush = () => {
+      pending = true;
+      if (!active) active = drain();
+      return active;
+    };
+    Module.mp6FlushSaves = flush;
+    // A slow write can span several timer ticks. Only an explicit request
+    // (hide, leave or update) needs to queue another pass in that case.
+    setInterval(() => { if (!active) flush(); }, 5000);
+    addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  }
+
+  async function persistSaves() {
     if (typeof IDBFS === 'undefined' || typeof ENVIRONMENT_IS_NODE !== 'undefined' && ENVIRONMENT_IS_NODE) return;
     ENV.MP6_HOST_BASE = HOST_BASE;
-    FS.mkdirTree(HOST_BASE);
-    FS.mount(IDBFS, { autoPersist: false }, HOST_BASE);
     addRunDependency('mp6-saves');
-    // Launch timing (index.html's launch stages): reading the saves and the
-    // shader cache back from IndexedDB is one of the steps before the game
-    // starts, and its length varies a lot between launches.
-    const mark = (name) => { if (Module.mp6Mark) Module.mp6Mark(name); };
-    mark('saves: reading');
-    FS.syncfs(true, (err) => {
-      if (err) console.warn('mp6: could not load saved data', err);
-      let files = 0, bytes = 0;
-      const walk = (dir) => {
-        for (const name of FS.readdir(dir)) {
-          if (name === '.' || name === '..') continue;
-          const path = dir + '/' + name, st = FS.stat(path);
-          if (FS.isDir(st.mode)) walk(path); else { files++; bytes += st.size; }
-        }
-      };
-      try { walk(HOST_BASE); } catch (e) {}
-      mark(`saves: read ${files} files, ${Math.round(bytes / 1048576)} MB`);
+    try {
+      FS.mkdirTree(HOST_BASE);
+      FS.mount(IDBFS, { autoPersist: false }, HOST_BASE);
+      await syncStorage(true);
       const config = HOST_BASE + '/mp6_config.json';
       if (!FS.analyzePath(config).exists) {
         FS.writeFile(config, JSON.stringify(WEB_DEFAULT_CONFIG, null, 2));
       }
-      if (!Module.mp6ConfigOverride) removeRunDependency('mp6-saves');
-    });
-    let syncing = false;
-    const flush = () => {
-      if (syncing) return;
-      syncing = true;
-      FS.syncfs(false, () => { syncing = false; });
-    };
-    setInterval(flush, 5000);
-    addEventListener('pagehide', flush);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+      installSaveWriter();
+    } catch (err) {
+      // A partial or empty mount must never replace the stored card.
+      console.warn('mp6: could not load saved data', err);
+      Module.mp6FlushSaves = async () => false;
+      Module.mp6SaveStatus?.('read');
+    } finally {
+      removeRunDependency('mp6-saves');
+    }
   }
 
   Module.preRun = Module.preRun || [];
@@ -320,10 +346,8 @@
     }
     if (source.kind === 'iso') {
       addRunDependency('mp6-content');
-      if (Module.mp6Mark) Module.mp6Mark('disc: opening');
       isoProvider(source.blob)
         .then((p) => {
-          if (Module.mp6Mark) Module.mp6Mark('disc: open');
           Module.mp6Content = p;
           removeRunDependency('mp6-content');
         })

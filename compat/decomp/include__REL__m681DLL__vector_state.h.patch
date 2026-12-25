@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/vector_state.h
++++ b/include/REL/m681DLL/vector_state.h
+@@ -10,0 +11 @@
++    MP6_REL_ALLOCATORS

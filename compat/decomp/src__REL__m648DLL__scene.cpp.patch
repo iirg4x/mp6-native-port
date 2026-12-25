@@ -1,0 +1,4 @@
+--- a/src/REL/m648DLL/scene.cpp
++++ b/src/REL/m648DLL/scene.cpp
+@@ -63,1 +62,0 @@
+-        printf("CPlayer %d %d\n", player, lbl_80265728[player].charNo);

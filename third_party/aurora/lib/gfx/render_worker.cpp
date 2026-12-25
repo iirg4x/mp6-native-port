@@ -1,10 +1,19 @@
 #include "render_worker.hpp"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <climits>
+#include <vector>
+#endif
+
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
 
 #ifdef __ANDROID__
+#include <pthread.h>
 #include <unistd.h> // gettid
 #endif
 
@@ -17,7 +26,6 @@
 namespace aurora::gfx::render_worker {
 namespace {
 constexpr size_t QueueCapacity = 256;
-constexpr auto IdlePumpInterval = std::chrono::milliseconds{1};
 
 BoundedQueue g_queue{QueueCapacity};
 std::thread g_thread;
@@ -30,6 +38,65 @@ std::atomic<int> g_workerTid{0};
 std::mutex g_progressMutex;
 std::condition_variable g_progressCv;
 std::atomic<uint64_t> g_progressVersion{0};
+
+#ifdef _WIN32
+// Prefer fast cores for the two threads on the frame deadline. Windows retains
+// control over placement and the priority of pipeline, audio and driver work.
+void prefer_fast_frame_threads(HANDLE worker) {
+  auto kernel = GetModuleHandleW(L"kernel32.dll");
+  using QueryTopology = BOOL (WINAPI *)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+  using QuerySets = BOOL (WINAPI *)(HANDLE, PULONG, ULONG, PULONG);
+  using SelectSets = BOOL (WINAPI *)(HANDLE, const ULONG*, ULONG);
+  auto topology = reinterpret_cast<QueryTopology>(GetProcAddress(kernel, "GetSystemCpuSetInformation"));
+  auto processSets = reinterpret_cast<QuerySets>(GetProcAddress(kernel, "GetProcessDefaultCpuSets"));
+  auto threadSets = reinterpret_cast<QuerySets>(GetProcAddress(kernel, "GetThreadSelectedCpuSets"));
+  auto selectSets = reinterpret_cast<SelectSets>(GetProcAddress(kernel, "SetThreadSelectedCpuSets"));
+  if (!topology || !processSets || !threadSets || !selectSets) return;
+
+  ULONG count = 0;
+  HANDLE process = GetCurrentProcess();
+  // A launcher or administrator may already have assigned CPU sets.
+  if (!processSets(process, nullptr, 0, &count) || count != 0) return;
+  ULONG bytes = 0;
+  topology(nullptr, 0, &bytes, process, 0);
+  if (!bytes) return;
+  std::vector<std::uint64_t> storage((bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t));
+  auto* data = reinterpret_cast<BYTE*>(storage.data());
+  if (!topology(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(data), bytes, &bytes, process, 0)) return;
+
+  for (HANDLE thread : {GetCurrentThread(), worker}) {
+    GROUP_AFFINITY allowed{};
+    if (!threadSets(thread, nullptr, 0, &count) || count != 0 || !GetThreadGroupAffinity(thread, &allowed)) continue;
+    ULONG ids[sizeof(KAFFINITY) * 8];
+    ULONG fastCount = 0;
+    BYTE fastest = 0, slowest = UCHAR_MAX;
+    KAFFINITY physical = 0;
+    for (ULONG offset = 0; offset < bytes;) {
+      if (bytes - offset < sizeof(SYSTEM_CPU_SET_INFORMATION)) return;
+      auto* entry = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(data + offset);
+      if (entry->Size < sizeof(*entry) || entry->Size > bytes - offset) return;
+      offset += entry->Size;
+      if (entry->Type != CpuSetInformation) continue;
+      const auto& cpu = entry->CpuSet;
+      if (cpu.Group != allowed.Group || cpu.LogicalProcessorIndex >= sizeof(KAFFINITY) * 8 ||
+          cpu.CoreIndex >= sizeof(KAFFINITY) * 8 || !(allowed.Mask & (KAFFINITY{1} << cpu.LogicalProcessorIndex)) ||
+          (cpu.Allocated && !cpu.AllocatedToTargetProcess)) continue;
+      slowest = std::min(slowest, cpu.EfficiencyClass);
+      if (cpu.EfficiencyClass < fastest) continue;
+      if (cpu.EfficiencyClass > fastest) {
+        fastest = cpu.EfficiencyClass;
+        fastCount = 0;
+        physical = 0;
+      }
+      if (fastCount == std::size(ids)) return;
+      ids[fastCount++] = cpu.Id;
+      physical |= KAFFINITY{1} << cpu.CoreIndex;
+    }
+    if (fastest > slowest && (physical & (physical - 1)) != 0)
+      selectSets(thread, ids, fastCount);
+  }
+}
+#endif
 
 void complete_sync(const std::shared_ptr<SyncState>& sync) {
   if (!sync) {
@@ -47,6 +114,10 @@ void worker_main() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Aurora render worker");
 #endif
+#ifdef __ANDROID__
+  // For /proc, simpleperf and Perfetto (every game thread was "SDLThread").
+  pthread_setname_np(pthread_self(), "mp6-render");
+#endif
   g_workerThreadId = std::this_thread::get_id();
 #ifdef __ANDROID__
   g_workerTid.store(static_cast<int>(gettid()), std::memory_order_release);
@@ -54,7 +125,9 @@ void worker_main() {
 
   while (true) {
     bool closed = false;
-    auto item = g_queue.pop_for(IdlePumpInterval, closed);
+    // [MP6] Sleeps until there is work: close() wakes it for the exit. (A 1 ms
+    // timeout here woke an idle worker 1000 times a second for nothing.)
+    auto item = g_queue.pop(closed);
     if (!item) {
       if (closed) {
         break;
@@ -146,9 +219,9 @@ bool BoundedQueue::try_push(QueueItem item) {
   return true;
 }
 
-std::optional<QueueItem> BoundedQueue::pop_for(std::chrono::milliseconds timeout, bool& closed) {
+std::optional<QueueItem> BoundedQueue::pop(bool& closed) {
   std::unique_lock lock{m_mutex};
-  m_notEmpty.wait_for(lock, timeout, [&] { return m_closed || !m_items.empty(); });
+  m_notEmpty.wait(lock, [&] { return m_closed || !m_items.empty(); });
   closed = m_closed && m_items.empty();
   if (m_items.empty()) {
     return std::nullopt;
@@ -157,8 +230,12 @@ std::optional<QueueItem> BoundedQueue::pop_for(std::chrono::milliseconds timeout
   auto item = std::move(m_items.front());
   m_items.pop_front();
   lock.unlock();
-  m_notFull.notify_one();
-  if (wasFull) notify_progress();
+  // A pusher waits only on a full queue: each full -> not full step wakes
+  // them all (one takes the place, the rest wait for the next step).
+  if (wasFull) {
+    m_notFull.notify_all();
+    notify_progress();
+  }
   return item;
 }
 
@@ -246,6 +323,11 @@ size_t FrameSlotPool::free_count() const {
   return static_cast<size_t>(std::ranges::count(m_freeSlots, true));
 }
 
+bool FrameSlotPool::is_free(size_t slot) const {
+  std::lock_guard lock{m_mutex};
+  return slot < m_freeSlots.size() && m_freeSlots[slot];
+}
+
 std::optional<size_t> FrameSlotPool::first_free() const {
   std::lock_guard lock{m_mutex};
   for (size_t i = 0; i < m_freeSlots.size(); ++i) {
@@ -295,6 +377,9 @@ void initialize() {
   g_queue.reset();
   g_pendingItems.store(0, std::memory_order_release);
   g_thread = std::thread(worker_main);
+#ifdef _WIN32
+  prefer_fast_frame_threads(reinterpret_cast<HANDLE>(g_thread.native_handle()));
+#endif
 }
 
 // [MP6] The worker's OS thread handle (Windows: a HANDLE), for the host's
@@ -397,5 +482,32 @@ bool is_worker_thread() noexcept {
 }
 
 bool is_idle() noexcept { return g_pendingItems.load(std::memory_order_acquire) == 0; }
+
+void wait_until(std::chrono::steady_clock::time_point until) {
+  using namespace std::chrono;
+  // The last part is yielded away: a timer wakes a little late.
+  constexpr auto Spin = microseconds{300};
+#ifdef _WIN32
+  // A high-resolution waitable timer (Windows 10 1803+) keeps its own
+  // resolution, whatever the system timer's period.
+  static thread_local HANDLE timer = nullptr;
+  if (timer == nullptr) {
+    timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                   TIMER_ALL_ACCESS);
+    if (timer == nullptr) timer = INVALID_HANDLE_VALUE;
+  }
+  const auto sleep = until - Spin - steady_clock::now();
+  if (sleep > Spin && timer != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>(duration_cast<nanoseconds>(sleep).count() / 100); // relative, 100 ns units
+    if (SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer, INFINITE);
+  }
+#else
+  // clock_nanosleep-backed elsewhere: fine-grained already.
+  const auto sleep = until - Spin - steady_clock::now();
+  if (sleep > Spin) std::this_thread::sleep_for(sleep);
+#endif
+  while (steady_clock::now() < until) std::this_thread::yield();
+}
 
 } // namespace aurora::gfx::render_worker

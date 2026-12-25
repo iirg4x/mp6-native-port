@@ -1,0 +1,7 @@
+--- a/src/REL/m648DLL/first_list_object.cpp
++++ b/src/REL/m648DLL/first_list_object.cpp
+@@ -298,2 +298,2 @@
+-ListRoot<FlyingObject> lbl_1_bss_18;
+-}
++MP6_REL_OBJECT(ListRoot<FlyingObject>, lbl_1_bss_18);
++}

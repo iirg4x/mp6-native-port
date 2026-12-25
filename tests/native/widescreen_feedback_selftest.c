@@ -200,7 +200,7 @@ static float fn_1_2D0FC(float start_value, float end_value, float time, float du
 #define GXEnd test_GXEnd
 #define GXPosition3f32 test_GXPosition3f32
 #define MTXOrtho test_MTXOrtho
-#define Hu3DZClear test_Hu3DZClear
+#define fn_8002BF48 test_Hu3DZClear
 #define GXSetProjection(...) ((void)0)
 #define GXLoadTexObj(...) ((void)0)
 #define GXClearVtxDesc(...) ((void)0)

@@ -1,42 +1,10 @@
-/* MP6 native port -- the deterministic input-script engine.
- *
- * WHY THIS FILE EXISTS AT ALL (it is a MOVE, not new code).
- *
- * Every line of the engine below was, until this file, a private section of
- * src/gx/aurora_bridge.c -- which is AURORA-ONLY (tools/build.py's
- * PLATFORM_AURORA_ONLY). The consequence was structural, not stylistic:
- * --headless had no `--input-script` at all. Passing one was silently
- * IGNORED, argv and all, so a headless invocation of the retail Party-Mode
- * route (tools/w01_party_route.py's ROUTE) sat on the warning screen for its
- * entire tick budget while the driver reported nothing wrong. The only
- * headless input that ever existed was MP6_AUTO_START_TICKS' scheduled
- * START (src/null/shims_manual.c's PADRead), which cannot press A and
- * therefore cannot clear file-select, mode-select or party setup.
- *
- * That mattered the moment a board defect had to be proven: reaching the
- * board is an A-press route, so every board drive had to be WINDOWED -- one
- * shared GPU lock, ~6 minutes per attempt (docs/history/
- * BOARD_PAN_FLOAT_TRAP.md opens by saying exactly that). The engine has no
- * SDL, Aurora, window or focus dependency whatever: it reads this process's
- * own tick counter and the in-process event bus (include/mp6_events.h),
- * and returns PAD bits. Nothing about it was ever windowed except where it
- * happened to be compiled.
- *
- * So it lives here, in PLATFORM_SOURCES_COMMON, and both builds call the
- * same three entry points:
- *   - the Aurora build from mp6_pump_keyboard_to_pad() (unchanged call
- *     site, unchanged semantics -- it OR-merges the returned bits into the
- *     virtual PADStatus alongside the keyboard);
- *   - the headless build from src/null/shims_manual.c's
- *     VIWaitForRetrace(), one advance per tick, immediately before the
- *     game's post-retrace callback (game/pad.c's PadReadVSync) fires and
- *     samples PADRead -- the same order Aurora uses.
- *
- * The engine is INERT until mp6_input_script_init() is called, which only
- * happens for an explicit `--input-script` argv. A run without one behaves
- * exactly as it did before this file existed, in both build modes, which is
- * what keeps the headless boot log byte-identical for the ua1 log-diff gate.
- */
+/* The deterministic --input-script engine. It needs only the tick counter and
+ * the event bus (include/mp6_events.h), so it lives in both builds: the
+ * windowed build ORs its buttons in from mp6_pump_keyboard_to_pad(), headless
+ * from shims_manual.c's VIWaitForRetrace, one advance per tick before
+ * PadReadVSync samples PADRead. Before the move, headless silently ignored
+ * --input-script, so every board-reaching route needed a window. Inert without
+ * an --input-script, so unscripted logs are unchanged. */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -50,95 +18,32 @@
 #include "mp6_parse.h"   /* strict operational script numbers */
 
 /* ---------------------------------------------------------------------
- * The deterministic input-script bridge (test tooling).
+ * Input script: PAD state injected through PADSetVirtualStatus on the
+ * internal tick counter, so scripted runs don't depend on window focus or OS
+ * input injection.
  *
- * SendKeys/keybd_event-driven testing has a real reliability problem
- * independent of anything in the game itself: window-focus races (a bare
- * ALT keypress can activate a window's system menu and swallow the very
- * next key), OS input-injection timing, and possible cross-talk between
- * multiple automated test runs against similarly-named windows all
- * introduce noise that's indistinguishable, from the outside, from a
- * genuine "did the game actually see this button" question.
- * --input-script "<spec>" removes ALL of that: it injects
- * PAD button state directly into the SAME virtual-status mechanism the
- * keyboard bridge above already uses (PADSetVirtualStatus), timed purely
- * by this process's own internal tick counter -- no window focus, no OS
- * input queue, no real keyboard hardware involved at any point. This is
- * strictly a TESTING tool (real players still use the keyboard bridge
- * above, unaffected); it exists so a scripted test run is 100%
- * reproducible frame-for-frame, independent of automation timing.
+ * Steps, separated by ';', e.g. "wait:180;press:start;wait:60;press:a":
+ *   wait:N     advance N ticks.
+ *   press:X    hold X (start/a/b/x/y/z/l/r/up/down/left/right) for one tick.
+ *              Presses with no wait between them land on the same tick.
+ *   stick:X    tilt the analog stick (up/down/left/right, +-72) for one tick;
+ *              some menus (file-select name entry) only read the stick.
  *
- * Spec syntax: semicolon-separated steps, e.g.
- * "wait:180;press:start;wait:60;press:a" --
- *   wait:N   -- advance N ticks before the next step.
- *   press:X  -- latch button X (start/a/b/x/y/z/l/r/up/down/left/right) for
- *               exactly one tick (matching mp6_latch_key_down_event's own
- *               one-tick-then-consumed semantics above -- a script press
- *               is exactly as "instantaneous" as a real key-down event
- *               is), then immediately move to the next step. Multiple
- *               press steps with no wait between them all land on the
- *               SAME tick (OR'd together) -- add an explicit wait:1 if a
- *               script needs them on separate ticks instead.
- *   stick:X  -- tilt the ANALOG stick (up/down/left/right, +-72 of the
- *               +-~72 hardware range) for exactly one tick, same
- *               one-tick semantics as press. Needed because several
- *               menus (file-select name entry via
- *               REL/fileseldll/filename.c) read ONLY HuPadDStkRep --
- *               game/pad.c's PadADConv derives that from the analog
- *               stick alone, so press:up/down/left/right (dpad BUTTON
- *               bits) can never move those cursors.
- *
- * EVENT-BOUND STEPS -- why wait:N is not enough
- * --------------------------------------------
- * wait:N is a TICK OFFSET, and tick offsets are the wrong unit for
- * driving this game. The boot/menu path interleaves frame-counted waits
- * with wall-clock waits (boot.c: `for (frame = 0; frame < 90; frame++)`
- * next to `while (OSTicksToMilliseconds(OSGetTick() - start) < 1500)`),
- * so the tick at which any screen becomes input-ready moves with host CPU
- * speed, host-file latency, GPU frame pacing and first-run shader
- * compilation. A press scheduled at a guessed tick lands in the wrong
- * screen and is silently swallowed -- the single most common failure mode
- * of every tick-offset route tried against this port.
- *
- * The following steps bind input to OBSERVED GAME STATE instead
- * (include/mp6_events.h owns the event vocabulary). `/` separates a
- * step's sub-arguments, since `:` already separates keyword from value:
- *
- *   waitev:<key>          -- block until event <key> fires (strictly after
- *                            this step began -- an event that already fired
- *                            earlier does NOT satisfy it, so a route can
- *                            wait on the same key twice).
- *   waitev:<key>/<value>  -- block until <key>'s latest value equals
- *                            <value>. Value matching accepts either the
- *                            event's string form or its numeric form, so
- *                            "waitev:ovl.start/w01dll" and
- *                            "waitev:ovl.start/123" are the same wait.
- *                            Unlike the bare form this is satisfied
- *                            immediately if the key ALREADY holds that
- *                            value -- it asserts a state, not an edge.
+ * Ticks are a poor unit here: boot screens mix frame counts with wall-clock
+ * waits, so readiness moves with machine speed. These steps bind to game
+ * events instead ('/' separates sub-arguments):
+ *   waitev:<key>          wait for <key> to fire after this step starts.
+ *   waitev:<key>/<value>  wait until <key>'s value is <value> (string or
+ *                         number; satisfied at once if it already is).
  *   pressuntil:<btn>/<key>[/<value>]
- *                         -- press <btn> every `period` ticks until that
- *                            same condition holds. This is the timing-
- *                            immune confirm: if the screen was not ready
- *                            yet, the press simply repeats. Nothing about
- *                            it depends on knowing when the screen came up.
- *   period:<N>            -- ticks between repeats for subsequent
- *                            pressuntil steps (default 60 = ~1s).
- *   timeout:<N>           -- tick cap for subsequent waitev/pressuntil
- *                            steps (default 5400 = ~90s). On expiry the
- *                            step prints "[EVENT] script.timeout=<key>"
- *                            and the script CONTINUES to the next step
- *                            rather than hanging. That is deliberate: a
- *                            stalled route must still terminate and must
- *                            leave, in the log, the exact event it was
- *                            waiting for -- which is precisely the "report
- *                            the furthest state reached" evidence a failed
- *                            run needs.
- *
- * A fully event-bound route therefore contains no tick guesses at all,
- * e.g.:
- *   "waitev:selmenu.ready;stick:right;...;pressuntil:a/ovl.start/w01dll"
- */
+ *                         press <btn> every `period` ticks until that holds.
+ *   period:<N>            repeat interval for pressuntil (default 60).
+ *   timeout:<N>           tick cap for waitev/pressuntil (default 5400); on
+ *                         expiry it prints "[EVENT] script.timeout=<key>" and
+ *                         continues, so a stalled route still ends and names
+ *                         what it was waiting for.
+ * e.g. "waitev:selmenu.ready;stick:right;...;pressuntil:a/ovl.start/w01dll"
+ * --------------------------------------------------------------------- */
 typedef enum {
     MP6_SCRIPT_WAIT,
     MP6_SCRIPT_PRESS,

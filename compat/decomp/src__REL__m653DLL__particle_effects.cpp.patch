@@ -1,0 +1,7 @@
+--- a/src/REL/m653DLL/particle_effects.cpp
++++ b/src/REL/m653DLL/particle_effects.cpp
+@@ -296 +296,3 @@
+-extern "C" float lbl_1_bss_C0 = (1.0/60.0)*((1.0/60.0)*lbl_1_data_2D0);
++/* PC: lbl_1_data_2D0's initial value written out, so this is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++extern "C" float lbl_1_bss_C0 = (1.0/60.0)*((1.0/60.0)*980.665f);

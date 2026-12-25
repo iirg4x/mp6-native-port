@@ -15,6 +15,8 @@ static unsigned calculations, context_resets, defer_resets;
 static uint32_t next_generation(uint32_t n) { return n+1; }
 static void mp6_fi_capture_context_reset(void) { ++context_resets; }
 static void mp6_fi_capture_defer_reset(void) { ++defer_resets; }
+/* The skinned-character record is not under test here. */
+static void skinned_snapshot(void) {}
 #include "camera-under-test.inc"
 
 static void compare_all(void) {
@@ -60,7 +62,9 @@ int main(void) {
         }
         mp6_fi_model_snapshot();compare_all();
         if(tick%17==0) {
+            const uint64_t asset_epoch = s_assetEpoch;
             mp6_fi_model_reset();compare_all();
+            assert(s_assetEpoch == asset_epoch + 1);
             for(int c=0;c<HU3D_CAM_MAX;++c)assert(!mp6_fi_model_camera_stable(c));
         }
     }

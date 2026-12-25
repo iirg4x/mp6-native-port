@@ -1,0 +1,165 @@
+--- a/src/REL/m663dll/main.c
++++ b/src/REL/m663dll/main.c
+@@ -9,0 +10,1 @@
++#include <stdio.h>
+@@ -41,3 +41,0 @@
+-#include "include/game/mg/actman.h"
+-#include "include/game/audio.h"
+-#include "include/game/gamemes.h"
+@@ -51,0 +50,1 @@
++#include "REL/m663dll.h"
+@@ -129,1 +128,1 @@
+-    memset(&lbl_1_bss_1368, 0, 0x10);
++    memset(&lbl_1_bss_1368, 0, sizeof(lbl_1_bss_1368));
+@@ -132,4 +131,4 @@
+-    memset(lbl_1_bss_4F0, 0, 0x198);
+-    memset(&lbl_1_bss_424, 0, 0xCC);
+-    memset(&lbl_1_bss_418, 0, 0xC);
+-    memset(lbl_1_bss_378, 0, 0xA0);
++    memset(lbl_1_bss_4F0, 0, sizeof(lbl_1_bss_4F0));
++    memset(&lbl_1_bss_424, 0, sizeof(lbl_1_bss_424));
++    memset(&lbl_1_bss_418, 0, sizeof(lbl_1_bss_418));
++    memset(lbl_1_bss_378, 0, sizeof(lbl_1_bss_378));
+@@ -833,135 +831,0 @@
+-void fn_1_3D8C(s16 player, s16 selection);
+-
+-/* Debug editor: holding L, X and Y step the selected index within lower..upper (wrapping),
+- * the selection is edited, and pressing X and Y together prints the positions in range. */
+-void fn_1_3AF4(s16 player, s16 lower, s16 upper) {
+-    s16 index;
+-
+-    if (lbl_802BFFEC[player] > 0x32) {
+-        if (lbl_802C0008[player] & 0x0400) {
+-            lbl_1_bss_424.effectTimer++;
+-        }
+-        if (lbl_802C0008[player] & 0x0800) {
+-            lbl_1_bss_424.effectTimer--;
+-        }
+-    }
+-
+-    if (lbl_1_bss_424.effectTimer < lower) {
+-        lbl_1_bss_424.effectTimer = upper;
+-    }
+-    if (lbl_1_bss_424.effectTimer > upper) {
+-        lbl_1_bss_424.effectTimer = lower;
+-    }
+-
+-    fn_1_3D8C(player, lbl_1_bss_424.effectTimer);
+-
+-    if ((lbl_802C0008[player] & 0x0400) && (lbl_802C0008[player] & 0x0800)) {
+-        for (index = lower; index <= upper; index++) {
+-            if (index >= 0 && index <= 1) {
+-                printf("OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f\n",
+-                       index, lbl_1_bss_4F0[index].position.x,
+-                       lbl_1_bss_4F0[index].position.y,
+-                       lbl_1_bss_4F0[index].position.z,
+-                       lbl_1_bss_4F0[index].rotation.y);
+-            } else {
+-                printf("{{%.1ff,%.1ff,%.1ff},{0.0f,%.1ff,0.0f}},\n",
+-                       index, lbl_1_bss_750[index].position.x,
+-                       lbl_1_bss_750[index].position.y,
+-                       lbl_1_bss_750[index].position.z,
+-                       lbl_1_bss_750[index].rotation.y);
+-            }
+-        }
+-    }
+-}
+-
+-void fn_1_3D8C(s16 controllerIndex, s16 subjectIndex)
+-{
+-    f32 movementStep = 5.0f;
+-    s16 textX = 0x19;
+-    s16 textY = 0x1AE;
+-
+-    if (subjectIndex >= 0 && subjectIndex <= 1) {
+-        if ((lbl_802C0000[controllerIndex] & 0x400) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.z += movementStep;
+-            }
+-        } else if ((lbl_802C0008[controllerIndex] & 0x400) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -0xA) {
+-                lbl_1_bss_4F0[subjectIndex].position.z += movementStep;
+-            }
+-        }
+-        if ((lbl_802C0008[controllerIndex] & 0x100) != 0) {
+-            lbl_1_bss_4F0[subjectIndex].rotation.y += 9e+01f;
+-        }
+-        if ((lbl_802C0008[controllerIndex] & 0x200) != 0) {
+-            lbl_1_bss_4F0[subjectIndex].rotation.y -= 9e+01f;
+-        }
+-        print8(textX, textY, 1.5f,
+-               "OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-               subjectIndex, lbl_1_bss_4F0[subjectIndex].position.x,
+-               lbl_1_bss_4F0[subjectIndex].position.y,
+-               lbl_1_bss_4F0[subjectIndex].position.z,
+-               lbl_1_bss_4F0[subjectIndex].rotation.y);
+-        return;
+-    }
+-
+-    {
+-        if ((lbl_802C0000[controllerIndex] & 0x400) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 0xA) {
+-                lbl_1_bss_750[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -0xA) {
+-                lbl_1_bss_750[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 0xA) {
+-                lbl_1_bss_750[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -0xA) {
+-                lbl_1_bss_750[subjectIndex].position.z += movementStep;
+-            }
+-        } else if ((lbl_802C0008[controllerIndex] & 0x400) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 0xA) {
+-                lbl_1_bss_750[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -0xA) {
+-                lbl_1_bss_750[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 0xA) {
+-                lbl_1_bss_750[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -0xA) {
+-                lbl_1_bss_750[subjectIndex].position.z += movementStep;
+-            }
+-        }
+-        if ((lbl_802C0008[controllerIndex] & 0x100) != 0) {
+-            lbl_1_bss_750[subjectIndex].rotation.y += 9e+01f;
+-        }
+-        if ((lbl_802C0008[controllerIndex] & 0x200) != 0) {
+-            lbl_1_bss_750[subjectIndex].rotation.y -= 9e+01f;
+-        }
+-        print8(textX, textY, 1.5f,
+-               "    OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-               subjectIndex, lbl_1_bss_750[subjectIndex].position.x,
+-               lbl_1_bss_750[subjectIndex].position.y,
+-               lbl_1_bss_750[subjectIndex].position.z,
+-               lbl_1_bss_750[subjectIndex].rotation.y);
+-    }
+-}
+@@ -998,1 +861,0 @@
+-        printf("ModelIntoLLight False model:%d light:%d\n", modelIndex, lightId);
+@@ -1294,1 +1157,1 @@
+-void fn_1_56E8(HU3D_MODEL *model, Mtx *viewMatrix) {
++void fn_1_56E8(HU3D_MODEL *hookModel, Mtx *viewMatrix) {
+@@ -1300,0 +1164,1 @@
++    (void)hookModel;

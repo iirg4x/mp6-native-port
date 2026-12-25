@@ -1,0 +1,7 @@
+--- a/include/REL/m611DLL/wandering_model.h
++++ b/include/REL/m611DLL/wandering_model.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS
+@@ -31 +32 @@
+-extern ListRoot<WanderingModel> lbl_1_bss_18;
++extern ListRoot<WanderingModel> &lbl_1_bss_18;

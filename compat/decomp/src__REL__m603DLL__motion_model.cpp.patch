@@ -1,0 +1,5 @@
+--- a/src/REL/m603DLL/motion_model.cpp
++++ b/src/REL/m603DLL/motion_model.cpp
+@@ -16 +16 @@
+-ListRoot<MotionModel> lbl_1_bss_A70;
++MP6_REL_OBJECT(ListRoot<MotionModel>, lbl_1_bss_A70);

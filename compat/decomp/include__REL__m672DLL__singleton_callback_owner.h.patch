@@ -1,0 +1,4 @@
+--- a/include/REL/m672DLL/singleton_callback_owner.h
++++ b/include/REL/m672DLL/singleton_callback_owner.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,11 @@
+--- a/include/REL/framework/frame_durations.h
++++ b/include/REL/framework/frame_durations.h
+@@ -8,3 +8,5 @@
+-static int twoSeconds = secondsToFrames(2L);
+-static int threeAndHalfSecondsA = (int)secondsToFrames(3.5);
+-static int threeAndHalfSecondsB = (int)secondsToFrames(3.5);
++/* PC: the conversions written out as constants, so each copy is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++static int twoSeconds = (60 * 2L);
++static int threeAndHalfSecondsA = (int)(60 * 3.5);
++static int threeAndHalfSecondsB = (int)(60 * 3.5);

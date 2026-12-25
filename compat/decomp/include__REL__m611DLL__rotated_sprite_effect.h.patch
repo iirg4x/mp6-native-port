@@ -1,0 +1,4 @@
+--- a/include/REL/m611DLL/rotated_sprite_effect.h
++++ b/include/REL/m611DLL/rotated_sprite_effect.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS

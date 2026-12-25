@@ -1,0 +1,79 @@
+--- a/src/board/masu.c
++++ b/src/board/masu.c
+@@ -2,0 +3,6 @@
++#include "be.h"
++#include "mp6_ambient_occlusion.h"
++#include "mp6_unlocked_fps.h"
++#include "mp6_boot.h"
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
++
+@@ -123,2 +129,2 @@
+-    (dst) = *(u16 *)(ptr); \
+-    (ptr) += sizeof(u16); \
++    (dst) = be16(ptr); /* native port: masu blob is big-endian disc data */ \
++    (ptr) = (u8 *)(ptr) + sizeof(u16); \
+@@ -128,2 +134,2 @@
+-    (dst) = *(u16 *)(ptr) + 1; \
+-    (ptr) += sizeof(u16); \
++    (dst) = be16(ptr) + 1; /* native port: big-endian link index */ \
++    (ptr) = (u8 *)(ptr) + sizeof(u16); \
+@@ -133,2 +139,2 @@
+-    (dst) = *(u32 *)(ptr); \
+-    (ptr) += sizeof(u32); \
++    (dst) = be32(ptr); /* native port: big-endian attribute word */ \
++    (ptr) = (u8 *)(ptr) + sizeof(u32); \
+@@ -138,1 +144,1 @@
+-    (dst) = *(s32 *)(data); \
++    (dst) = (s32)be32(data); /* native port: big-endian tile count */ \
+@@ -143,2 +149,4 @@
+-    memcpy(&(dst), (ptr), sizeof(HuVecF)); \
+-    (ptr) += sizeof(HuVecF); \
++    (dst).x = bef32((const u8 *)(ptr) + 0); /* native port: 3 big-endian floats */ \
++    (dst).y = bef32((const u8 *)(ptr) + 4); \
++    (dst).z = bef32((const u8 *)(ptr) + 8); \
++    (ptr) = (u8 *)(ptr) + sizeof(HuVecF); \
+@@ -354,0 +363,1 @@
++    int mp6StableSpaceDraw = FALSE;
+@@ -359,0 +369,10 @@
++    /* These matrices share one hook-model identity. Camera culling shifts
++     * their ordinals and snaps the whole space group while the terrain keeps
++     * interpolating. Keep membership stable during paced replay; the GPU
++     * still clips offscreen quads. Normal and free-run draws retain culling. */
++#ifndef MP6_HEADLESS_BUILD
++    mp6StableSpaceDraw = mp6_unlocked_fps_enabled()
++        && mp6_tick_interpolation_possible();
++#endif
++
++    mp6_ao_decals(Hu3DCameraNo, FALSE);
+@@ -407,1 +426,1 @@
+-        if (!mbCameraCullCheck(&pos, 200.0f)) {
++        if (!mp6StableSpaceDraw && !mbCameraCullCheck(&pos, 200.0f)) {
+@@ -459,0 +479,1 @@
++    mp6_ao_decals(Hu3DCameraNo, TRUE);
+@@ -475,1 +495,1 @@
+-        if (!mbCameraCullCheck(&pos, 200.0f)) {
++        if (!mp6StableSpaceDraw && !mbCameraCullCheck(&pos, 200.0f)) {
+@@ -868,0 +889,2 @@
++#define mp6_test_hatena_masu(playerNo, id) (id)
++
+@@ -884,1 +906,1 @@
+-        switch (mbMasuTypeGet(id)) {
++        switch (mp6_test_masu_type(mbMasuTypeGet(id))) {
+@@ -901,1 +923,1 @@
+-                result = ev_MasuHatena(playerNo, id);
++                result = ev_MasuHatena(playerNo, mp6_test_hatena_masu(playerNo, id));
+@@ -982,0 +1005,4 @@
++        /* [MP6] Quick Party: each board hook call is one board event (its
++         * timed challenges and what to watch around them keep normal
++         * speed, include/mp6_mods.h). */
++        mp6_quick_play_event_begin(playerNo);
+@@ -983,0 +1010,1 @@
++        mp6_quick_play_event_end();
+@@ -1020,0 +1048,1 @@
++        mp6_quick_play_event_begin(playerNo);
+@@ -1021,0 +1050,1 @@
++        mp6_quick_play_event_end();
+@@ -1056,0 +1086,1 @@
++        mp6_quick_play_event_begin(playerNo);
+@@ -1057,0 +1088,1 @@
++        mp6_quick_play_event_end();

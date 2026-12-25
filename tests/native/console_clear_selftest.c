@@ -19,7 +19,8 @@ int main(void) {
         if (i != MP6_CONSOLE_PANEL_NONE) assert(mp6_console_overlay(i));
     }
     assert(mp6_console_overlay_count() == MP6_CONSOLE_PANEL_COUNT - 1);
-    assert(strcmp(matches[MP6_CONSOLE_PANEL_COUNT - 1], "board") == 0);
+    assert(strcmp(matches[MP6_CONSOLE_PANEL_BOARD], "board") == 0);
+    assert(strcmp(matches[MP6_CONSOLE_PANEL_PROFILER], "profiler") == 0);
     mp6_console_exec("stat none");
     assert(mp6_console_overlay_count() == 0);
     assert(mp6_console_complete("stat g", matches, MP6_CONSOLE_PANEL_COUNT, &start) == 2);
@@ -43,6 +44,11 @@ int main(void) {
     assert(mp6_console_overlay_count() == 1);
     mp6_console_exec("clear");
     mp6_console_close();
+    assert(!mp6_console_stats_armed());
+    mp6_console_exec("stat profiler");
+    assert(mp6_console_overlay(MP6_CONSOLE_PANEL_PROFILER) && mp6_console_stats_armed());
+    assert(!mp6_console_is_open() && !mp6_console_captures_input());
+    mp6_console_set_overlay(MP6_CONSOLE_PANEL_PROFILER, 0);
     assert(!mp6_console_stats_armed());
     puts("PASS: every stat command is completable and executable; clear resets output/overlays");
 }

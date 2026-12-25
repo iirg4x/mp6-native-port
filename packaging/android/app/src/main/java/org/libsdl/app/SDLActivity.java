@@ -18,7 +18,6 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
-import android.hardware.Sensor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -62,111 +61,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     private static final int SDL_MAJOR_VERSION = 3;
     private static final int SDL_MINOR_VERSION = 4;
     private static final int SDL_MICRO_VERSION = 10;
-/*
-    // Display InputType.SOURCE/CLASS of events and devices
-    //
-    // SDLActivity.debugSource(device.getSources(), "device[" + device.getName() + "]");
-    // SDLActivity.debugSource(event.getSource(), "event");
-    public static void debugSource(int sources, String prefix) {
-        int s = sources;
-        int s_copy = sources;
-        String cls = "";
-        String src = "";
-        int tst = 0;
-        int FLAG_TAINTED = 0x80000000;
 
-        if ((s & InputDevice.SOURCE_CLASS_BUTTON) != 0)     cls += " BUTTON";
-        if ((s & InputDevice.SOURCE_CLASS_JOYSTICK) != 0)   cls += " JOYSTICK";
-        if ((s & InputDevice.SOURCE_CLASS_POINTER) != 0)    cls += " POINTER";
-        if ((s & InputDevice.SOURCE_CLASS_POSITION) != 0)   cls += " POSITION";
-        if ((s & InputDevice.SOURCE_CLASS_TRACKBALL) != 0)  cls += " TRACKBALL";
-
-
-        int s2 = s_copy & ~InputDevice.SOURCE_ANY; // keep class bits
-        s2 &= ~(  InputDevice.SOURCE_CLASS_BUTTON
-                | InputDevice.SOURCE_CLASS_JOYSTICK
-                | InputDevice.SOURCE_CLASS_POINTER
-                | InputDevice.SOURCE_CLASS_POSITION
-                | InputDevice.SOURCE_CLASS_TRACKBALL);
-
-        if (s2 != 0) cls += "Some_Unknown";
-
-        s2 = s_copy & InputDevice.SOURCE_ANY; // keep source only, no class;
-
-        if (Build.VERSION.SDK_INT >= 23) {
-            tst = InputDevice.SOURCE_BLUETOOTH_STYLUS;
-            if ((s & tst) == tst) src += " BLUETOOTH_STYLUS";
-            s2 &= ~tst;
-        }
-
-        tst = InputDevice.SOURCE_DPAD;
-        if ((s & tst) == tst) src += " DPAD";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_GAMEPAD;
-        if ((s & tst) == tst) src += " GAMEPAD";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_HDMI;
-        if ((s & tst) == tst) src += " HDMI";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_JOYSTICK;
-        if ((s & tst) == tst) src += " JOYSTICK";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_KEYBOARD;
-        if ((s & tst) == tst) src += " KEYBOARD";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_MOUSE;
-        if ((s & tst) == tst) src += " MOUSE";
-        s2 &= ~tst;
-
-        if (Build.VERSION.SDK_INT >= 26) {
-            tst = InputDevice.SOURCE_MOUSE_RELATIVE;
-            if ((s & tst) == tst) src += " MOUSE_RELATIVE";
-            s2 &= ~tst;
-
-            tst = InputDevice.SOURCE_ROTARY_ENCODER;
-            if ((s & tst) == tst) src += " ROTARY_ENCODER";
-            s2 &= ~tst;
-        }
-        tst = InputDevice.SOURCE_STYLUS;
-        if ((s & tst) == tst) src += " STYLUS";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_TOUCHPAD;
-        if ((s & tst) == tst) src += " TOUCHPAD";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_TOUCHSCREEN;
-        if ((s & tst) == tst) src += " TOUCHSCREEN";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_TOUCH_NAVIGATION;
-        if ((s & tst) == tst) src += " TOUCH_NAVIGATION";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_TRACKBALL;
-        if ((s & tst) == tst) src += " TRACKBALL";
-        s2 &= ~tst;
-
-        tst = InputDevice.SOURCE_ANY;
-        if ((s & tst) == tst) src += " ANY";
-        s2 &= ~tst;
-
-        if (s == FLAG_TAINTED) src += " FLAG_TAINTED";
-        s2 &= ~FLAG_TAINTED;
-
-        if (s2 != 0) src += " Some_Unknown";
-
-        Log.v(TAG, prefix + "int=" + s_copy + " CLASS={" + cls + " } source(s):" + src);
-    }
-*/
-
-    public static boolean mIsResumedCalled, mHasFocus;
-    public static final boolean mHasMultiWindow = (Build.VERSION.SDK_INT >= 24  /* Android 7.0 (N) */);
+    public static boolean mIsResumedCalled;
 
     // Cursor types
     // private static final int SDL_SYSTEM_CURSOR_NONE = -1;
@@ -212,11 +108,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     public static boolean mBrokenLibraries = true;
 
     // Main components
-    protected static SDLActivity mSingleton;
+    protected static volatile SDLActivity mSingleton;
     protected static SDLSurface mSurface;
     protected static SDLDummyEdit mTextEdit;
-    protected static ViewGroup mLayout;
-    protected static SDLClipboardHandler mClipboardHandler;
+    private ViewGroup mLayout;
+    private static volatile SDLClipboardHandler mClipboardHandler;
+    private volatile boolean shuttingDown;
     protected static Hashtable<Integer, PointerIcon> mCursors;
     protected static int mLastCursorID;
     protected static SDLGenericMotionListener_API14 mMotionListener;
@@ -233,12 +130,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         if (mMotionListener == null) {
             if (Build.VERSION.SDK_INT >= 29 /* Android 10 (Q) */) {
                 mMotionListener = new SDLGenericMotionListener_API29();
-            } else if (Build.VERSION.SDK_INT >= 26 /* Android 8.0 (O) */) {
-                mMotionListener = new SDLGenericMotionListener_API26();
-            } else if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-                mMotionListener = new SDLGenericMotionListener_API24();
             } else {
-                mMotionListener = new SDLGenericMotionListener_API14();
+                mMotionListener = new SDLGenericMotionListener_API26();
             }
         }
 
@@ -326,13 +219,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         mSingleton = null;
         mSurface = null;
         mTextEdit = null;
-        mLayout = null;
         mClipboardHandler = null;
         mCursors = new Hashtable<Integer, PointerIcon>();
         mLastCursorID = 0;
         mSDLThread = null;
+        mSDLMainFinished = false;
         mIsResumedCalled = false;
-        mHasFocus = true;
         mNextNativeState = NativeState.INIT;
         mCurrentNativeState = NativeState.INIT;
     }
@@ -466,11 +358,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         SDLActivity.onNativeRotationChanged(mCurrentRotation);
 
         try {
-            if (Build.VERSION.SDK_INT < 24 /* Android 7.0 (N) */) {
-                mCurrentLocale = getContext().getResources().getConfiguration().locale;
-            } else {
-                mCurrentLocale = getContext().getResources().getConfiguration().getLocales().get(0);
-            }
+            mCurrentLocale = getResources().getConfiguration().getLocales().get(0);
         } catch(Exception ignored) {
         }
 
@@ -530,10 +418,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         if (mHIDDeviceManager != null) {
             mHIDDeviceManager.setFrozen(true);
-        }        
-
-        if (!mHasMultiWindow) {
-            pauseNativeThread();
         }
     }
 
@@ -544,10 +428,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         if (mHIDDeviceManager != null) {
             mHIDDeviceManager.setFrozen(false);
-        }        
-
-        if (!mHasMultiWindow) {
-            resumeNativeThread();
         }
     }
 
@@ -555,18 +435,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected void onStop() {
         Log.v(TAG, "onStop()");
         super.onStop();
-        if (mHasMultiWindow) {
-            pauseNativeThread();
-        }
+        pauseNativeThread();
     }
 
     @Override
     protected void onStart() {
         Log.v(TAG, "onStart()");
         super.onStart();
-        if (mHasMultiWindow) {
-            resumeNativeThread();
-        }
+        resumeNativeThread();
     }
 
     public static int getNaturalOrientation() {
@@ -630,7 +506,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            return;
         }
 
-        mHasFocus = hasFocus;
         if (hasFocus) {
            mNextNativeState = NativeState.RESUMED;
            SDLActivity.getMotionListener().reclaimRelativeMouseModeIfNeeded();
@@ -640,10 +515,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         } else {
            nativeFocusChanged(false);
-           if (!mHasMultiWindow) {
-               mNextNativeState = NativeState.PAUSED;
-               SDLActivity.handleNativeState();
-           }
         }
     }
 
@@ -668,8 +539,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            return;
         }
 
-        if (mCurrentLocale == null || !mCurrentLocale.equals(newConfig.locale)) {
-            mCurrentLocale = newConfig.locale;
+        Locale nextLocale = newConfig.getLocales().get(0);
+        if (nextLocale != null && !nextLocale.equals(mCurrentLocale)) {
+            mCurrentLocale = nextLocale;
             SDLActivity.onNativeLocaleChanged();
         }
 
@@ -685,40 +557,66 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     @Override
     protected void onDestroy() {
-        Log.v(TAG, "onDestroy()");
+        if (mSingleton != this) {
+            super.onDestroy();
+            return;
+        }
 
+        shuttingDown = true;
+        commandHandler.removeCallbacksAndMessages(null);
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(rehideSystemUi);
+        decor.setOnSystemUiVisibilityChangeListener(null);
+        if (mSurface != null) mSurface.handlePause();
         if (mHIDDeviceManager != null) {
             HIDDeviceManager.release(mHIDDeviceManager);
             mHIDDeviceManager = null;
         }
-
-        SDLAudioManager.release(this);
-
-        if (SDLActivity.mBrokenLibraries) {
-           super.onDestroy();
-           return;
+        if (mClipboardHandler != null) {
+            mClipboardHandler.close();
+            mClipboardHandler = null;
         }
+        SDLAudioManager.unregisterAudioDeviceCallback();
 
-        if (SDLActivity.mSDLThread != null) {
-
-            // Send Quit event to "SDLThread" thread
-            SDLActivity.nativeSendQuit();
-
-            // Wait for "SDLThread" thread to end
+        Thread game = mSDLThread;
+        if (!mBrokenLibraries && game != null) {
+            nativeSendQuit();
             try {
-                // Use a timeout because:
-                // C SDLmain() thread might have started (mSDLThread.start() called)
-                // while the SDL_Init() might not have been called yet,
-                // and so the previous QUIT event will be discarded by SDL_Init() and app is running, not exiting.
-                SDLActivity.mSDLThread.join(1000);
-            } catch(Exception e) {
-                Log.v(TAG, "Problem stopping SDLThread: " + e);
+                // SDL_Init may discard a quit posted during startup.
+                game.join(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
-
-        SDLActivity.nativeQuit();
-
+        // Keep the JNI view/context alive until the last native call returns.
+        if (game == null || !game.isAlive()) releaseActivity();
         super.onDestroy();
+    }
+
+    private void releaseActivity() {
+        if (mSingleton != this) return;
+        if (mSurface != null) mSurface.getHolder().removeCallback(mSurface);
+        // nativeQuit destroys SDL's lifecycle locks and its asset manager.
+        // A timed-out join does not mean the game is done using either.
+        if (!mBrokenLibraries) nativeQuit();
+        mSurface = null;
+        mTextEdit = null;
+        mLayout = null;
+        mCursors = null;
+        mMotionListener = null;
+        mFileDialogState = null;
+        mSDLThread = null;
+        SDL.setContext(null);
+        mSingleton = null;
+    }
+
+    // Runs on the UI thread, including when onDestroy timed out waiting.
+    void mainFinished(Thread game) {
+        if (mSingleton != this || mSDLThread != game) return;
+        mSDLThread = null;
+        mSDLMainFinished = true;
+        if (shuttingDown) releaseActivity();
+        else if (!isFinishing()) finish();
     }
 
     @Override
@@ -829,6 +727,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     /* Transition to next state */
     public static void handleNativeState() {
 
+        if (mSingleton == null || mSingleton.shuttingDown || mSDLMainFinished) return;
         if (mNextNativeState == mCurrentNativeState) {
             // Already in same state, discard.
             return;
@@ -855,16 +754,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // Try a transition to resumed state
         if (mNextNativeState == NativeState.RESUMED) {
-            if (mSurface.mIsSurfaceReady && (mHasFocus || mHasMultiWindow) && mIsResumedCalled) {
+            if (mSurface != null && mSurface.mIsSurfaceReady && mIsResumedCalled) {
                 if (mSDLThread == null) {
                     // This is the entry point to the C app.
-                    // Start up the C app thread and enable sensor input for the first time
-                    // FIXME: Why aren't we enabling sensor input at start?
-
-                    // MP6: the ONE other
-                    // deliberate delta from stock SDL3 Java glue (see
-                    // SDLSurface.java's auroraNativeSetSurfaceReady hook for
-                    // the first): give the SDL thread an explicit 32MB stack.
+                    // Keep the explicit 32 MB SDL thread stack for the native game.
                     // The ENTIRE game runs on this thread (nativeRunMain ->
                     // mp6_android_main -> GameMain), compiled -O0 like every
                     // decomp TU, and the region is shared with ART's Java
@@ -879,7 +772,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     // aurora patch 0011). 32MB is address space, not memory
                     // (commit-on-touch).
                     mSDLThread = new Thread(null, new SDLMain(), "SDLThread", 32 * 1024 * 1024);
-                    mSurface.enableSensor(Sensor.TYPE_ACCELEROMETER, true);
                     mSDLThread.start();
 
                     // No nativeResume(), don't signal Android_ResumeSem
@@ -1011,6 +903,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     // Send a message from the SDLMain thread
     protected boolean sendCommand(int command, Object data) {
+        if (shuttingDown) return false;
         Message msg = commandHandler.obtainMessage();
         msg.arg1 = command;
         msg.obj = data;
@@ -1243,17 +1136,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      */
     public static boolean supportsRelativeMouse()
     {
-        // DeX mode in Samsung Experience 9.0 and earlier doesn't support relative mice properly under
-        // Android 7 APIs, and simply returns no data under Android 8 APIs.
-        //
-        // This is fixed in Samsung Experience 9.5, which corresponds to Android 8.1.0, and
-        // thus SDK version 27.  If we are in DeX mode and not API 27 or higher, as a result,
-        // we should stick to relative mode.
-        //
-        if (Build.VERSION.SDK_INT < 27 /* Android 8.1 (O_MR1) */ && isDeXMode()) {
-            return false;
-        }
-
         return SDLActivity.getMotionListener().supportsRelativeMouse();
     }
 
@@ -1360,9 +1242,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static boolean isDeXMode() {
-        if (Build.VERSION.SDK_INT < 24 /* Android 7.0 (N) */) {
-            return false;
-        }
         try {
             final Configuration config = getContext().getResources().getConfiguration();
             final Class<?> configClass = config.getClass();
@@ -1406,7 +1285,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     // This method is called by SDLControllerManager's API 26 Generic Motion Handler.
     public static View getContentView() {
-        return mLayout;
+        SDLActivity owner = mSingleton;
+        return owner == null || owner.shuttingDown ? null : owner.mLayout;
     }
 
     static class ShowTextInputTask implements Runnable {
@@ -1438,6 +1318,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         @Override
         public void run() {
+            SDLActivity owner = mSingleton;
+            if (owner == null || owner.shuttingDown || owner.mLayout == null) return;
             RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(w, h + HEIGHT_PADDING);
             params.leftMargin = x;
             params.topMargin = y;
@@ -1445,7 +1327,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             if (mTextEdit == null) {
                 mTextEdit = new SDLDummyEdit(getContext());
 
-                mLayout.addView(mTextEdit, params);
+                owner.mLayout.addView(mTextEdit, params);
             } else {
                 mTextEdit.setLayoutParams(params);
             }
@@ -1468,7 +1350,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      */
     public static boolean showTextInput(int input_type, int x, int y, int w, int h) {
         // Transfer the task to the main thread as a Runnable
-        return mSingleton.commandHandler.post(new ShowTextInputTask(input_type, x, y, w, h));
+        SDLActivity owner = mSingleton;
+        return owner != null && !owner.shuttingDown &&
+                owner.commandHandler.post(new ShowTextInputTask(input_type, x, y, w, h));
     }
 
     public static boolean isTextInputEvent(KeyEvent event) {
@@ -1815,21 +1699,24 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static boolean clipboardHasText() {
-        return mClipboardHandler.clipboardHasText();
+        SDLClipboardHandler clipboard = mClipboardHandler;
+        return clipboard != null && clipboard.clipboardHasText();
     }
 
     /**
      * This method is called by SDL using JNI.
      */
     public static String clipboardGetText() {
-        return mClipboardHandler.clipboardGetText();
+        SDLClipboardHandler clipboard = mClipboardHandler;
+        return clipboard == null ? null : clipboard.clipboardGetText();
     }
 
     /**
      * This method is called by SDL using JNI.
      */
     public static void clipboardSetText(String string) {
-        mClipboardHandler.clipboardSetText(string);
+        SDLClipboardHandler clipboard = mClipboardHandler;
+        if (clipboard != null) clipboard.clipboardSetText(string);
     }
 
     /**
@@ -1839,13 +1726,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         Bitmap bitmap = Bitmap.createBitmap(colors, width, height, Bitmap.Config.ARGB_8888);
         ++mLastCursorID;
 
-        if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-            try {
-                mCursors.put(mLastCursorID, PointerIcon.create(bitmap, hotSpotX, hotSpotY));
-            } catch (Exception e) {
-                return 0;
-            }
-        } else {
+        try {
+            mCursors.put(mLastCursorID, PointerIcon.create(bitmap, hotSpotX, hotSpotY));
+        } catch (Exception e) {
             return 0;
         }
         return mLastCursorID;
@@ -1855,11 +1738,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static void destroyCustomCursor(int cursorID) {
-        if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-            try {
-                mCursors.remove(cursorID);
-            } catch (Exception e) {
-            }
+        try {
+            mCursors.remove(cursorID);
+        } catch (Exception e) {
         }
         return;
     }
@@ -1869,13 +1750,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      */
     public static boolean setCustomCursor(int cursorID) {
 
-        if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-            try {
-                mSurface.setPointerIcon(mCursors.get(cursorID));
-            } catch (Exception e) {
-                return false;
-            }
-        } else {
+        try {
+            mSurface.setPointerIcon(mCursors.get(cursorID));
+        } catch (Exception e) {
             return false;
         }
         return true;
@@ -1948,12 +1825,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             cursor_type = 1014; //PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW;
             break;
         }
-        if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-            try {
-                mSurface.setPointerIcon(PointerIcon.getSystemIcon(getContext(), cursor_type));
-            } catch (Exception e) {
-                return false;
-            }
+        try {
+            mSurface.setPointerIcon(PointerIcon.getSystemIcon(getContext(), cursor_type));
+        } catch (Exception e) {
+            return false;
         }
         return true;
     }
@@ -1962,11 +1837,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static void requestPermission(String permission, int requestCode) {
-        if (Build.VERSION.SDK_INT < 23 /* Android 6.0 (M) */) {
-            nativePermissionResult(requestCode, true);
-            return;
-        }
-
         Activity activity = getContext();
         if (activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[]{permission}, requestCode);
@@ -2138,17 +2008,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static String getPreferredLocales() {
-        String result = "";
-        if (Build.VERSION.SDK_INT >= 24 /* Android 7 (N) */) {
-            LocaleList locales = LocaleList.getAdjustedDefault();
-            for (int i = 0; i < locales.size(); i++) {
-                if (i != 0) result += ",";
-                result += formatLocale(locales.get(i));
-            }
-        } else if (mCurrentLocale != null) {
-            result = formatLocale(mCurrentLocale);
+        LocaleList locales = LocaleList.getAdjustedDefault();
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < locales.size(); i++) {
+            if (i != 0) result.append(',');
+            result.append(formatLocale(locales.get(i)));
         }
-        return result;
+        return result.toString();
     }
 
     public static String formatLocale(Locale locale) {
@@ -2187,41 +2053,44 @@ class SDLMain implements Runnable {
             Log.v("SDL", "modify thread properties failed " + e.toString());
         }
 
+        SDLActivity owner = SDLActivity.mSingleton;
+        if (owner == null) return;
+        Thread game = Thread.currentThread();
         SDLActivity.nativeInitMainThread();
-        SDLActivity.mSingleton.main();
-        SDLActivity.nativeCleanupMainThread();
-
-        if (SDLActivity.mSingleton != null && !SDLActivity.mSingleton.isFinishing()) {
-            // Let's finish the Activity
-            SDLActivity.mSDLThread = null;
-            SDLActivity.mSDLMainFinished = true;
-            SDLActivity.mSingleton.finish();
-        }  // else: Activity is already being destroyed
-
+        try {
+            owner.main();
+        } finally {
+            SDLActivity.nativeCleanupMainThread();
+            owner.runOnUiThread(() -> owner.mainFinished(game));
+        }
     }
 }
 
 class SDLClipboardHandler implements
     ClipboardManager.OnPrimaryClipChangedListener {
 
-    protected ClipboardManager mClipMgr;
+    private final ClipboardManager mClipMgr;
+    private volatile boolean closed;
 
     SDLClipboardHandler() {
-       mClipMgr = (ClipboardManager) SDL.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-       mClipMgr.addPrimaryClipChangedListener(this);
+        mClipMgr = SDL.getContext().getSystemService(ClipboardManager.class);
+        if (mClipMgr != null) mClipMgr.addPrimaryClipChangedListener(this);
+    }
+
+    synchronized void close() {
+        if (closed) return;
+        closed = true;
+        if (mClipMgr != null) mClipMgr.removePrimaryClipChangedListener(this);
     }
 
     public boolean clipboardHasText() {
-        if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
-            return mClipMgr.hasPrimaryClip();
-        } else {
-            return mClipMgr.hasText();
-        }
+        return !closed && mClipMgr != null && mClipMgr.hasPrimaryClip();
     }
 
     public String clipboardGetText() {
+        if (closed || mClipMgr == null) return null;
         ClipData clip = mClipMgr.getPrimaryClip();
-        if (clip != null) {
+        if (clip != null && clip.getItemCount() > 0) {
             ClipData.Item item = clip.getItemAt(0);
             if (item != null) {
                 CharSequence text = item.getText();
@@ -2233,25 +2102,20 @@ class SDLClipboardHandler implements
         return null;
     }
 
-    public void clipboardSetText(String string) {
+    public synchronized void clipboardSetText(String string) {
+        if (closed || mClipMgr == null) return;
         mClipMgr.removePrimaryClipChangedListener(this);
-        if (string.isEmpty()) {
-            if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
-                mClipMgr.clearPrimaryClip();
-            } else {
-                ClipData clip = ClipData.newPlainText(null, "");
-                mClipMgr.setPrimaryClip(clip);
-            }
-        } else {
-            ClipData clip = ClipData.newPlainText(null, string);
-            mClipMgr.setPrimaryClip(clip);
+        try {
+            if (string == null || string.isEmpty()) mClipMgr.clearPrimaryClip();
+            else mClipMgr.setPrimaryClip(ClipData.newPlainText(null, string));
+        } finally {
+            if (!closed) mClipMgr.addPrimaryClipChangedListener(this);
         }
-        mClipMgr.addPrimaryClipChangedListener(this);
     }
 
     @Override
     public void onPrimaryClipChanged() {
-        SDLActivity.onNativeClipboardChanged();
+        if (!closed) SDLActivity.onNativeClipboardChanged();
     }
 }
 

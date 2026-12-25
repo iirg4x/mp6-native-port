@@ -1,0 +1,42 @@
+--- a/src/REL/m699Dll/system.c
++++ b/src/REL/m699Dll/system.c
+@@ -39,23 +38,0 @@
+-/* Camera object (lbl_1_bss_414): shadow settings, a callback and one entry per camera. */
+-typedef struct M699CameraEntry {
+-    s32 active, motion, model;
+-    OM_CAMERA_VIEW view, previousView;
+-    Vec position, up, target;
+-    float fov, nearPlane, farPlane, aspect;
+-    float viewportX, viewportY, viewportWidth, viewportHeight;
+-    float scissorX, scissorY, scissorWidth, scissorHeight;
+-    u8 unk_98[0x20]; /* No code names this field. */
+-} M699CameraEntry;
+-
+-typedef void (*M699CameraCallback)(OMOBJ *object, u32 camera, s32 index);
+-
+-typedef struct M699CameraWork {
+-    u32 cameras;
+-    float shadowRadius, shadowFov;
+-    Vec shadowDirection;
+-    GXColor shadowColor;
+-    M699CameraCallback callback;
+-    M699CameraEntry entries[16];
+-    u8 unk_BA0[8]; /* No code names this field. */
+-} M699CameraWork;
+-
+@@ -90,14 +67 @@
+-typedef struct CameraFitParams {
+-    Vec direction;
+-    Vec up;
+-    float fov;
+-    s32 width;
+-    s32 height;
+-    s32 marginX;
+-    s32 marginY;
+-} CameraFitParams;
+-
+-typedef struct CameraFitSphere {
+-    Vec center;
+-    float radius;
+-} CameraFitSphere;
++

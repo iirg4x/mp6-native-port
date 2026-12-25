@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single alpha mask for Android's themed icon. Keep all faces inside the safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:rotation="8">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M36,39 H58 Q64,39 64,45 V70 Q64,76 58,76 H36 Q30,76 30,70 V45 Q30,39 36,39 Z
+                M53,44 C44,46 36,54 36,62 C36,68 40.5,72 47,72
+                C53.3,72 58,67.8 58,61.7 C58,55.6 53.2,52.2 47.1,53.3
+                Q50.2,50.2 56,48.5 Z
+                M42.5,62 A4.5,4.5 0,1 0,51.5 62 A4.5,4.5 0,1 0,42.5 62 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M33,36 L45,28.5 Q47.5,27 51,27 H74 Q77,27 78.5,28.4 L64.5,37 Q62,36 58,36 Z
+                M44,33.3 a3.2,1.55 0,1 0,6.4 0 a3.2,1.55 0,1 0,-6.4 0
+                M53,31.6 a3.2,1.55 0,1 0,6.4 0 a3.2,1.55 0,1 0,-6.4 0
+                M62,30 a3.2,1.55 0,1 0,6.4 0 a3.2,1.55 0,1 0,-6.4 0" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M66.6,39.3 L80,31 Q81,32 81,35 V57 Q81,61 78,64 L66.4,74 Q67,72 67,69 V45 Q67,41.8 66.6,39.3 Z
+                M73,43 a2.5,4.3 16,1 0,5 0 a2.5,4.3 16,1 0,-5 0
+                M70,59 a2.5,4.3 16,1 0,5 0 a2.5,4.3 16,1 0,-5 0" />
+    </group>
+</vector>

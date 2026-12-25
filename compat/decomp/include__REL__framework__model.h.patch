@@ -1,0 +1,21 @@
+--- a/include/REL/framework/model.h
++++ b/include/REL/framework/model.h
+@@ -7,0 +8 @@
++#include "game/hu3d.h"
+@@ -10,3 +10,0 @@
+-struct Hu3DModel_s;
+-// The drawing callback of a hooked Hu3D model, as game/hu3d.h declares it.
+-typedef void (*HU3D_MODEL_HOOK)(struct Hu3DModel_s *modelP, Mtx *mtx);
+@@ -21,2 +18,0 @@
+-struct HsfObject_s;
+-
+@@ -26,0 +23 @@
++    MP6_REL_ALLOCATORS
+@@ -33,2 +30,2 @@
+-    void setAttribute(unsigned long attributes);
+-    void resetAttribute(unsigned long attributes);
++    void setAttribute(u32 attributes);
++    void resetAttribute(u32 attributes);
+@@ -79 +76 @@
+-    void setObjectAttribute(char *name, unsigned long attributes);
++    void setObjectAttribute(char *name, u32 attributes);

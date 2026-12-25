@@ -1,0 +1,7 @@
+--- a/src/REL/m634DLL/scene_event.cpp
++++ b/src/REL/m634DLL/scene_event.cpp
+@@ -11,2 +11,2 @@
+-    std::vector<GameObject *> firstCollection;
+-    std::vector<GameObject *> secondCollection;
++    RelVector<GameObject *> firstCollection;
++    RelVector<GameObject *> secondCollection;

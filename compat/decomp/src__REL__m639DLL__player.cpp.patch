@@ -1,0 +1,33 @@
+--- a/src/REL/m639DLL/player.cpp
++++ b/src/REL/m639DLL/player.cpp
+@@ -104 +104 @@
+-    std::vector<Player *> actors;
++    RelVector<Player *> actors;
+@@ -127 +127 @@
+-    std::vector<Player *> actors;
++    RelVector<Player *> actors;
+@@ -141 +141 @@
+-    std::vector<Player *> actors;
++    RelVector<Player *> actors;
+@@ -148,4 +148,4 @@
+-void fn_1_6444(std::vector<Player *> *actors)
+-{
+-    std::vector<GameObject *> first;
+-    std::vector<GameObject *> second;
++void fn_1_6444(RelVector<Player *> *actors)
++{
++    RelVector<GameObject *> first;
++    RelVector<GameObject *> second;
+@@ -163 +163 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -177,3 +177,3 @@
+-void fn_1_68D8(std::vector<Sphere> *spheres)
+-{
+-    std::vector<Player *> actors;
++void fn_1_68D8(RelVector<Sphere> *spheres)
++{
++    RelVector<Player *> actors;
+@@ -204 +204 @@
+-Player::Player(long value, long mode, long selector)
++Player::Player(s32 value, s32 mode, s32 selector)

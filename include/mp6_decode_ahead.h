@@ -31,18 +31,16 @@
 #ifndef MP6_DECODE_AHEAD_H
 #define MP6_DECODE_AHEAD_H
 
+#include "mp6_build.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* An archive's bytes, just read in full from the disc into game memory at
- * `base`. Anything that does not parse as an archive is ignored. */
-void mp6_decode_ahead_archive(const void *base, uint32_t length);
-
-/* The same for an archive read whole from disc file `disc` (an FST entry):
- * once that file has been seen, its archive is found without hashing. */
+/* An archive's bytes, just read whole from disc file `disc` (an FST entry)
+ * into game memory at `base`; anything that does not parse as an archive is
+ * ignored. Once that file has been seen, its archive is found without hashing. */
 void mp6_decode_ahead_disc_read(const void *base, uint32_t length, int32_t disc);
 
 /* Part of a known disc archive, [offset, offset + length), read into game
@@ -75,15 +73,10 @@ void mp6_decode_ahead_copy(void *dst, const void *src, uint32_t length, int stab
 /* From HuDecodeData: 1 when dst now holds the decoded file, else 0 and the
  * caller decodes as usual (then calls mp6_decode_ahead_verify). */
 int mp6_decode_ahead_take(const void *src, void *dst, uint32_t size, int32_t type);
-void mp6_decode_ahead_verify(const void *dst, uint32_t size);
+#define mp6_decode_ahead_verify(dst, size) ((void)0)
+#define mp6_decode_guard(dst, size, type, wrote, left) ((void)0)
 
-/* MP6_DECODE_GUARD=1: log every decompression (type, destination range,
- * bytes written vs expected, leftover size counter, checksum) to catch heap
- * stomps and run-to-run differences; no output and one cached getenv when
- * unset. `wrote` is how far the decoder advanced (zlib does not). */
-void mp6_decode_guard(const void *dst, uint32_t size, int32_t type, long long wrote, uint32_t left);
-
-/* Once per game tick (diagnostic output only). */
+/* Advance the preflight cache epoch and periodically persist archive usage. */
 void mp6_decode_ahead_tick(void);
 
 #ifdef __cplusplus

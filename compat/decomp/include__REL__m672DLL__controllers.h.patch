@@ -1,0 +1,6 @@
+--- a/include/REL/m672DLL/controllers.h
++++ b/include/REL/m672DLL/controllers.h
+@@ -26,0 +27 @@
++    MP6_REL_ALLOCATORS
+@@ -42,0 +44 @@
++    MP6_REL_ALLOCATORS

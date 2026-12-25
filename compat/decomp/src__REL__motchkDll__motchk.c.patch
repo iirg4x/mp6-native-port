@@ -1,0 +1,40 @@
+--- a/src/REL/motchkDll/motchk.c
++++ b/src/REL/motchkDll/motchk.c
+@@ -151,0 +152,1 @@
++static BOOL PreviewMotionMissing(s16 characterId, s16 motionIndex);
+@@ -169,1 +170,5 @@
+-    Hu3DShadowCreate(10, 20, 2000);
++    /* Leave a clear border around airborne poses, including Waluigi at
++     * full reach. The grid clamps any clipped limb into a stripe. Keep
++     * the original texel density as the field of view grows. */
++    Hu3DShadowCreate(22.5f, 20, 2000);
++    Hu3DShadowSizeSet(448);
+@@ -175,1 +180,2 @@
+-    shadowTarget.x = shadowTarget.y = shadowTarget.z = 0;
++    shadowTarget.x = shadowTarget.z = 0;
++    shadowTarget.y = 85;
+@@ -237,1 +243,2 @@
+-        print8(16, 24, 2.0f, "%03d:%s", CharMotNo, MotNameTbl[CharMotNo]);
++        print8(16, 24, 2.0f, "%03d:%s", CharMotNo,
++            PreviewMotionMissing(CharNo, CharMotNo) ? "UNAVAILABLE" : MotNameTbl[CharMotNo]);
+@@ -254,0 +262,8 @@
++
++/* Toadette's slot for motion 343 is an empty HSF with no motion to bind.
++ * Keep the requested index so changing characters restores that motion. */
++static BOOL PreviewMotionMissing(s16 characterId, s16 motionIndex)
++{
++    return CharDirTbl[characterId] == (_kinopiko << 16) &&
++        motionIndex == MARIO_HSF_c000m1_343 - MARIO_HSF_c000m1_300;
++}
+@@ -262,0 +278,3 @@
++    if(PreviewMotionMissing(characterId, motionIndex)) {
++        motionIndex = 0;
++    }
+@@ -327,0 +346,3 @@
++    if(PreviewMotionMissing(characterId, motionIndex)) {
++        motionIndex = 0;
++    }
+@@ -467,0 +489,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

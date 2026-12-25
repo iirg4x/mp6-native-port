@@ -12,9 +12,9 @@ def compile_subject(folder, old_pointer=False):
     common = (SOURCE/'lib/gfx/common.cpp').read_text()
     pipeline = (SOURCE/'lib/gfx/pipeline_cache.cpp').read_text()
     start = common.index('static AuroraStats s_completedStats')
-    (folder/'stats_publication.inc').write_text(common[start:common.index('uint32_t g_drawCallCount',start)])
+    (folder/'stats_publication.inc').write_text(common[start:common.index('#endif',start)])
     start = pipeline.index('static std::atomic<uint32_t> queuedPipelines')
-    (folder/'stats_pipeline.inc').write_text(pipeline[start:pipeline.index('template <typename PipelineConfig>',start)])
+    (folder/'stats_pipeline.inc').write_text(pipeline[start:pipeline.index('#endif',start)])
     start = common.index('const AuroraStats* aurora_get_stats()')
     getter = common[start:common.index('float aurora_get_fps()',start)]
     if old_pointer:

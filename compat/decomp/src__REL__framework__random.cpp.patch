@@ -1,0 +1,8 @@
+--- a/src/REL/framework/random.cpp
++++ b/src/REL/framework/random.cpp
+@@ -4,0 +5,2 @@
++#include "mp6_build.h"
++#include <stdlib.h>
+@@ -7,1 +9,1 @@
+-static MersenneTwister randomGenerator;
++MP6_REL_OBJECT(MersenneTwister, randomGenerator);

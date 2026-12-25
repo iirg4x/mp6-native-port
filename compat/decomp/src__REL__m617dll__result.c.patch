@@ -1,0 +1,32 @@
+--- a/src/REL/m617dll/result.c
++++ b/src/REL/m617dll/result.c
+@@ -2,0 +3 @@
++#include "mp6_widescreen.h"
+@@ -50,0 +52 @@
++void fn_1_53AC(s16 useFirstStream, s16 fadeFrames);
+@@ -121,0 +124,19 @@
++
++/* Widescreen: the result light reaches only the floor tiles the 4:3 shot
++ * shows (the middle two of the back two rows); the others stay unlit black
++ * and the wider shot shows them at its sides. Light the whole 4x4 floor
++ * then. The result camera is not posed yet here, and the unseen tiles cost
++ * nothing to light. */
++static void mp6_m617_light_wide_floor(HU3D_LIGHTID lightId)
++{
++    s32 tile;
++
++    if (!mp6_widescreen_enabled() || mp6_widescreen_scale_factor() <= 1.0f) {
++        return;
++    }
++    for (tile = 0; tile < 16; tile++) {
++        if (tile != 1 && tile != 2 && tile != 5 && tile != 6) {
++            fn_1_3BB8(lbl_1_bss_E88[3 + tile].modelId, lightId);
++        }
++    }
++}
+@@ -238,2 +259 @@
+-                /* The light-removal sweep also visits slot 96, beyond the 96-entry model array. */
+-                for (lightIndex = 0; lightIndex <= 96; lightIndex++) {
++                for (lightIndex = 0; lightIndex < (int)(sizeof(lbl_1_bss_E88) / sizeof(lbl_1_bss_E88[0])); lightIndex++) {
+@@ -262,0 +283 @@
++            mp6_m617_light_wide_floor(light->localLightPoolId);

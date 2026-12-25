@@ -13,7 +13,8 @@ committed here:
 - `compat/aurora/base/` 0002-0089 (85 patches shared by every platform),
 - `compat/aurora/windows/` 0001-0010 (Windows and Android: immediate
   uncapped present, live AA, background QA, retained replay, render scale,
-  skip present, XeGTAO depth storage, release GPU diagnostics),
+  skip present, release GPU diagnostics; the XeGTAO depth-storage
+  experiment was removed again on 2026-11-07),
 - `compat/aurora/wasm/0001-emscripten-webgpu.patch` (web build). Its changes
   sit behind `EMSCRIPTEN` / `__EMSCRIPTEN__` guards. One change it made for
   every platform, the `array<vec4u, 3>` uniform layout that Safari requires,

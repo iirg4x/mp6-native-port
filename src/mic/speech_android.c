@@ -13,6 +13,7 @@
  * mp6_mic_host_pump on the main loop's real thread stack, classes come from
  * the activity's class loader, and every Java exception is cleared. */
 
+#include "mp6_build.h"
 #include "mp6_mic.h"
 
 #ifdef __ANDROID__
@@ -37,7 +38,7 @@ static struct {
     jmethodID available, start, finish, stop;
 } g_jni;
 
-static volatile int g_permission; /* 0 unknown/pending, 1 granted, -1 denied */
+static _Atomic int g_permission; /* 0 unknown/pending, 1 granted, -1 denied */
 static int g_permissionAsked;
 static int g_pending;             /* a start waits for the permission answer */
 static int g_pendingContinuous;
@@ -48,9 +49,6 @@ static int g_availableCache = -1;
 static int speech_clear(JNIEnv *env, const char *where)
 {
     if ((*env)->ExceptionCheck(env)) {
-        printf("[MIC] Java exception in %s (cleared)\n", where);
-        fflush(stdout);
-        (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
         return 1;
     }
@@ -108,9 +106,9 @@ static int speech_jni(JNIEnv **outEnv)
 {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     *outEnv = env;
+    if (env == NULL) return 0;
     if (g_jni.ready != 0) return g_jni.ready == 1;
     g_jni.ready = -1;
-    if (env == NULL) return 0;
     {
         static const JNINativeMethod natives[] = {
             { "nativeResult", "([Ljava/lang/String;[FZ)V", (void *)native_result },
@@ -138,7 +136,8 @@ static int speech_jni(JNIEnv **outEnv)
         (*env)->DeleteLocalRef(env, loader);
         (*env)->DeleteLocalRef(env, loaderClass);
         if (speech_clear(env, "loadClass(Mp6Speech)") || cls == NULL) return 0;
-        if ((*env)->RegisterNatives(env, cls, natives, 3) != 0 || speech_clear(env, "RegisterNatives")) {
+        const jint registered = (*env)->RegisterNatives(env, cls, natives, 3);
+        if (speech_clear(env, "RegisterNatives") || registered != 0) {
             (*env)->DeleteLocalRef(env, cls);
             return 0;
         }
@@ -153,6 +152,7 @@ static int speech_jni(JNIEnv **outEnv)
         }
         g_jni.cls = (jclass)(*env)->NewGlobalRef(env, cls);
         (*env)->DeleteLocalRef(env, cls);
+        if (speech_clear(env, "NewGlobalRef") || !g_jni.cls) return 0;
         g_jni.ready = 1;
     }
     return 1;
@@ -168,8 +168,6 @@ int mp6_mic_backend_available(void)
             g_availableCache = (*env)->CallStaticBooleanMethod(env, g_jni.cls, g_jni.available) ? 1 : 0;
             if (speech_clear(env, "Mp6Speech.available")) g_availableCache = 0;
         }
-        printf("[MIC] Android speech recognizer: %s\n", g_availableCache ? "available" : "not available");
-        fflush(stdout);
     }
     return g_availableCache;
 }
@@ -180,24 +178,33 @@ static void SDLCALL permission_answer(void *userdata, const char *permission, bo
     g_permission = granted ? 1 : -1;
 }
 
-static void speech_java_start(void)
+/* A failed binding or Java call must still complete the pending answer.
+ * Keep the references in a local frame even on a partially built word list. */
+static int speech_java_start(void)
 {
     JNIEnv *env;
-    jobjectArray array;
-    jclass stringClass;
-    int i;
-    if (!speech_jni(&env)) return;
-    stringClass = (*env)->FindClass(env, "java/lang/String");
-    array = (*env)->NewObjectArray(env, g_pendingCount, stringClass, NULL);
-    for (i = 0; array != NULL && i < g_pendingCount; i++) {
-        jstring s = (*env)->NewStringUTF(env, g_pendingPhrase[i]);
-        (*env)->SetObjectArrayElement(env, array, i, s);
-        (*env)->DeleteLocalRef(env, s);
+    if (!speech_jni(&env)) return 0;
+    if ((*env)->PushLocalFrame(env, 4) != 0) {
+        speech_clear(env, "PushLocalFrame");
+        return 0;
+    }
+    int started = 0;
+    jclass stringClass = (*env)->FindClass(env, "java/lang/String");
+    if (speech_clear(env, "FindClass(String)") || !stringClass) goto done;
+    jobjectArray array = (*env)->NewObjectArray(env, g_pendingCount, stringClass, NULL);
+    if (speech_clear(env, "NewObjectArray") || !array) goto done;
+    for (int i = 0; i < g_pendingCount; i++) {
+        jstring phrase = (*env)->NewStringUTF(env, g_pendingPhrase[i]);
+        if (speech_clear(env, "NewStringUTF") || !phrase) goto done;
+        (*env)->SetObjectArrayElement(env, array, i, phrase);
+        (*env)->DeleteLocalRef(env, phrase);
+        if (speech_clear(env, "SetObjectArrayElement")) goto done;
     }
     (*env)->CallStaticVoidMethod(env, g_jni.cls, g_jni.start, array, (jboolean)(g_pendingContinuous != 0));
-    speech_clear(env, "Mp6Speech.start");
-    if (array != NULL) (*env)->DeleteLocalRef(env, array);
-    if (stringClass != NULL) (*env)->DeleteLocalRef(env, stringClass);
+    started = !speech_clear(env, "Mp6Speech.start");
+done:
+    (*env)->PopLocalFrame(env, NULL);
+    return started;
 }
 
 int mp6_mic_backend_start(const char *const *phrases, int count, int continuous)
@@ -213,8 +220,6 @@ int mp6_mic_backend_start(const char *const *phrases, int count, int continuous)
     }
     if (g_permission == 0 && !g_permissionAsked) {
         g_permissionAsked = 1;
-        printf("[MIC] asking for the microphone permission\n");
-        fflush(stdout);
         if (!SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", permission_answer, NULL)) {
             g_permission = -1;
         }
@@ -231,9 +236,11 @@ void mp6_mic_backend_finish(void)
         mp6_mic_post_result(NULL, NULL, 0, 1);
         return;
     }
-    if (!speech_jni(&env)) return;
-    (*env)->CallStaticVoidMethod(env, g_jni.cls, g_jni.finish);
-    speech_clear(env, "Mp6Speech.finish");
+    if (speech_jni(&env)) {
+        (*env)->CallStaticVoidMethod(env, g_jni.cls, g_jni.finish);
+        if (!speech_clear(env, "Mp6Speech.finish")) return;
+    }
+    mp6_mic_post_result(NULL, NULL, 0, 1);
 }
 
 void mp6_mic_backend_stop(void)
@@ -250,7 +257,7 @@ void mp6_mic_backend_poll(void)
     if (!g_pending) return;
     if (g_permission > 0) {
         g_pending = 0;
-        speech_java_start();
+        if (!speech_java_start()) mp6_mic_post_result(NULL, NULL, 0, 1);
     } else if (g_permission < 0) {
         g_pending = 0;
         mp6_mic_post_error("Microphone permission is off for Starlit Party");

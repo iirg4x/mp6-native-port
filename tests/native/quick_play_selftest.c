@@ -1,6 +1,6 @@
-/* Quick Party store and per-tick speed policy (src/os/quick_play.c), linked
+/* Quick Party store and per-tick speed policy (src/mods/quick_play.c), linked
  * against stand-ins for the game symbols it reads. */
-#include "mp6_quick_play.h"
+#include "mp6_mods.h"
 
 #include "dolphin.h"
 #include "game/object.h"
@@ -35,8 +35,12 @@ int main(void)
     CHECK(mp6_quick_play_tick_factor() == 1);
 
     /* The published setting, clamped. */
-    mp6_quick_play_set_speed(9);
-    CHECK(mp6_quick_play_speed() == MP6_QUICK_PLAY_MAX);
+    mp6_quick_play_set_speed(99);
+    CHECK(mp6_quick_play_speed() == MP6_QUICK_PLAY_MAX && MP6_QUICK_PLAY_MAX == 10);
+    mp6_quick_play_set_speed(10);
+    CHECK(mp6_quick_play_speed() == 10);
+    mp6_quick_play_set_speed(-5);
+    CHECK(mp6_quick_play_speed() == MP6_QUICK_PLAY_OFF);
     mp6_quick_play_set_speed(3);
     CHECK(mp6_quick_play_skip_intro());
 
@@ -142,6 +146,12 @@ int main(void)
     CHECK(mp6_quick_play_tick_factor() == 1);
     CHECK(mp6_quick_play_tick_factor() == 1);
     CHECK(mp6_quick_play_tick_factor() == 3);
+
+    /* Jingles do not hold a sped-up board; a held tick waits as usual. */
+    CHECK(mp6_quick_play_tick_factor() == 3 && mp6_quick_play_skip_jingle_wait());
+    mp6_quick_play_hold("dice block");
+    CHECK(mp6_quick_play_tick_factor() == 1 && !mp6_quick_play_skip_jingle_wait());
+    CHECK(mp6_quick_play_tick_factor() == 1);
 
     /* Off the board a countdown (a minigame's) changes nothing. */
     omcurovl = DLL_m601dll;

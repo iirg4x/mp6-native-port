@@ -1,0 +1,7 @@
+--- a/src/REL/m605DLL/board_view.cpp
++++ b/src/REL/m605DLL/board_view.cpp
+@@ -24,0 +25 @@
++    MP6_REL_ALLOCATORS
+@@ -180,2 +180,0 @@
+-
+-template <> GameObjectManager *MinigameSingleton<GameObjectManager>::self = 0;

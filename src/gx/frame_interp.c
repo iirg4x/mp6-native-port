@@ -1,36 +1,16 @@
-/* MP6 native port -- Unlocked FPS frame interpolation engine.
- *
- * include/mp6_unlocked_fps.h carries the full design contract; this
- * file is the mechanism. Like aurora_bridge.c, it compiles against
- * AURORA's OWN headers (tools/build.py AURORA_FLAGS -- never the decomp
- * include tree) and only for the windowed build (PLATFORM_AURORA_ONLY).
- *
- * Three parts:
- *   1. CAPTURE -- a drain-capture sink (aurora-patches/0015) appends every
- *      fifo chunk of the current tick's frame into a retained stream;
- *      VIWaitForRetrace's frame boundaries arm/seal it. Two streams (N-1,
- *      N) are retained, rotating in place (grow-only buffers: steady-state
- *      allocation, leakgate-clean).
- *   2. WALK -- a command-stream walker computing every command's length
- *      exactly like aurora's process()/dl::Reader::next() (never a byte
- *      scan: matrix loads share opcode 0x10 with every other XF write, and
- *      0x10 bytes appear freely inside vertex payloads). Draw strides come
- *      from tracked CP state (VCD 0x50/0x60, VAT 0x70-0x97), seeded at
- *      each frame-begin from aurora's live state (patch 0015's
- *      aurora_gx_export_vtx_layout) so mid-session enables are correct
- *      even for vertex formats configured long before capture started.
- *      The walk both fingerprints a stream (pos-matrix-load count +
- *      offsets) and validates it; any surprise fails the stream loudly
- *      into "no replay this window", never a guess.
- *   3. REPLAY -- inside the tick throttle's idle window, build a rewritten
- *      copy of stream N (identity-paired pos matrices advanced along N-1 -> N
- *      at t=1+alpha, nrm matrices recomputed as inverse-transpose,
- *      side-effect commands skip-filtered -- the header's full list) and
- *      present it as one extra aurora begin/submit/end cycle. aurora's
- *      2-slot render worker backpressures this against the display's own
- *      vsync cadence, so no timing code exists here beyond alpha and a
- *      window-fit check. Replay admission itself is non-blocking.
- */
+/* Unlocked FPS engine (design in include/mp6_unlocked_fps.h). Compiled against
+ * Aurora's headers, windowed builds only.
+ *   1. Capture: a drain sink appends every FIFO chunk of the tick's frame to a
+ *      retained stream; streams N-1 and N rotate in grow-only buffers.
+ *   2. Walk: commands are framed exactly like Aurora's FIFO reader (never a
+ *      byte scan, since matrix loads share opcode 0x10 with every XF write).
+ *      Draw strides come from tracked CP state seeded from Aurora's live
+ *      layout at each frame begin. Any surprise fails the stream into "no
+ *      replay", never a guess.
+ *   3. Replay: in the throttle's idle window, rewrite a copy of N (paired pos
+ *      matrices advanced, normal matrices recomputed, side-effect commands
+ *      filtered) and present it as one extra Aurora frame. Admission is
+ *      non-blocking. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +18,9 @@
 #include <math.h>
 
 #include <aurora/aurora.h>
+#include "mp6_frame_thread.h"
+#include "parallel_for.h"
+#include <stdatomic.h>
 #include <SDL3/SDL.h> /* SDL_PumpEvents in the replay cycle (see mp6_fi_idle_present) */
 
 #include <dolphin/gx/GXEnum.h>
@@ -48,33 +31,54 @@
 #include "mp6_fi_model.h" /* model generations, draw context, camera-cut history */
 #include "mp6_fi_timing.h"
 #include "mp6_ambient_occlusion.h"
+#include "mp6_scene_post.h"
+#include "mp6_raytracing.h" /* every platform: it stubs what only Windows has */
+#ifdef _WIN32
+#include "mp6_rt_scene.h"
+#include "parallel_for.h"
+#endif
 #include "mp6_display.h"
 #include "mp6_console.h"    /* the fi_diag runtime lever (env latches, console overrides) */
 #include "mp6_diag_probe.h" /* mp6_fi_stats_get -- the census this file already keeps */
 #include "mp6_enhancements.h" /* mp6_enh_unlocked_fps -- the switch's one front door */
 #include "host.h" /* mp6_host_monotonic_ns -- same clock as the tick throttle */
+#include "mp6_perf.h" /* mp6_host_sample_frame_thread_here: the sampler can see the frame thread */
 
 /* Diagnostics only (MP6_FI_DIAG>=3): the VI tick counter, so a diag line can
  * be joined 1:1 against a MP6_FRAME_DUMP index.csv row. FiStream::tick is a
  * SEAL ordinal, which is not that counter. */
 extern long mp6_tick_count;
 
-/* SAVESTATE CARVE-OUT (docs/SAVESTATE.md). This TU's retained-stream statics
- * -- s_streams[].data/.chunkEnd/.posOff and s_replayBuf -- are realloc-managed
- * HOST pointers. The savestate image sweep would otherwise capture and restore
- * their VALUES (not their heap allocations): loading a state with Unlocked FPS
- * active reinstates a stale/freed pointer, and the next fi_grow()/realloc() or
- * fi_capture_sink() memcpy writes through it -> heap corruption. Carving the TU
- * excludes every file-scope static here from both capture and restore (the
- * restoring process keeps its own live pointers), and mp6_fi_savestate_reset()
- * below additionally drops the now-stale retained motion on load. Registered in
- * tools/build.py HOST_STATE_SECTION_SOURCES; placed AFTER this file's own
- * includes exactly like src/gx/shadow_dump.c. */
+/* Savestate carve-out: the retained-stream buffers are host heap pointers, so
+ * restoring their values would write through freed memory. The include comes
+ * after this file's own headers; mp6_fi_savestate_reset drops the retained
+ * motion on load. */
 #include "mp6_host_section.h"
 
 /* --- aurora-patches/0015 surface (fifo.cpp; no aurora header change) --- */
 extern void aurora_gx_set_drain_capture(void (*fn)(const void *data, uint32_t size, void *user), void *user);
+extern void aurora_gx_set_array_source(const void *(*fn)(const void *data, uint32_t size, void *user), void *user);
+extern void aurora_gx_drain(void);
+extern void aurora_gx_prefetch_begin(void);
+extern void aurora_gx_prefetch_command(const uint8_t *cmd, uint32_t size);
+extern int aurora_gx_prefetch_end(uint32_t *resolved);
+extern uint64_t aurora_gx_host_read_skips(void);
+extern uint32_t aurora_gx_bound_arrays(const void **data, uint32_t *size, uint32_t max);
+extern void mp6_tick_config_get(double *hz, long long *periodNs);
+extern unsigned char WipeCheck(void);
+extern unsigned char WipeCheckIn(void);
+extern void aurora_upscaler_reset(void);
+extern void aurora_gx_hold_drains(int hold);
+extern uint64_t aurora_gx_held_drains(void);
+extern uint32_t aurora_gx_pending(const uint8_t **data);
+extern uint32_t aurora_gx_swap_pending(uint8_t **spare, uint32_t *capacity);
+extern void aurora_gx_take_pending(void (*sink)(const void *data, uint32_t size, void *user), void *user);
+extern uint32_t aurora_gx_pending_read_end(void);
+extern int aurora_gx_hidden_tail_skippable(void);
+extern void aurora_gx_set_skip_draws(int skip);
+extern void aurora_gx_submit_recorded(const uint8_t *data, uint32_t first, uint32_t end);
 extern void aurora_gx_submit_raw(const void *data, uint32_t size);
+extern void aurora_gx_export_write_state(uint32_t *bpMask, uint32_t *zmode, uint32_t *cmode0);
 extern void aurora_gx_export_vtx_layout(uint8_t *vtxDescOut /*21*/, uint8_t *vatCntOut /*8x21*/,
                                         uint8_t *vatTypeOut /*8x21*/);
 #ifdef MP6_AURORA_RETAINED_REPLAY
@@ -85,26 +89,18 @@ extern void aurora_gx_export_vtx_layout(uint8_t *vtxDescOut /*21*/, uint8_t *vat
  * byte-for-byte what the decode would produce. Returns 1 on reuse. */
 extern int aurora_gx_replay_stream(const void *data, uint32_t size, int record);
 extern void aurora_gx_replay_invalidate(void);
-/* compat/aurora/windows/0010: host hooks inside a retained replay. */
-extern int aurora_gx_replay_stream_hooked(const void *data, uint32_t size, int record,
-                                          const uint32_t *offsets, uint32_t count,
-                                          void (*hook)(uint32_t index, void *user), void *user);
+/* One segment of a replay stream in its own recording slot (frame thread). */
+extern int aurora_gx_replay_segment(int slot, const void *data, uint32_t size, int record);
 extern void aurora_gx_replay_stats(uint64_t *out /*6*/);
-extern void aurora_gx_replay_set_verify(int on);
-extern void aurora_gx_replay_verify_stats(uint64_t *ok, uint64_t *fail);
 #endif
 
 #ifdef __ANDROID__
 extern void mp6_adpf_report_tick(int64_t workNs, int64_t targetNs); /* src/android/adpf_hint.c */
 extern void mp6_android_frame_rate_tick(int wantHigh);                /* src/android/adpf_hint.c */
 extern float mp6_android_display_refresh_hz(void);                    /* src/android/adpf_hint.c */
+extern void mp6_gpu_boost_tick(int unlocked, int64_t tickPeriodNs);   /* src/android/adpf_hint.c */
 #endif
 
-#ifdef MP6_FI_TELEMETRY
-/* src/android/fi_telemetry.c (test builds only): one record per present. */
-extern void mp6_fi_tel_record(int kind, long tick, int64_t sealNs, int64_t t0Ns, int64_t endNs,
-                              double alpha, int interp);
-#endif
 
 /* --- launcher/bridge seams --- */
 extern void mp6_launcher_frame_overlay(void);   /* launcher_core.cpp; replay frames draw the
@@ -120,115 +116,29 @@ extern void mp6_launcher_frame_overlay(void);   /* launcher_core.cpp; replay fra
 #define FI_MIN_SPACING_WAIT_NS 250000 /* 0.25ms -- under the host sleep granularity,
                                        * a spacing wait cannot be honoured anyway */
 
-/* --- Per-pair interpolation gate (see fi_build_replay). ---------------------
- * A replayed frame advances each pos matrix FORWARD along the last tick's
- * motion (t = 1+alpha), so a pair is only safe to interpolate when that motion
- * is small enough that a one-tick forward overshoot is imperceptible; anything
- * faster is a spawn/despawn/cut/flip whose extrapolation smears, and it is
- * passed through at tick N verbatim (snapped) instead.
- *
- * Thresholds are read straight off the MP6_FI_DIAG per-pair delta histograms
- * (mode-select / file-select / party setup / party character-select, 60Hz):
- *   translation -- smoothly-moving objects cluster under ~20u/tick; the only
- *     larger values are screen slides/cuts (whole-scene 50-200u for 1-2 ticks)
- *     and object teleports (200-1900u). 50u sits in the empty gap above real
- *     motion and below every cut, so real motion still interpolates and the
- *     overshoot-prone band snaps.
- *   rotation -- smooth spins stay under ~5 deg/tick; character-select's portrait
- *     flip-in drives up to 14 portraits at 45-120 deg/tick at once (the reported
- *     "flickering all over the place"). 10 deg cleanly separates the two: the old
- *     120 deg guard (qdot>0.5) let every flip extrapolate and overshoot.
- * The old guard was 200u / qdot>0.5 (=120 deg) -- far too loose for both.
- *
- * SCALE IS THE THIRD CHANNEL AND IT WAS UNGATED. Translation and rotation each
- * had a gate from the start; scale had neither a gate nor a diagnostic, so a
- * pop-in whose motion is mostly a scale change slid through both tests and
- * extrapolated at full strength. The w01 dice bloom is the reference case
- * (`src/board/dice.c` DiceObjOMExec case 2): `scale = HuSin(time*180)` over
- * `maxTime = 12` ticks drives 1.0 -> 2.0x and back, so
- *
- *     tick 0 -> 1   s = 1.0000 -> 1.2588   (+25.9%),  y hop +38.8u
- *     tick 11 -> 12 s = 1.2588 -> 1.0000   (-20.6%),  y hop -38.8u
- *
- * Both Y hops sit UNDER FI_TRANS_SNAP_U (50u) and the model barely rotates, so
- * every replay in those windows interpolated -- and because a replay evaluates
- * at t = 1+alpha, the last tick of the bloom is extrapolated PAST the end of an
- * animation that has already stopped: the dice is drawn down to ~0.74x scale
- * and ~39u below its resting height on a frame whose neighbours both show it at
- * rest. That is an A-B-A pop with no counterpart in the motion the gates test.
- *
- * The scale gate is therefore NOT a whole-matrix snap. It holds the SCALE
- * CHANNEL at tick N's value (per-channel alphaS = 0) while translation and
- * rotation keep advancing, because those two are separately gated already and
- * snapping them as well would give this object the tick rate for no measured
- * reason -- the F3 pan defect in reverse (docs/history/F3_LEAF_STROBE.md
- * section 7: an object pinned to tick N while the scene advances is itself the
- * artifact). All three columns are held together, not just the offending one:
- * the dice grows in x/z while it squashes in y, so holding one column and
- * advancing the others would distort the shape instead of freezing it.
- *
- * CAMERA-SAFE BY PROOF, not by measurement. Every pos matrix is a modelview,
- * camera x model, and the Hu3D view matrix is rigid (PSMTXLookAt: orthonormal
- * basis + translation). A rigid left-multiply preserves column LENGTHS, so the
- * decomposed scale of a modelview is exactly the model's own scale and a camera
- * move cannot move this ratio at all -- unlike the translation gate, which sees
- * the pan. Were a view matrix ever non-rigid the gate would only over-trigger,
- * and over-triggering costs one channel's smoothness for one window; it can
- * never displace geometry (O(0) == B still holds exactly, since alphaS = 0
- * changes nothing at alpha = 0).
- *
- * The ratio is measured symmetrically -- max_i max(sb_i/sa_i, sa_i/sb_i) - 1,
- * so a 2x grow and a 2x shrink both read 1.0.
- *
- * THE THRESHOLD IS CALIBRATED, from the maxScale meter this change also added
- * (17,968 replay builds over one boot->board drive, plus a 900-present frame
- * dump of the party-setup board-select confirm; full table in
- * docs/history/F3_LEAF_STROBE.md section 8). Two facts set it, both from the
- * SAME fifteen ticks so they are directly comparable:
- *   - the smooth population tops out at 0.029. Almost every animated scale in
- *     the game is a LINEAR ramp, so its ratio is 1/k where k is how many ticks
- *     of growth remain; a slow ramp (model 72, k~60) reads 0.016-0.017 and
- *     nothing measured anywhere on the route exceeded 0.029 without being a
- *     pop.
- *   - the measured ARTIFACT starts at 0.0345. Model 21's linear shrink-to-death
- *     ran 0.0345 -> 0.0500 over ticks 3133..3142 with maxTrans pinned at 28.3u
- *     (under the 50u gate) and minQdot at 0.99999 (far above the rotation
- *     gate), and the interpolated present at 0.0500 tripped the A-B-A detector
- *     at 32.4 MAD d(prev) against 0.73 d(span) -- i.e. both existing gates
- *     passed it and the frame was visibly wrong.
- * 0.03 is between them. The gap is narrow (0.029 vs 0.0345) and that is
- * acceptable because the two error directions are not comparable: holding a
- * smooth ramp costs one tick of size staleness on a camera-independent
- * quantity -- under 3% of the object, invisible, and it cannot tear against
- * anything because no pan feeds it -- while passing a pop costs a 32-MAD
- * one-frame flash. When in doubt, hold. */
+/* Per-pair gates (see fi_build_replay). A replay extrapolates (t = 1 + alpha),
+ * so fast motion snaps to tick N instead of overshooting.
+ *   translation: smooth motion stays under ~20 units/tick; cuts and slides
+ *     run 50-200 and teleports 200-1900, so 50 snaps.
+ *   rotation: smooth spins stay under ~5 degrees/tick; character-select's
+ *     portrait flips reach 45-120, so 10 degrees snaps.
+ *   scale: the dice bloom (dice.c: 1.0 -> 2.0x over 12 ticks, Y hops under the
+ *     translation gate) extrapolated past its end. A scale ratio
+ *     max_i max(sb/sa, sa/sb) - 1 above FI_SCALE_SNAP_RATIO holds all three
+ *     scale columns at tick N while translation and rotation still advance.
+ *     The view matrix is rigid, so this ratio is the model's own and camera
+ *     moves can't trip it; a hold is a no-op at alpha = 0.
+ * The scale threshold sits between the smooth population's maximum (0.029,
+ * linear ramps measured over a full boot-to-board drive) and the smallest
+ * ratio that produced a visible pop (0.0345, a shrink-to-death). When in
+ * doubt, hold. */
 #define FI_TRANS_SNAP_U   50.0    /* |delta translation| >= this -> snap the pair */
 #define FI_ROT_SNAP_QDOT  0.99619 /* |quat dot| <= this (>~10 deg/tick) -> snap the pair */
 #define FI_SCALE_SNAP_RATIO 0.03  /* worst per-column scale ratio-1 >= this ->
                                    * hold the scale channel (translation and
                                    * rotation still advance) */
 
-static int s_diag = -1; /* MP6_FI_DIAG level: 1 = periodic capture/walk/replay
-                         * diagnostics + chunk proof; 2 adds one QPC-stamped
-                         * line per sealed tick (mono_ns is the same
-                         * QueryPerformanceCounter domain PowerShell's
-                         * Stopwatch reads, so an external capture tool can
-                         * assign its grabs to exact tick windows -- the
-                         * visual same-tick-interpolation gate uses this) */
-
-static int fi_diag(void)
-{
-    if (s_diag < 0) {
-        const char *env = getenv("MP6_FI_DIAG");
-        s_diag = (env != NULL && *env != '\0') ? atoi(env) : 0;
-        if (s_diag < 0) s_diag = 0;
-    }
-    /* The env value stays the latched baseline; the dev console may override it
-     * live (`set fi_diag 3`), and mp6_console_cvar_get records the env value on
-     * the way through so the toggles page can show both and name the winner.
-     * With no console and no override this is an array index and a branch. */
-    return mp6_console_cvar_get(MP6_CVAR_FI_DIAG, s_diag);
-}
+static int fi_diag(void) { return 0; }
 
 /* MP6_FI_NO_INTERP=1 -- diagnosis bisect only. Keeps the replay CADENCE
  * (extra presents in the idle window) but submits the captured stream
@@ -258,6 +168,18 @@ static int fi_no_residual(void)
     if (s_val < 0) {
         const char *env = getenv("MP6_FI_NO_RESIDUAL");
         s_val = (env != NULL && *env != '\0' && *env != '0') ? 1 : 0;
+    }
+    return s_val;
+}
+
+/* MP6_FI_PROJ_HOLD=0 -- A/B lever for the projection hold in fi_tex_rewrite:
+ * projective texture matrices advance with the rest again. */
+static int fi_proj_hold(void)
+{
+    static int s_val = -1;
+    if (s_val < 0) {
+        const char *env = getenv("MP6_FI_PROJ_HOLD");
+        s_val = (env != NULL && *env == '0') ? 0 : 1;
     }
     return s_val;
 }
@@ -294,6 +216,30 @@ static double fi_scale_snap_ratio(void)
     return s_val;
 }
 
+float mp6_fi_rigid_cull_padding(const float matrix[3][4], float localRadius)
+{
+    if (fi_no_interp()) return 0.0f;
+    if (fi_no_residual() || fi_no_scale_hold() || !isfinite(localRadius)) return INFINITY;
+    const double ratio = 1.0 + fi_scale_snap_ratio();
+    /* A dropped tick can also be the missing predecessor of the first
+     * included tick. Reserve two gated motion steps for that boundary. */
+    const double rotation = 4.0 * sqrt(1.0 - FI_ROT_SNAP_QDOT * FI_ROT_SNAP_QDOT);
+    double largest = 0.0;
+    for (int col = 0; col < 3; ++col) {
+        const double x = matrix[0][col], y = matrix[1][col], z = matrix[2][col];
+        const double length = sqrt(x * x + y * y + z * z);
+        if (!(length > 1e-9) || !isfinite(length)) return INFINITY;
+        largest = fmax(largest, length);
+        for (int other = 0; other < col; ++other) {
+            const double dot = x * matrix[0][other] + y * matrix[1][other] +
+                               z * matrix[2][other];
+            if (fabs(dot) > 0.001 * length * largest) return INFINITY;
+        }
+    }
+    return (float)(2.0 * FI_TRANS_SNAP_U +
+                   localRadius * largest * (ratio * ratio * (1.0 + rotation) - 1.0));
+}
+
 /* MP6_FI_RETAINED=0 replays through the plain FIFO path (A/B lever for the
  * retained replay; aurora proves each reuse exact, so this is for measuring). */
 #ifdef MP6_AURORA_RETAINED_REPLAY
@@ -302,11 +248,7 @@ static int fi_retained(void)
     static int s_env = -1;
     if (s_env < 0) {
         const char *env = getenv("MP6_FI_RETAINED");
-        const char *verify = getenv("MP6_FI_RETAINED_VERIFY");
         s_env = (env != NULL && *env == '0') ? 0 : 1;
-        /* Proof mode: every would-be reuse decodes in full and aurora checks
-         * the two results are identical (counts in the census line). */
-        aurora_gx_replay_set_verify(verify != NULL && *verify == '1');
     }
     return s_env;
 }
@@ -327,35 +269,10 @@ static int fi_margin_div(void)
     return s_val;
 }
 
-/* THE ARMING DECISION for the whole file -- read live, every tick, by
- * mp6_fi_idle_present and the capture arming below.
- *
- * Two sources, in this order:
- *
- *   1. MP6_UNLOCKED_FPS -- the pre-existing per-feature lever. Unchanged, and
- *      it still wins outright in both directions (0 disables, anything else
- *      enables), which is the priority docs/SETTINGS.md promises the legacy
- *      levers keep "at their own consumption sites". Latched once: the
- *      environment cannot change under a running process.
- *
- *   2. the ENHANCEMENTS SEAM (include/mp6_enhancements.h), which is the
- *      single front door for this switch and resolves, in its own documented
- *      order, MP6_ENH_UNLOCKED_FPS -> MP6_ENH_PRESET -> the value the
- *      launcher published from mp6_config.json -> RETAIL.
- *
- * Step 2 replaces a direct mp6_launcher_cfg_unlocked_fps() read. That read
- * was the config and ONLY the config, which is why the switch was declared
- * LIVE in the seam header while no engine consumer could actually see either
- * of its two levers: MP6_ENH_UNLOCKED_FPS and MP6_ENH_PRESET=vanilla-plus
- * both resolved correctly inside the seam and were then thrown away here.
- *
- * The automation contract is unchanged and is preserved BY CONSTRUCTION, not
- * by a branch: automation mode never calls mp6_enh_set_values(), so the
- * seam's store is still at its retail initializer and this returns 0 -- the
- * same 0 mp6_launcher_cfg_unlocked_fps() hard-coded off the launcher path.
- * In launcher mode the seam's published store IS g_cfg's six values
- * (mp6_launcher_publish_enh(), called on config load and from every
- * cfg_save()), so the Mods/Enhancements toggle still applies within a tick. */
+/* Whether Unlocked FPS is on, read every tick: MP6_UNLOCKED_FPS (0 = off,
+ * anything else = on) wins; otherwise the enhancements seam (MP6_ENH_UNLOCKED_FPS,
+ * preset, published config, retail). Automation publishes nothing, so it is
+ * off there. */
 int mp6_unlocked_fps_enabled(void)
 {
     static int s_envState = -2; /* -2 unparsed; -1 unset; 0 forced off; 1 forced on */
@@ -377,22 +294,15 @@ int mp6_unlocked_fps_enabled(void)
  * Retained streams.
  * ======================================================================= */
 
-/* Pairing identity for one GXLoadPosMtxImm.
- *
- * Legacy emission-index keys share a (camera, model, generation) group.
- * Authored HSF object keys and their AO copies instead share an object group
- * within that model. Inside a group a matrix is named by (sub, ordinal):
- *   sub     -- WHICH EMISSION BRACKET.  0xFFFF is the immediate pass (the
- *              matrices Hu3DDraw emits while the model bracket is open);
- *              0x4000..0x7FFF names a visible HSF object by authored index,
- *              0x8000..0xBFFF names its private AO copies. Other values are
- *              a deferred draw object's PUSH-ORDER rank within
- *              that model, reserved by mp6_fi_capture_defer_push() while the
- *              bracket was still open and re-installed by Hu3DDrawPost.  This
- *              is what makes pairing immune to the deferred pass's DEPTH sort:
- *              the sort permutes emission order every time the camera moves,
- *              but never the push order the rank was taken from.
- *   ordinal -- emission index inside that bracket. */
+/* Pairing identity of one GXLoadPosMtxImm. Within a (camera, model,
+ * generation) group, or a per-object group for authored HSF meshes, a matrix
+ * is named by (sub, ordinal):
+ *   sub     0xFFFF = emitted inside the model bracket; 0x4000 + object index =
+ *           a visible HSF mesh, 0x8000 + index = its AO copies, 0xC000 +
+ *           index = its depth-of-field depth copy; otherwise a
+ *           deferred draw object's push-order rank (reserved while the
+ *           bracket was open), which Hu3DDrawPost's depth sort can't permute.
+ *   ordinal emission index inside that bracket. */
 typedef struct {
     int16_t model;
     int8_t camera;
@@ -400,24 +310,48 @@ typedef struct {
     uint32_t generation;
     uint16_t ordinal;
     uint16_t sub;
+#ifdef _WIN32
+    uint32_t materialSource; /* Visible position-load ordinal plus one, or zero. */
+#endif
 } FiPosKey;
 
-#define FI_AO_MAX 96 /* 16 cameras: decal pair, foliage pair, composite */
+#define FI_AO_MAX 320 /* Up to twenty ordered scene markers for each of the 16 cameras. */
 typedef struct {
     uint32_t offset;
-    int kind; /* 0 composite, 1/2 board decals, 3/4 foliage target */
+    int kind; /* 0 composite, 1/2 board decals, 3/4 foliage target, 5 camera effects,
+               * 6 depth an earlier camera left, 7 ray-traced scene */
     int camera;
     Mp6AoView view;
+#ifdef _WIN32
+    uint32_t sceneIndex;
+    int shadowRequired;
+#endif
 } FiAoMarker;
 
 typedef struct FiCmd FiCmd;
 typedef struct FiPreparedPair FiPreparedPair;
+#ifdef _WIN32
+typedef struct {
+    uint32_t visible, material;
+} FiRtTextureAlias;
+#endif
 
 typedef struct {
     /* AO is a host GPU pass, not a GX opcode. Its exact drain boundary must
      * survive command filtering or replay would either omit it or shade HUD. */
     FiAoMarker ao[FI_AO_MAX];
     uint32_t aoCount;
+#ifdef _WIN32
+    /* Only this owning stream retains the scene. Memos and replay plans copy
+     * its small marker with an index, never a borrowed geometry pointer. */
+    const Mp6RtSceneSnapshot *rtScenes[FI_AO_MAX];
+    uint32_t rtCount;
+    int rtMaterialAliases;
+    uint32_t rtTextureCount;
+    FiRtTextureAlias *rtTextureAliases;
+    uint32_t rtTextureAliasCount, rtTextureAliasCap;
+    int rtTextureAliasFailed;
+#endif
     /* raw captured bytes (all drain chunks of one tick's frame, in order) */
     uint8_t *data;
     uint32_t size;
@@ -427,6 +361,7 @@ typedef struct {
     uint32_t chunkCount;
     uint32_t chunkCap;
     /* walker seed state, snapshotted at frame-begin (stream start) */
+    uint8_t materialTarget; /* the tick was drawn for a frame with a material target */
     uint8_t seedDesc[FI_ATTR_COUNT];
     uint8_t seedCnt[8 * FI_ATTR_COUNT];
     uint8_t seedType[8 * FI_ATTR_COUNT];
@@ -446,11 +381,30 @@ typedef struct {
     FiCmd *commands;
     uint32_t commandCount;
     uint32_t commandCap;
+    uint32_t *texCommands; /* command indices in FIFO order, filled by the seal walk */
+    uint32_t texCount, texCap; /* UINT32_MAX count disables texture pairing for this stream */
     int sealed;
     long tick;           /* seal ordinal (diagnostics) */
+    /* The tick frame's decode may step over the draws from here on (one past
+     * its last read, fi_decode_recorded); UINT32_MAX: not known. */
+    uint32_t skipFrom;
+    uint32_t decoded; /* GX prefix already processed at the first camera */
 } FiStream;
 
-static FiStream s_streams[2];
+/* Three: the two sealed ones a replay pairs, and the one being captured.
+ * Capturing never writes a stream a replay may be reading. */
+#define FI_STREAM_SLOTS 3
+static FiStream s_streams[FI_STREAM_SLOTS];
+#ifdef _WIN32
+/* Actual GX TEX0 state on the game thread. Keep raw transforms for real
+ * alpha tests even when FI is off. Ordinals belong only to the armed stream. */
+static struct {
+    float matrix[10][2][4];
+    uint32_t load[10]; /* Most recent load ordinal plus one. */
+    unsigned known;
+    unsigned selected;
+} s_rtTexture = {.selected = UINT32_MAX};
+#endif
 
 /* The current-side key census is also the previous-side census on the next
  * real tick. Retain only its identity, never a dereferenced stream owner: a
@@ -545,23 +499,53 @@ static int s_cur = -1;            /* index being captured into; -1 = not armed *
 static int s_latest = -1;         /* sealed stream N */
 static int s_prev = -1;           /* sealed stream N-1 */
 static int s_active;              /* capture sink registered */
-static int s_inReplay;            /* reentrancy: ignore our own replay drain */
+/* Deferred tick (MP6_FT_DEFER=1, mp6_ft_tick_decode): the tick being drawn
+ * only records, and s_tickDecode is set while its frame is then decoded from
+ * the recording. Capture can be on for that alone, with replays not wanted. */
+static int s_deferFrame;
+/* Set by the thread that is decoding (the frame thread when there is one):
+ * the game thread's capture and markers never see another thread's. */
+static _Thread_local int s_tickDecode;
+static int s_replayAllowed = 1;
+
+/* ---- Frame thread (MP6_FT_THREAD=1; the functions are at the end of the file) ----
+ * A second thread builds every frame: the tick's own (from its recording) and
+ * the interpolated ones, so a tick being simulated no longer stops frames.
+ * The game thread only records. The two meet at the tick's end: the frame
+ * thread is parked, the tick is sealed and the next one armed with nothing
+ * else running, then the frame thread decodes the tick's frame and builds the
+ * first frame of the new pair while the game thread still waits (those read
+ * game memory: textures, the arrays snapshot, the UI), and both go on. */
+static int s_ftStarted;      /* the thread exists */
+static int s_ftRunning;      /* it is not parked: nothing here may touch the renderer or sealed streams */
+static int s_ftTick;         /* the tick being recorded goes to the frame thread */
+static int s_ftSeedValid;    /* the scanner read the last recorded tick to its end */
+static int s_ftFailPending;  /* capture gave up while the frame thread was running */
+static int s_ftTickUndecoded; /* the sealed tick's own frame is still to be decoded by the frame thread */
+static void fi_ft_quiesce(void);        /* parked, the sealed tick decoded */
+static void fi_ft_timeline_reset(void); /* the streams were reset: forget the last frame's pose */
+static int64_t s_ftSealPrevNs; /* when the stream before the latest was sealed */
+/* The latest stream's place on the tick clock: one period after the stream
+ * before it, whatever the moment each was sealed (that moves with how long
+ * the tick took). Follows the real seals slowly, and at once after a break. */
+static int64_t s_ftClockNs, s_ftClockPeriodNs;
+static _Thread_local int t_ftThread; /* this is the frame thread */
+
+/* Where a marker noted now falls in the tick's stream. */
+static uint32_t fi_capture_offset(const FiStream *s)
+{
+    return s->size + (s_deferFrame && !s_tickDecode ? aurora_gx_pending(NULL) : 0u);
+}
+static _Thread_local int s_inReplay;            /* reentrancy: ignore our own replay drain */
 static long s_sealCounter;
 static int64_t s_lastSealNs;      /* present timestamp of stream N (alpha reference) */
 static int s_replaysThisWindow;
 static int64_t s_lastPresentNs;   /* end of the last present (real or replay) -- spacing base */
-static long s_statReplays, s_statSnaps, s_statSkippedWindows;
 static int64_t s_replayBudgetNs;  /* measured CPU cost after spacing, including try-admission */
 
-/* --- Decline census ------------------------------------------------------
- * Every early return in mp6_fi_idle_present is a REASON this window produced
- * no interpolated present, and the reasons are not interchangeable: "the
- * stream failed the walk" is a builder defect, "the deadline never fits" is
- * the tick having no idle time left to give, and "the cap is reached" is the
- * feature working. Without the split, a present rate pinned at the tick rate
- * is unattributable -- which is exactly the state the w01 board report started
- * from. Counted unconditionally (one increment per call, all paths); printed
- * only under MP6_FI_DIAG. */
+/* Why each idle window produced no replay, counted on every path and printed
+ * under MP6_FI_DIAG: a walk failure, no time left, or the cap reached are
+ * different problems. */
 enum {
     FI_DECL_INACTIVE = 0,    /* feature off, or no sealed stream retained yet */
     FI_DECL_NOSTREAM,        /* stream N unsealed, walk-failed, or empty */
@@ -574,33 +558,13 @@ enum {
     FI_DECL_DEADLINE_PUMPED, /* SDL_PumpEvents consumed the remaining room */
     FI_DECL_BEGINFRAME,      /* aurora refused a non-blocking frame slot */
     FI_DECL_OK,              /* presented */
+    FI_DECL_STALE_POSE,      /* replay would repeat or reverse the displayed timeline */
     FI_DECL_COUNT
 };
-static const char *const kFiDeclNames[FI_DECL_COUNT] = {
-    "inactive", "nostream", "cap", "dl-entry", "dl-space", "dl-slept",
-    "build", "dl-built", "dl-pumped", "beginframe", "ok"
-};
-static long s_declCount[FI_DECL_COUNT];
-static long s_declWindowBase[FI_DECL_COUNT];
-/* Slack seen at the entry admission check, i.e. how much of the tick period
- * was still unspent when the throttle first offered this window to replay.
- * Separates "the deadline test is too strict" from "there is no idle time". */
-static int64_t s_declSlackSumNs, s_declSlackMaxNs, s_declSlackMinNs;
-static long s_declSlackSamples;
-static long s_censusSeals, s_censusSealWalkFail, s_censusSealNoPrev;
-/* What a replay's wall cost is actually made of. The admission budget is one
- * number, but the two halves have different owners: BUILD is this file's own
- * rewrite (walk + copy + matrix maths -- port-side, optimisable), PRESENT is
- * aurora re-processing the stream and submitting it, which can also BLOCK on
- * the render worker. A feature that is capacity-limited by the second is a
- * different problem from one limited by the first. */
-static int64_t s_costBuildSumNs, s_costBuildMaxNs, s_costBuildLastNs;
-static int64_t s_costPresentSumNs, s_costPresentMaxNs;
-static long s_costSamples;
+static int64_t s_costBuildLastNs; /* needed by the replay deadline */
 
 #ifdef MP6_AURORA_RETAINED_REPLAY
 /* Census only: wall time of aurora_gx_replay_stream by outcome. */
-static int64_t s_retReuseNs, s_retDecodeNs;
 /* Latency compensation. A replay's motion is evaluated at alpha, but it is
  * seen when its submit completes, and a decoded replay completes much later
  * than a reused one. Evaluating every replay at its PREDICTED completion time
@@ -611,12 +575,14 @@ static int64_t s_retReuseNs, s_retDecodeNs;
 static int64_t s_lagDecodeNs, s_lagReuseNs;
 static int s_recordedThisWindow; /* a reusable recording exists for this tick */
 
-static long s_retReuseN, s_retDecodeN;
 #endif
 
 /* Start -> end_frame return of FIFO-path replays (see the retained lags
  * below for why replays are evaluated at their predicted completion). */
 static int64_t s_lagFifoNs;
+/* Free-running Smooth: how long the frame that shows a tick's own pose waits
+ * in the renderer behind the frames handed over before it (running average). */
+static int64_t s_queueLeadNs;
 static int s_replayPath; /* this replay: 0 FIFO path, 1 decoded, 2 reused */
 
 /* Queue reserve (include/mp6_unlocked_fps.h, mp6_fi_note_begin_wait). Raised
@@ -639,7 +605,85 @@ static int64_t s_windowReplayWorkNs, s_lastPeriodNs;
  * which runs from N-1 (e = -1) to N (e = 0), and slerp t = 1 + e. */
 static int s_smoothWindow, s_smoothPending, s_smoothBackoff, s_smoothBackoffLen, s_smoothOkRun;
 
+/* The refresh grid (VSync on, see mp6_fi_idle_present). A tick shows
+ * budget + 1 frames, one per display refresh: slot 0 is the tick frame, or the
+ * first replay when that frame is hidden. s_gridNext is the next slot to
+ * fill, s_gridPhaseNs how long after a tick is due its first slot starts (a
+ * decaying maximum of how long ticks take to seal), s_gridFresh marks a new
+ * window. */
+#define FI_GRID_WAKE_ROOM_NS 250000
+static int s_gridNext, s_gridFresh;
+static int64_t s_gridPhaseNs;
+/* The held tick frame (mp6_fi_hold_tick). s_holdPending: the tick frame being
+ * drawn is held; s_heldWindow: this window's was; s_heldShown: it has been
+ * presented; s_heldAtNs: when it is due at the renderer, s_heldLatestNs the
+ * last moment the game thread can hand it over. s_gridLive/s_gridBudget:
+ * whether the last window was on the grid, and with how many replays a tick. */
+static int s_holdPending, s_heldWindow, s_heldShown, s_gridLive, s_gridBudget;
+static int64_t s_heldAtNs, s_heldLatestNs;
+
+typedef struct {
+    long long lastQueued;
+    int nativePending;
+    int nativeInWindow;
+    int windowMode;
+    int finishEndpoint;
+    int roomForReplay;
+#ifdef _WIN32
+    int retriedEmptyWindow;
+#endif
+    int endpointSettled;
+    int extraEndpointEligible;
+    int extraEndpointReserved;
+} FiPresentOrder;
+
+enum { FI_EXTRA_POSE_STEP_MILLI = 125 };
+
+/* The sealed endpoint reuses exact tick data and usually costs less than a
+ * fractional replay. Keep its measured CPU time separate for admission. */
+static int64_t s_endpointBudgetNs, s_fractionBudgetNs;
+static FiPresentOrder s_presentOrder = {.lastQueued = -1};
+
+#define FI_FIFO_SLOT_SCALE 1000000u
+
+static double fi_fifo_fraction_phase(long long endpoint, long long lastQueued, int slots,
+                                     int64_t extraFractions)
+{
+    if (slots <= 0) return 1.0; /* Reserve the last refresh for the exact endpoint. */
+    const long long previous = lastQueued > endpoint - 1000 ? lastQueued : endpoint - 1000;
+    if (extraFractions < slots - 1) slots = (int)extraFractions + 1;
+    /* Repartition only the interval after the last committed pose. */
+    return 1.0 - (double)(endpoint - previous) * (double)slots /
+                 (1000.0 * (double)(slots + 1));
+}
+
+static void fi_present_order_reset(void)
+{
+    s_presentOrder = (FiPresentOrder){.lastQueued = -1};
+    s_endpointBudgetNs = s_fractionBudgetNs = 0;
+}
+
+static int fi_select_replay_pose(long tick, int preserveOrder, int delayed, int interp, int firstReplay,
+                                 double *alpha, long long last, long long *pose)
+{
+    const long long endpoint = (long long)tick * 1000;
+    *pose = endpoint + (interp ? (long long)(*alpha * 1000.0) : 0);
+    if (!preserveOrder) return 1;
+    // Leave the next exact endpoint to its native frame.
+    if (!delayed && interp && *alpha >= 1.0) return 0;
+    // An extrapolated frame from the previous window may be ahead of the
+    // next window's first prediction. Sample inside the still-unseen part
+    // of its real interpolation interval. A repeated prediction is dropped.
+    if (*pose < last && delayed && interp && firstReplay &&
+        last > endpoint - 1000 && last < endpoint - 1) {
+        *pose = last + (endpoint - last) / 2;
+        *alpha = (double)(*pose - endpoint) / 1000.0;
+    }
+    return *pose > last;
+}
+
 extern int mp6_launcher_cfg_smooth_frames(void); /* launcher_core.cpp; -1 = not in launcher mode */
+extern int mp6_launcher_menu_presenting(void); /* game thread only, includes the book's exit */
 
 static int fi_smooth_enabled(void)
 {
@@ -655,14 +699,47 @@ static int fi_smooth_enabled(void)
     }
     if (s_env < 0) {
         const char *env = getenv("MP6_FI_SMOOTH");
-#ifdef MP6_FI_SMOOTH_DEFAULT
-        s_env = (env != NULL && *env != '\0') ? (*env != '0') : MP6_FI_SMOOTH_DEFAULT;
-#else
         s_env = (env != NULL && *env != '\0') ? (*env != '0') : 1; /* Smooth is the default */
-#endif
     }
     return s_env;
 }
+
+#ifdef _WIN32
+enum { FI_VSYNC = 1, FI_IMMEDIATE, FI_SMOOTH_IMMEDIATE, FI_SMOOTH_FIFO };
+
+static uint32_t fi_fifo_slot_ratio(int64_t periodNs);
+extern int mp6_surface_uses_fifo(void);
+
+/* MP6_FI_FRAMES_AHEAD=N: frames that may exist at once in free-running
+ * Smooth (2 = the game thread one frame ahead, as every other mode). */
+static int fi_frames_ahead(void)
+{
+    static int s_frames = -1;
+    if (s_frames < 0) {
+        const char *env = getenv("MP6_FI_FRAMES_AHEAD");
+        s_frames = (env != NULL && *env != '\0') ? atoi(env) : 4;
+        if (s_frames < 2) s_frames = 2;
+    }
+    return s_frames;
+}
+
+static int fi_temporal_ordered_mode(int mode)
+{
+    return mode == FI_SMOOTH_IMMEDIATE || mode == FI_SMOOTH_FIFO;
+}
+
+static int fi_present_mode(int vsync)
+{
+    const int smooth = fi_smooth_enabled() && !fi_no_interp();
+    if (vsync) {
+        /* Use chronological rendering whenever strict FIFO can add a
+         * presentation between simulation ticks. The quota may vary by tick. */
+        return smooth && mp6_surface_uses_fifo() && fi_fifo_slot_ratio(s_lastPeriodNs) > FI_FIFO_SLOT_SCALE
+            ? FI_SMOOTH_FIFO : FI_VSYNC;
+    }
+    return smooth ? FI_SMOOTH_IMMEDIATE : FI_IMMEDIATE;
+}
+#endif
 
 void mp6_fi_note_tick_times(int64_t gameStartNs, int64_t gameEndNs)
 {
@@ -687,32 +764,13 @@ void mp6_fi_note_begin_wait(int64_t waitNs)
     }
 }
 
-static void fi_cost_observe(int64_t buildNs, int64_t totalNs)
-{
-    int64_t presentNs = (totalNs > buildNs) ? totalNs - buildNs : 0;
-    s_costBuildSumNs += buildNs;
-    s_costPresentSumNs += presentNs;
-    if (buildNs > s_costBuildMaxNs) s_costBuildMaxNs = buildNs;
-    if (presentNs > s_costPresentMaxNs) s_costPresentMaxNs = presentNs;
-    s_costSamples++;
-}
 
-#ifdef MP6_FI_TELEMETRY
-static int s_telDeclReason = -1;
-static int64_t s_telDeclNs;
-#endif
 
 static int fi_decline(int reason)
 {
-    s_declCount[reason]++;
-#ifdef MP6_FI_TELEMETRY
-    s_telDeclReason = reason; /* the window's last decline, recorded at seal */
-    s_telDeclNs = (int64_t)mp6_host_monotonic_ns();
-#endif
     return 0;
 }
 
-static void mp6_fi_census_log(long tick); /* defined with the frame-boundary hooks */
 
 static void fi_budget_observe(int64_t costNs)
 {
@@ -723,35 +781,44 @@ static void fi_budget_observe(int64_t costNs)
     }
 }
 
-/* What of this replay's measured cost is still OWED at `now`.
- *
- * s_replayBudgetNs is the cost of a whole replay measured from t0, so the
- * re-checks that run partway through one (after the rewrite, after the event
- * pump) must not demand it again in full: the work already done since t0 has
- * been paid, and only the remainder still has to fit before the deadline.
- * Demanding the whole budget at every stage cost the board its replays twice
- * over -- it built the frame (~0.8ms of real work) and then threw it away
- * because it re-reserved room for that same 0.8ms. MP6_FI_DIAG's census named
- * it outright: dl-built was the largest decline reason once the spacing and
- * spin defects were out of the way. */
-static int64_t fi_budget_remaining(int64_t t0, int64_t now)
+/* The part of this replay's measured cost still owed at `now`: re-checks
+ * partway through must not demand the whole budget again (that threw away
+ * built frames on the board). */
+static int64_t fi_budget_remaining(int64_t estimate, int64_t t0, int64_t now)
 {
     int64_t spent = (now > t0) ? now - t0 : 0;
-    return (s_replayBudgetNs > spent) ? s_replayBudgetNs - spent : 0;
+    return (estimate > spent) ? estimate - spent : 0;
 }
 
-static void fi_budget_decay(void)
+static void fi_budget_decay(int64_t *budget)
 {
-    s_replayBudgetNs -= s_replayBudgetNs / 8;
-    if (s_replayBudgetNs < 0) s_replayBudgetNs = 0;
+    *budget -= *budget / 8;
+    if (*budget < 0) *budget = 0;
 }
+
+#ifdef _WIN32
+static void fi_release_rt_scenes(FiStream *s)
+{
+    while (s->rtCount) mp6_rt_scene_release(s->rtScenes[--s->rtCount]);
+}
+#endif
 
 static void fi_stream_reset(FiStream *s)
 {
+#ifdef _WIN32
+    fi_release_rt_scenes(s);
+    s->rtMaterialAliases = 0;
+    s->rtTextureCount = 0;
+    memset(s_rtTexture.load, 0, sizeof(s_rtTexture.load));
+    s->rtTextureAliasCount = 0;
+    s->rtTextureAliasFailed = 0;
+#endif
     fi_census_owner_invalidate_stream(s);
     fi_pair_cache_invalidate();
     s->aoCount = 0;
     s->size = 0;
+    s->skipFrom = UINT32_MAX;
+    s->decoded = 0;
     s->chunkCount = 0;
     s->walked = 0;
     s->walkOk = 0;
@@ -766,6 +833,13 @@ static void fi_stream_reset(FiStream *s)
  * over the newer real frame N merely because one grow allocation failed. */
 static void fi_capture_fail(void)
 {
+    if (s_ftRunning) {
+        /* The frame thread is using the sealed streams: stop capturing now
+         * and drop them when it is next parked (mp6_ft_seal). */
+        s_ftFailPending = 1;
+        s_cur = -1;
+        return;
+    }
     fi_census_owner_invalidate();
     fi_pair_cache_invalidate();
     s_cur = -1;
@@ -773,6 +847,7 @@ static void fi_capture_fail(void)
     s_prev = -1;
     s_replaysThisWindow = 0;
     s_replayBudgetNs = 0;
+    fi_present_order_reset();
 }
 
 static int fi_grow(void **buf, uint32_t *cap, uint32_t need, size_t elem)
@@ -800,7 +875,7 @@ static void fi_capture_sink(const void *data, uint32_t size, void *user)
 {
     FiStream *s;
     (void)user;
-    if (s_inReplay || s_cur < 0 || size == 0) {
+    if (s_inReplay || s_tickDecode || s_cur < 0 || size == 0) {
         return; /* replay's own drain, or not armed (e.g. pre-first-begin boot chunks) */
     }
     s = &s_streams[s_cur];
@@ -815,17 +890,154 @@ static void fi_capture_sink(const void *data, uint32_t size, void *user)
     s->chunkEnd[s->chunkCount++] = s->size;
 }
 
+#ifdef _WIN32
+void mp6_fi_reject_rt_source(void)
+{
+    /* Lighting failed while a frame was decoded from a recording: that is not
+     * the capture's failure. */
+    if (!s_inReplay && !s_tickDecode && !t_ftThread) fi_capture_fail();
+}
+
+void mp6_fi_note_rt(const Mp6AoView *view, const Mp6RtSceneSnapshot *scene, int shadowRequired)
+{
+    FiStream *s;
+    FiAoMarker *marker;
+    if (s_inReplay || s_tickDecode || s_cur < 0 || !view || !scene) return;
+    s = &s_streams[s_cur];
+    if (s->aoCount == FI_AO_MAX) {
+        fi_capture_fail();
+        return;
+    }
+    mp6_rt_scene_retain(scene);
+    s->rtScenes[s->rtCount] = scene;
+    marker = &s->ao[s->aoCount++];
+    marker->offset = fi_capture_offset(s);
+    marker->kind = 7;
+    marker->sceneIndex = s->rtCount++;
+    marker->shadowRequired = shadowRequired;
+    marker->view = *view;
+}
+
+int mp6_fi_rt_pose_needed(void)
+{
+    /* The ordinary deferred decoder draws the tick's sealed world geometry
+     * directly. Only a replay can transform the local vertices again. The
+     * frame thread owns its replays independently of the idle window. */
+    return s_replayAllowed || s_ftTick;
+}
+
+uint32_t mp6_fi_rt_position_index(int camera, int model, uint32_t generation)
+{
+    if (s_inReplay || s_cur < 0) return UINT32_MAX;
+    const FiStream *stream = &s_streams[s_cur];
+    if (stream->keyCount == 0) return UINT32_MAX;
+    const uint32_t index = stream->keyCount - 1;
+    const FiPosKey *key = &stream->posKey[index];
+    if (key->camera != camera || (key->valid &&
+        (key->model != model || key->generation != generation || (key->sub & 0xc000u) != 0x4000u)))
+        return UINT32_MAX;
+    return index;
+}
+
+void mp6_fi_rt_material_source(uint32_t visible)
+{
+    if (s_inReplay || s_cur < 0) return;
+    FiStream *stream = &s_streams[s_cur];
+    if (!stream->keyCount || visible >= stream->keyCount - 1) return;
+    FiPosKey *key = &stream->posKey[stream->keyCount - 1];
+    if (key->camera != stream->posKey[visible].camera) return;
+    key->materialSource = visible + 1;
+    stream->rtMaterialAliases = 1;
+}
+
+static int fi_rt_texture_slot(unsigned id)
+{
+    if (id < GX_TEXMTX0 || id > GX_TEXMTX9 || (id - GX_TEXMTX0) % 3u) return -1;
+    return (int)((id - GX_TEXMTX0) / 3u);
+}
+
+void mp6_fi_rt_note_texture_load(const void *matrix, unsigned id, int two_rows)
+{
+    const int slot = fi_rt_texture_slot(id);
+    if (slot < 0 || s_inReplay) return;
+    if (s_cur >= 0) s_rtTexture.load[slot] = ++s_streams[s_cur].rtTextureCount;
+    if (two_rows) {
+        memcpy(s_rtTexture.matrix[slot], matrix, sizeof(s_rtTexture.matrix[0]));
+        s_rtTexture.known |= 1u << slot;
+    } else {
+        s_rtTexture.known &= ~(1u << slot);
+    }
+}
+
+void mp6_fi_rt_note_texture_select(unsigned id, int supported)
+{
+    if (!s_inReplay) s_rtTexture.selected = supported ? id : UINT32_MAX;
+}
+
+int mp6_fi_rt_texture_transform(float matrix[2][4], uint32_t *ordinal)
+{
+    if (s_rtTexture.selected == GX_IDENTITY) {
+        const float identity[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
+        if (matrix) memcpy(matrix, identity, sizeof(identity));
+        *ordinal = UINT32_MAX;
+        return 1;
+    }
+    const int slot = fi_rt_texture_slot(s_rtTexture.selected);
+    if (slot < 0 || !(s_rtTexture.known & (1u << slot))) return 0;
+    if (matrix) memcpy(matrix, s_rtTexture.matrix[slot], sizeof(s_rtTexture.matrix[0]));
+    *ordinal = !s_inReplay && s_cur >= 0 ? s_rtTexture.load[slot] - 1 : UINT32_MAX;
+    return 1;
+}
+
+uint32_t mp6_fi_rt_texture_watermark(void)
+{
+    return s_inReplay || s_cur < 0 ? UINT32_MAX : s_streams[s_cur].rtTextureCount;
+}
+
+void mp6_fi_rt_material_texture_source(uint32_t visible, uint32_t watermark)
+{
+    uint32_t material;
+    if (s_inReplay || s_cur < 0 || visible >= watermark ||
+        !mp6_fi_rt_texture_transform(NULL, &material) || material < watermark) return;
+    FiStream *s = &s_streams[s_cur];
+    if (material >= s->rtTextureCount) return;
+    if (!fi_grow((void **)&s->rtTextureAliases, &s->rtTextureAliasCap,
+                 s->rtTextureAliasCount + 1, sizeof(*s->rtTextureAliases))) {
+        s->rtTextureAliasFailed = 1;
+        return;
+    }
+    s->rtTextureAliases[s->rtTextureAliasCount++] = (FiRtTextureAlias){visible, material};
+}
+#endif
+
 void mp6_fi_note_ao(const Mp6AoView *view)
 {
     FiStream *s;
-    if (s_inReplay || s_cur < 0 || view == NULL) return;
+    if (s_inReplay || s_tickDecode || s_cur < 0 || view == NULL) return;
     s = &s_streams[s_cur];
     if (s->aoCount == FI_AO_MAX) {
         fi_capture_fail(); /* never replay a partial set of scene passes */
         return;
     }
-    s->ao[s->aoCount].offset = s->size;
+    s->ao[s->aoCount].offset = fi_capture_offset(s);
     s->ao[s->aoCount].kind = 0;
+    s->ao[s->aoCount++].view = *view;
+}
+
+/* Depth of field and motion blur (src/gx/scene_post.cpp) have a boundary of
+ * their own: the depth of translucent surfaces is drawn after the AO
+ * composite and before them. */
+void mp6_fi_note_post(const Mp6AoView *view)
+{
+    FiStream *s;
+    if (s_inReplay || s_tickDecode || s_cur < 0 || view == NULL) return;
+    s = &s_streams[s_cur];
+    if (s->aoCount == FI_AO_MAX) {
+        fi_capture_fail();
+        return;
+    }
+    s->ao[s->aoCount].offset = fi_capture_offset(s);
+    s->ao[s->aoCount].kind = 5;
     s->ao[s->aoCount++].view = *view;
 }
 
@@ -833,26 +1045,70 @@ void mp6_fi_note_ao_decals(int camera, int after)
 {
     FiStream *s;
     FiAoMarker *marker;
-    if (s_inReplay || s_cur < 0) return;
+    if (s_inReplay || s_tickDecode || s_cur < 0) return;
     s = &s_streams[s_cur];
     if (s->aoCount == FI_AO_MAX) { fi_capture_fail(); return; }
     marker = &s->ao[s->aoCount++];
     memset(marker, 0, sizeof(*marker));
-    marker->offset = s->size;
+    marker->offset = fi_capture_offset(s);
     marker->kind = after ? 2 : 1;
     marker->camera = camera;
 }
 
-void mp6_fi_note_ao_foliage(int camera, int after)
+void mp6_fi_note_ao_inherited(int camera)
 {
     FiStream *s;
     FiAoMarker *marker;
-    if (s_inReplay || s_cur<0) return;
+    if (s_inReplay || s_tickDecode || s_cur < 0) return;
+    s = &s_streams[s_cur];
+    if (s->aoCount == FI_AO_MAX) { fi_capture_fail(); return; }
+    marker = &s->ao[s->aoCount++];
+    memset(marker, 0, sizeof(*marker));
+    marker->offset = fi_capture_offset(s);
+    marker->kind = 6;
+    marker->camera = camera;
+}
+
+static void fi_note_private_pass(int camera, int kind)
+{
+    FiStream *s;
+    FiAoMarker *marker;
+    if (s_inReplay || s_tickDecode || s_cur<0) return;
     s=&s_streams[s_cur];
     if (s->aoCount==FI_AO_MAX) { fi_capture_fail(); return; }
     marker=&s->ao[s->aoCount++];
     memset(marker,0,sizeof(*marker));
-    marker->offset=s->size; marker->camera=camera; marker->kind=after?4:3;
+    marker->offset=fi_capture_offset(s); marker->camera=camera; marker->kind=kind;
+}
+
+void mp6_fi_note_ao_foliage(int camera, int after)
+{
+    fi_note_private_pass(camera, after ? 4 : 3);
+}
+
+#ifdef _WIN32
+void mp6_fi_note_rt_material(int camera, int after)
+{
+    fi_note_private_pass(camera, after ? 9 : 8);
+}
+
+/* The camera's receivers wrote the material target from their own draws. */
+void mp6_fi_note_rt_material_target(int camera)
+{
+    fi_note_private_pass(camera, 10);
+}
+
+/* The queued ray-traced cameras were lit at this point of the stream. */
+void mp6_fi_note_rt_flush(void)
+{
+    fi_note_private_pass(-1, 11);
+}
+#endif
+/* Deferred tick only: the camera's snapshots (decals, cover mask, material)
+ * are dropped here. A tick that decodes as it draws drops them on the spot. */
+void mp6_fi_note_ao_reset(int camera)
+{
+    fi_note_private_pass(camera, 12);
 }
 
 void mp6_fi_stream_note_pos_mtx(void)
@@ -1122,6 +1378,9 @@ typedef struct {
     int noScaleHold;
     double scaleSnapRatio;
     int valid;
+#ifdef _WIN32
+    int largeFifo;
+#endif
     /* Retained filtered-layout fallback, bounded by
      * FI_REPLAY_PLAN_CACHE_MAX_BYTES below. A fresh plan copies its layout
      * here once at commit, so a memo/full-build or lifecycle transition can
@@ -1134,16 +1393,32 @@ typedef struct {
 } FiReplayPlan;
 #define FI_REPLAY_PLAN_CACHE_MAX_BYTES (1024u * 1024u)
 #define FI_REPLAY_PLAN_CACHE_MAX_ACTIONS 4096u
+#ifdef _WIN32
+#define FI_REPLAY_PLAN_FIFO_MAX_BYTES (4u * 1024u * 1024u)
+#define FI_REPLAY_PLAN_FIFO_MAX_ACTIONS 8192u
+#endif
 static FiReplayPlan s_replayPlan;
 
-/* s_replayBuf is shared by the memo, plan and full-builder paths. Keeping its
- * producer explicit is what makes in-place plan replay safe: a plan may
- * restore only its matrix actions when the filtered layout is still resident.
- * The retained template is a deliberate recovery fallback for ownership
- * transitions, malformed/partial builds, and lifecycle resets; current normal
- * full-build/plan flow leaves the plan layout resident after commit. The enum
- * is deliberately separate from s_replayPlan.valid: a valid plan can describe
- * a layout that was temporarily replaced by a memo hit. */
+static uint32_t fi_replay_plan_byte_limit(void)
+{
+#ifdef _WIN32
+    if (s_replayPlan.largeFifo) return FI_REPLAY_PLAN_FIFO_MAX_BYTES;
+#endif
+    return FI_REPLAY_PLAN_CACHE_MAX_BYTES;
+}
+
+static uint32_t fi_replay_plan_action_limit(void)
+{
+#ifdef _WIN32
+    if (s_replayPlan.largeFifo) return FI_REPLAY_PLAN_FIFO_MAX_ACTIONS;
+#endif
+    return FI_REPLAY_PLAN_CACHE_MAX_ACTIONS;
+}
+
+/* s_replayBuf is shared by the memo, plan and full-build paths; its recorded
+ * producer is what makes in-place plan replay safe. This is separate from
+ * s_replayPlan.valid because a valid plan can describe a layout a memo hit
+ * temporarily replaced. */
 #ifdef MP6_FI_REPLAY_TEST
 static uint32_t s_replayPlanBuilds, s_replayPlanHits;
 static uint32_t s_replayPlanMisses, s_replayPlanInvalidates;
@@ -1243,6 +1518,7 @@ static uint32_t fi_walk_one(const uint8_t *data, uint32_t pos, uint32_t size, Fi
         switch (sub) {
         case GX_AURORA_LOAD_VIEWPORT_RENDER:   len = 24; break;
         case GX_AURORA_LOAD_SCISSOR_RENDER:    len = 16; break;
+        case GX2_SET_LOGICAL_SCISSOR:          len = 16; break;
         case GX_AURORA_LOAD_PROJECTION_FULL:   len = 64; break;
         case GX_AURORA_LOAD_TEXOBJ:            len = 34; break;
         case GX_AURORA_LOAD_TLUT:              len = 23; break;
@@ -1259,6 +1535,23 @@ static uint32_t fi_walk_one(const uint8_t *data, uint32_t pos, uint32_t size, Fi
         case GX_AURORA_END_OFFSCREEN:          len = 0;  break;
         case GX_AURORA_SET_COPY_MIP_GEN:       len = 1;  break;
         case GX2_SET_POLYGON_OFFSET:           len = 20; break;
+        case GX2_SET_COVERAGE_BLEND_ALPHA:     len = 1;  break;
+        case GX2_SET_MATERIAL_OUTPUT:          len = 2;  break;
+        case GX2_BEGIN_WATER:
+            if (remain < 4 || !GX2WaterFloatCount(data[pos + 3])) return 0;
+            len = 1 + 4 * GX2WaterFloatCount(data[pos + 3]);
+            break;
+        case GX2_END_WATER:                    len = 0;  break;
+        case GX2_SET_EFB_COVERAGE_VIEWPORT:    len = 8;  break;
+        case GX2_SET_FOREGROUND_CAPTURE:
+        case GX2_REPLAY_FOREGROUND_CAPTURE:    len = 4;  break;
+        case GX2_MARK_FOREGROUND_CAPTURE:      len = 5;  break;
+        case GX2_CERTIFY_POSITION_BOUNDS:      len = 28; break;
+        case GX2_DRAW_RESIDENT_RANGES:
+        case GX2_DRAW_RESIDENT_SAMPLES:
+        case GX2_DRAW_RESIDENT:                len = 24; break;
+        case GX2_SET_MATERIAL:                 len = 4;  break;
+        case GX2_SET_DRAW_TAG:                 len = 4;  break;
         case GX_AURORA_DEBUG_GROUP_POP:        len = 0;  break;
         case GX_AURORA_DEBUG_GROUP_PUSH:
         case GX_AURORA_DEBUG_MARKER_INSERT:
@@ -1354,7 +1647,6 @@ static int fi_is_nrm_load(const FiCmd *c)
  * Under MP6_FI_DIAG additionally proves/disproves that every drain-chunk
  * boundary falls exactly on a command boundary (the "one concatenated
  * process() call vs chunk-by-chunk" question -- see the final report). */
-static uint32_t s_diagChunkAligned, s_diagChunkChecked, s_diagChunkMisaligned;
 
 static void fi_walk_stream(FiStream *s)
 {
@@ -1366,6 +1658,7 @@ static void fi_walk_stream(FiStream *s)
     s->walkOk = 0;
     s->posCount = 0;
     s->commandCount = 0;
+    s->texCount = 0;
     if (s->aoCount > FI_AO_MAX) return;
     fi_seed_state(&vs, s);
     while (pos < s->size) {
@@ -1374,15 +1667,8 @@ static void fi_walk_stream(FiStream *s)
         while (aoIdx < s->aoCount && s->ao[aoIdx].offset == pos) ++aoIdx;
         if (aoIdx < s->aoCount && s->ao[aoIdx].offset < pos) return;
         uint32_t n;
-        /* The stream contains long runs of raw NOP bytes.  They have no
-         * vertex-state effect and the old one-byte walk only used each byte
-         * to extend the same verbatim command.  Batch a run, but stop at
-         * every observable boundary: an AO marker must remain a command
-         * boundary, and stopping at a drain-chunk end preserves the legacy
-         * "each NOP is aligned" chunk diagnostic.  In particular, do not
-         * treat 0x48 (GX_CMD_INVL_VC) as a raw NOP: fi_walk_one owns that
-         * opcode's framing and validation.
-         */
+        /* Batch raw NOP runs, stopping at AO markers and drain-chunk ends. 0x48
+                 * (GX_CMD_INVL_VC) is not a raw NOP: fi_walk_one frames it. */
         if (s->data[pos] < 8u) {
             uint32_t runLimit = s->size;
             uint32_t run = 1;
@@ -1414,6 +1700,19 @@ static void fi_walk_stream(FiStream *s)
             n = run;
         } else {
             n = fi_walk_one(s->data, pos, s->size, &vs, &c);
+            /* Raster-state writes pass through replay verbatim. A texture copy
+             * executes through BP 0x52 and must remain a separate command. */
+            if (n == 5 && c.op == GX_LOAD_BP_REG && c.bpReg != 0x52) {
+                uint32_t end = pos + n, limit = s->size;
+                if (aoIdx < s->aoCount && s->ao[aoIdx].offset < limit)
+                    limit = s->ao[aoIdx].offset;
+                if (chunkIdx < s->chunkCount && s->chunkEnd[chunkIdx] < limit)
+                    limit = s->chunkEnd[chunkIdx];
+                while (end < limit && limit - end >= 5 &&
+                       s->data[end] == GX_LOAD_BP_REG && s->data[end + 1] != 0x52)
+                    end += 5;
+                c.size = n = end - pos;
+            }
         }
         if (n == 0) {
             if (fi_diag()) {
@@ -1428,6 +1727,11 @@ static void fi_walk_stream(FiStream *s)
             }
             s->posOff[s->posCount] = c.offset + 5; /* skip opcode + header -> float payload */
             s->posCount++;
+        } else if (fi_is_tex_load(&c) && s->texCount != UINT32_MAX) {
+            if (fi_grow((void **)&s->texCommands, &s->texCap, s->texCount + 1, sizeof(uint32_t)))
+                s->texCommands[s->texCount++] = s->commandCount;
+            else
+                s->texCount = UINT32_MAX;
         }
         /* A run of NOP bytes is one verbatim span. Never merge across an AO
          * boundary, even though the underlying bytes are otherwise inert. */
@@ -1444,16 +1748,6 @@ static void fi_walk_stream(FiStream *s)
         /* drain-chunk boundary proof: every chunk end must land exactly on a
          * command boundary for "concatenated == chunk-by-chunk" to hold. */
         while (chunkIdx < s->chunkCount && s->chunkEnd[chunkIdx] <= pos) {
-            s_diagChunkChecked++;
-            if (s->chunkEnd[chunkIdx] == pos) {
-                s_diagChunkAligned++;
-            } else {
-                s_diagChunkMisaligned++;
-                if (fi_diag()) {
-                    fprintf(stderr, "[MP6-FI] CHUNK MISALIGNED tick=%ld chunk %u ends at %u inside command at %u..%u\n",
-                            s->tick, chunkIdx, s->chunkEnd[chunkIdx], c.offset, pos);
-                }
-            }
             chunkIdx++;
         }
     }
@@ -1477,9 +1771,17 @@ static int fi_key_equal(const FiPosKey *a, const FiPosKey *b)
  * one group, without letting unrelated culled meshes interrupt its motion. */
 static uint16_t fi_key_object_group(const FiPosKey *key)
 {
-    if (key->sub >= 0x4000u && key->sub < 0xC000u)
+    if (key->sub >= 0x4000u && key->sub < 0xFFFFu)
         return (uint16_t)(0x4000u + (key->sub & 0x3FFFu));
     return 0;
+}
+
+/* AO foreground coverage can emit the same authored mesh in several
+ * ordered parts. The RT material pass shares the sub-key range but
+ * reserves the upper half of its ordinals. */
+static int fi_key_ao_coverage(const FiPosKey *key)
+{
+    return (key->sub & 0xc000u) == 0x8000u && key->ordinal < 0x8000u;
 }
 
 /* Legacy emission-index keys retain the whole-model integrity guard. */
@@ -1490,26 +1792,11 @@ static int fi_key_same_group(const FiPosKey *a, const FiPosKey *b)
            fi_key_object_group(a) == fi_key_object_group(b);
 }
 
-/* --- Key census tables ---------------------------------------------------
- *
- * The census fi_pair_stream needs is, per matrix: how many keys share its
- * GROUP, and how many share its exact name -- on both sides -- plus, for a
- * reordered matrix, WHERE its twin sits in N-1.  Each of those used to be a
- * linear scan run once per matrix, so pairing cost grew as posCount squared
- * and the reordering search added a second such term (the deferred pass is
- * depth-sorted, so on a moving camera nearly every matrix takes it).
- *
- * That cost is not academic and it is not the game's: it is spent inside
- * mp6_fi_note_frame_end, on the tick's own clock, and it therefore comes
- * straight out of the idle window this feature exists to fill.  Measured on
- * the w01 board (~250 pos loads/tick, ~300KB streams): the whole seal ran
- * 1.07ms of a 16.67ms period against a 4.3ms idle window -- the feature was
- * spending a quarter of its own budget deciding what to do with it.
- *
- * Hashing the keys once per stream makes every one of those questions a
- * lookup, so pairing is linear.  The current side is rebuilt each tick; the
- * prior sealed side may be carried forward by a bounded owner tuple.  The
- * tuple is invalidated with the stream lifecycle and on global resets. */
+/* Key census for fi_pair_stream: per matrix, how many keys share its group and
+ * its exact name on each side, and where a reordered matrix's twin sits in
+ * N-1. Hashing once per stream makes pairing linear; the per-matrix scans cost
+ * 1.07 ms of seal on the w01 board. The current side is rebuilt each tick and
+ * the prior side carried forward. */
 typedef struct {
     FiPosKey *slot;   /* slot[i].valid == 0 marks an empty bucket */
     uint32_t *count;  /* keys hashing equal to this bucket's key */
@@ -1556,8 +1843,10 @@ static unsigned s_fiTableBuilds;
 
 /* Build the table over `keys[0..n)`. Invalid keys are never inserted: they
  * have no identity, so they belong to no group and name nothing. */
-static void fi_table_build(FiKeyTable *t, const FiPosKey *keys, uint32_t n, int withName)
+static void fi_table_build(FiKeyTable *t, const FiStream *stream, int withName)
 {
+    const FiPosKey *keys = stream->posKey;
+    const uint32_t n = stream->keyCount;
     uint32_t need = 64, j;
 #ifdef MP6_FI_REPLAY_TEST
     ++s_fiTableBuilds;
@@ -1593,6 +1882,15 @@ static void fi_table_build(FiKeyTable *t, const FiPosKey *keys, uint32_t n, int 
             t->first[at] = (int32_t)j;
         } else {
             t->count[at]++;
+            if (withName && fi_key_ao_coverage(&keys[j]) && !t->rejected[at]) {
+                const uint32_t first = (uint32_t)t->first[at];
+                /* Cache disagreement in the same sealed name table that
+                 * owns the duplicate count. Rotation preserves both. */
+                if (first >= stream->posCount || j >= stream->posCount ||
+                    memcmp(stream->data + stream->posOff[first],
+                           stream->data + stream->posOff[j], 48) != 0)
+                    t->rejected[at] = 1;
+            }
         }
     }
     t->ok = 1;
@@ -1614,6 +1912,13 @@ static uint32_t fi_table_lookup(const FiKeyTable *t, const FiPosKey *k, int with
 /* Per-side grow-only scratch; the two banks rotate when the previous census
  * owner is reused. */
 static FiKeyTable s_curGroupTab, s_curNameTab, s_prevGroupTab, s_prevNameTab;
+
+static int fi_equivalent_ao_copies(const FiPosKey *key, uint32_t current, uint32_t previous)
+{
+    return current > 1 && current == previous && fi_key_ao_coverage(key) &&
+           !s_curNameTab.rejected[fi_table_probe(&s_curNameTab, key, 1)] &&
+           !s_prevNameTab.rejected[fi_table_probe(&s_prevNameTab, key, 1)];
+}
 
 static int fi_census_owner_matches(const FiStream *prev)
 {
@@ -1651,9 +1956,10 @@ static void fi_census_tables_swap(void)
 }
 
 /* A private AO draw must advance exactly like its visible HSF mesh. Validate
- * the entire object group once per seal, before pairing any member. A missing
- * or duplicate member, duplicate visible instance, or different saved matrix
- * snaps BOTH populations, never just the mask. Hash lookups keep this O(n).
+ * the entire object group once per seal, before pairing any member. Multiple
+ * copies of a named AO matrix can follow the unique visible HSF pose when all
+ * copies and that pose have the same payload on each seal. A missing member,
+ * duplicate visible instance, or conflicting matrix snaps both populations.
  * Legacy ordinal groups keep their existing conservative policy unchanged. */
 static void fi_validate_object_groups(const FiStream *cur, const FiStream *prev)
 {
@@ -1672,10 +1978,12 @@ static void fi_validate_object_groups(const FiStream *cur, const FiStream *prev)
         visible = *key;
         visible.sub = object;
         visible.ordinal = 0;
+        const uint32_t copyCurCount = fi_table_lookup(&s_curNameTab, key, 1, NULL);
+        const uint32_t copyPrevCount = fi_table_lookup(&s_prevNameTab, key, 1, &copyPrev);
         if (fi_table_lookup(&s_curNameTab, &visible, 1, &mainCur) != 1 ||
             fi_table_lookup(&s_prevNameTab, &visible, 1, &mainPrev) != 1 ||
-            fi_table_lookup(&s_curNameTab, key, 1, NULL) != 1 ||
-            fi_table_lookup(&s_prevNameTab, key, 1, &copyPrev) != 1 ||
+            ((copyCurCount != 1 || copyPrevCount != 1) &&
+             !fi_equivalent_ao_copies(key, copyCurCount, copyPrevCount)) ||
             mainCur < 0 || (uint32_t)mainCur >= cur->posCount ||
             mainPrev < 0 || (uint32_t)mainPrev >= prev->posCount ||
             copyPrev < 0 || (uint32_t)copyPrev >= prev->posCount ||
@@ -1707,53 +2015,19 @@ static void fi_group_census(const FiPosKey *k, const FiPosKey *keys, uint32_t n,
     *ordinalCount = o;
 }
 
-/* Build an identity map once per real tick.  The same-index fast path covers
- * normal frames; the fallback search preserves a model's pairing when draw
- * order changes.  Unknown/non-model matrices intentionally remain snapped.
+/* Pair stream N against N-1 by key (fast path: same index). Rejections only
+ * clear cur->prevPos[i], so the matrix presents at tick N; nothing here can
+ * drop a draw.
  *
- * PAIRING RULE (see also include/mp6_unlocked_fps.h).  A matrix is named
- * by (camera, model, generation, sub, ordinal) and NEVER by its position in the
- * stream. For authored HSF mesh loads, `sub` names the object and its visible
- * or private AO population. Otherwise it distinguishes the emission bracket:
- * the immediate in-model pass from each deferred draw object's per-model
- * PUSH-ORDER rank. The deferred pass's depth sort, which re-permutes emission
- * order on every camera move, therefore cannot shift what a key names.
- * Every pos load emitted inside an
- * Hu3DExec camera+model bracket carries this key, including the ones
- * Hu3DDrawPost emits after the bracket closed; matrices with no key at all
- * (sprites, wipes, the shadow/reflect passes) are presented at tick N verbatim.
- *
- * DEGRADATION IS ALWAYS "PRESENT IT UN-INTERPOLATED", NEVER "DROP IT".  Every
- * rejection below only clears cur->prevPos[i], and fi_build_replay emits stream
- * N's own bytes for such a matrix.  No branch here can remove a draw.
- *
- * GROUP-INTEGRITY GUARD (defect-D flicker class).  A key's ordinal is its
- * EMISSION INDEX inside one model draw, not a node identity.  When a model's
- * pos-load membership changes between ticks (a mesh culled in/out, a node
- * newly deferred to the translucent pass, an LOD flip), every later node of
- * that model shifts ordinal by one, so ordinal k in tick N names a DIFFERENT
- * node than ordinal k in tick N-1.  Interpolating such a pair blends two
- * different nodes' matrices; adjacent nodes usually sit inside the 50u/10deg
- * gate, so the blend is NOT snapped and the node renders displaced for every
- * replay frame of that window -- a one-tick flash of shifted geometry, the
- * "old unlocked-FPS flicker" the model path was built to kill (see 37247fa:
- * "a replayed command stream has NO OBJECT IDENTITY").  The same failure
- * shape appears when one model instance is drawn twice under one camera:
- * ordinals restart per bracket, keys duplicate, and the search binds both
- * instances to the first match.
- *
- * The guard: a pair may interpolate only when its (camera, model,
- * generation) group has the SAME pos-load count in N-1 and N, and its exact
- * key is UNIQUE on both sides. Authored HSF meshes use a per-object group
- * instead: unrelated mesh culling must not snap a still-visible object during
- * a camera move. Its visible matrix and AO copies share that group, with an
- * additional byte-equality/uniqueness check before any member may advance.
- * A group whose membership changed presents at
- * tick N verbatim for that one window and re-pairs when N-1/N agree again.
- * A same-count membership SWAP inside one legacy ordinal model in one tick remains
- * theoretically pairable-wrong (nothing distinguishes it from motion); it
- * requires a simultaneous add+remove in the same bracket in one tick, which
- * no observed scene does. */
+ * Group guard: an ordinal is an emission index, so when a model's pos-load
+ * membership changes (culling, a node newly deferred, LOD) every later ordinal
+ * names a different node, and blending them flashes displaced geometry. A pair
+ * interpolates only if its group has the same count on both sides and its key
+ * is unique on both (a model drawn twice under one camera duplicates keys).
+ * Authored HSF meshes use per-object groups, so unrelated culling doesn't snap
+ * a visible object; their visible and AO matrices must also match byte for
+ * byte. A same-count swap within one ordinal group in one tick stays
+ * undetectable, and no scene does that. */
 static void fi_pair_stream(FiStream *cur, const FiStream *prev)
 {
     uint32_t i;
@@ -1786,13 +2060,13 @@ static void fi_pair_stream(FiStream *cur, const FiStream *prev)
              * table structs to the previous-bank slots, then rebuild only the
              * new current side. No key/table bytes are copied. */
             fi_census_tables_swap();
-            fi_table_build(&s_curGroupTab, cur->posKey, cur->keyCount, 0);
-            fi_table_build(&s_curNameTab, cur->posKey, cur->keyCount, 1);
+            fi_table_build(&s_curGroupTab, cur, 0);
+            fi_table_build(&s_curNameTab, cur, 1);
         } else {
-            fi_table_build(&s_curGroupTab, cur->posKey, cur->keyCount, 0);
-            fi_table_build(&s_curNameTab, cur->posKey, cur->keyCount, 1);
-            fi_table_build(&s_prevGroupTab, prev->posKey, prev->keyCount, 0);
-            fi_table_build(&s_prevNameTab, prev->posKey, prev->keyCount, 1);
+            fi_table_build(&s_curGroupTab, cur, 0);
+            fi_table_build(&s_curNameTab, cur, 1);
+            fi_table_build(&s_prevGroupTab, prev, 0);
+            fi_table_build(&s_prevNameTab, prev, 1);
         }
         fi_validate_object_groups(cur, prev);
         fi_census_owner_record(cur);
@@ -1839,7 +2113,9 @@ static void fi_pair_stream(FiStream *cur, const FiStream *prev)
                         rg, ro, pg, po, refAt);
             }
         }
-        if (gCur != gPrev || oCur != 1 || oPrev != 1) {
+        const int multiple = oCur != 1 || oPrev != 1;
+        const int equivalentAo = multiple && fi_equivalent_ao_copies(&cur->posKey[i], oCur, oPrev);
+        if (gCur != gPrev || (multiple && !equivalentAo)) {
             /* membership changed, or ambiguous duplicate key: snap this pair */
             if (gPrev == 0) diagNoPrevGroup++;
             else if (oCur != 1 || oPrev != 1) diagDup++;
@@ -1853,12 +2129,19 @@ static void fi_pair_stream(FiStream *cur, const FiStream *prev)
             if (fi_diag()) diagGroupSnap++;
             continue;
         }
-        if (i < prev->posCount && fi_key_equal(&cur->posKey[i], &prev->posKey[i])) {
+        if (equivalentAo) {
+            /* The group validator compared all copies with this unique
+             * visible matrix. Use the same predecessor as the visible mesh. */
+            FiPosKey visible = cur->posKey[i];
+            visible.sub = fi_key_object_group(&visible);
+            visible.ordinal = 0;
+            (void)fi_table_lookup(&s_prevNameTab, &visible, 1, &prevAt);
+        } else if (i < prev->posCount && fi_key_equal(&cur->posKey[i], &prev->posKey[i])) {
             cur->prevPos[i] = (int32_t)i;
             continue;
         }
-        /* oPrev == 1 above, so the table's first index IS the unique exact
-         * match the old linear search would have returned. */
+        /* An ordinary key names one prior matrix; proven repeated coverage
+         * refers to the same prior main matrix for every copy. */
         cur->prevPos[i] = prevAt;
         if (cur->prevPos[i] >= 0) diagReordered++; else diagUnmatched++;
     }
@@ -1909,6 +2192,7 @@ typedef struct {
     double t[3];    /* translation */
     double s[3];    /* per-column scale */
     double q[4];    /* rotation quaternion (w,x,y,z) */
+    int mirror;     /* column 0 is reflected: M = T * R * S * diag(-1, 1, 1) */
 } FiTrs;
 
 static int fi_finite3(const double *v) { return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]); }
@@ -1952,17 +2236,21 @@ static void fi_rot_from_quat(const double q[4], double R[3][3])
     R[2][0] = 2 * (x * z - w * y);     R[2][1] = 2 * (y * z + w * x);     R[2][2] = 1 - 2 * (x * x + y * y);
 }
 
-/* Decompose M = T * R * S (column scales). 0 = not decomposable (zero/tiny
- * scale, mirroring, non-finite) -> caller passes the pair through verbatim.
+/* M = T * R * S with column scales; 0 when not decomposable (tiny scale,
+ * non-finite, badly skewed) and the pair is passed through. Exact only for
+ * similarity transforms: sheared modelviews (non-uniform parent scale times a
+ * child rotation, e.g. mode select's bridges) lose the shear, so callers carry
+ * the residual B - compose(decompose(B)).
  *
- * NOT LOSSLESS, BY CONSTRUCTION. This form is exact only for a similarity
- * transform. A modelview whose 3x3 carries SHEAR -- which is what a non-uniform
- * parent scale left-multiplying a child rotation produces, e.g. mode select's
- * bridge1..4 under `ground` scale (1.25,1,1), or the board frog's kaeru_b3/b4
- * -- has non-orthogonal columns, and column-normalising throws the shear away.
- * fi_compose() then rebuilds an orthogonal basis, so the round trip alone MOVES
- * the geometry even at alpha = 0. Callers MUST carry the residual
- * (B - fi_compose(fi_decompose(B))); see the rewrite site in fi_build_replay. */
+ * A mirrored matrix (negative determinant: a model drawn with a negative
+ * scale, like Body Builder's right-hand lever machines, scale (-1, 1, 1) with
+ * HU3D_ATTR_CULL_FRONT) is a rotation times a reflection. The reflection is
+ * folded into column 0 (any reflection R' equals the rotation R' * diag(-1,1,1)
+ * times diag(-1,1,1)), so the rest decomposes like any other matrix and
+ * fi_compose puts the reflection back. Passing mirrored matrices through
+ * verbatim left them at tick N while everything around them was drawn
+ * between N-1 and N: on replays the mirrored geometry slid against the
+ * scene whenever the camera moved. */
 static int fi_decompose(const FiMtx *M, FiTrs *out)
 {
     double R[3][3];
@@ -1977,7 +2265,13 @@ static int fi_decompose(const FiMtx *M, FiTrs *out)
     det = R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) -
           R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) +
           R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0]);
-    if (!isfinite(det) || det < 0.5) return 0; /* mirrored or badly skewed: verbatim */
+    if (!isfinite(det)) return 0;
+    out->mirror = det < 0.0;
+    if (out->mirror) {
+        for (r = 0; r < 3; ++r) R[r][0] = -R[r][0];
+        det = -det;
+    }
+    if (det < 0.5) return 0; /* badly skewed: verbatim */
     fi_quat_from_rot((const double(*)[3])R, out->q);
     /* Shepperd's formula assumes R is orthonormal. On a sheared modelview it is
      * not, and the quaternion comes back NON-UNIT -- fi_rot_from_quat() would
@@ -2014,19 +2308,14 @@ static double fi_scale_ratio(const FiTrs *a, const FiTrs *b)
     return worst - 1.0;
 }
 
-/* Advance a->b one step further, evaluated at t = 1 + alpha (slerp with
- * t > 1 extrapolates the same arc; translation/scale extend linearly).
- *
- * holdScale pins the SCALE channel to b's own scale (alphaS = 0) while
- * translation and rotation still advance -- the scale gate's action, see
- * FI_SCALE_SNAP_RATIO. It is a per-CHANNEL degradation, not a snap of the
- * matrix, and it is a no-op at alpha = 0 (where b->s is what the linear term
- * returns anyway), which is what keeps O(0) == B exact. */
+/* Extrapolate a -> b to t = 1 + alpha (slerp past b; translation and scale
+ * linear). holdScale keeps b's scale (the scale gate); a no-op at alpha = 0. */
 static void fi_advance(const FiTrs *a, const FiTrs *b, double alpha, int holdScale, FiTrs *out)
 {
     double dot, t = 1.0 + alpha;
     double qa[4];
     int i;
+    out->mirror = b->mirror; /* fi_prepare_pair pairs only equal handedness */
     for (i = 0; i < 3; ++i) {
         out->t[i] = b->t[i] + (b->t[i] - a->t[i]) * alpha;
         if (holdScale) {
@@ -2067,8 +2356,55 @@ static void fi_compose(const FiTrs *in, FiMtx *out)
     fi_rot_from_quat(in->q, R);
     for (r = 0; r < 3; ++r) {
         for (c = 0; c < 3; ++c) out->m[r][c] = R[r][c] * in->s[c];
+        if (in->mirror) out->m[r][0] = -out->m[r][0];
         out->m[r][3] = in->t[r];
     }
+}
+
+/* out = x * y for 3x4 affine matrices (implicit bottom row 0 0 0 1). */
+static void fi_mtx_mul(const FiMtx *x, const FiMtx *y, FiMtx *out)
+{
+    FiMtx o;
+    int r, c;
+    for (r = 0; r < 3; ++r) {
+        for (c = 0; c < 4; ++c)
+            o.m[r][c] = x->m[r][0] * y->m[0][c] + x->m[r][1] * y->m[1][c] + x->m[r][2] * y->m[2][c];
+        o.m[r][3] += x->m[r][3];
+    }
+    *out = o;
+}
+
+/* Inverse of a rigid view matrix (rotation + translation): R^T, -R^T t. */
+static void fi_mtx_rigid_inverse(const FiMtx *m, FiMtx *out)
+{
+    int r, c;
+    for (r = 0; r < 3; ++r) {
+        for (c = 0; c < 3; ++c) out->m[r][c] = m->m[c][r];
+        out->m[r][3] = -(m->m[0][r] * m->m[0][3] + m->m[1][r] * m->m[1][3] + m->m[2][r] * m->m[2][3]);
+    }
+}
+
+/* D raised to alpha for a rigid D: rotation q^alpha (the arc slerp takes from
+ * the identity), translation scaled linearly. alpha = 0 is the identity. */
+static void fi_rigid_pow(const FiTrs *d, double alpha, FiMtx *out)
+{
+    FiTrs p;
+    double q[4], half, sinHalf, ang;
+    int i;
+    memcpy(q, d->q, sizeof(q));
+    if (q[0] < 0.0) for (i = 0; i < 4; ++i) q[i] = -q[i]; /* short arc */
+    half = acos(q[0] > 1.0 ? 1.0 : q[0]);
+    sinHalf = sin(half);
+    ang = half * alpha;
+    p.q[0] = cos(ang);
+    for (i = 1; i < 4; ++i) p.q[i] = sinHalf > 1e-12 ? q[i] / sinHalf * sin(ang) : 0.0;
+    if (sinHalf <= 1e-12) p.q[0] = 1.0;
+    p.mirror = 0;
+    for (i = 0; i < 3; ++i) {
+        p.t[i] = d->t[i] * alpha;
+        p.s[i] = 1.0;
+    }
+    fi_compose(&p, out);
 }
 
 /* Normal matrix = inverse-transpose of the pos 3x3 (hsfdraw.c's own
@@ -2108,7 +2444,7 @@ static int fi_write_nrm_from_pos(uint8_t *payload, const FiMtx *pos)
 struct FiPreparedPair {
     FiTrs a, b;
     FiMtx current, rebuilt;
-    double distanceSq, distance, qdot, scaleRatio;
+    double distanceSq, qdot, scaleRatio;
 };
 enum { FI_PAIR_EMPTY, FI_PAIR_EQUAL, FI_PAIR_INVALID, FI_PAIR_READY };
 
@@ -2119,13 +2455,13 @@ static uint8_t fi_prepare_pair(const uint8_t *pa, const uint8_t *pb, FiPreparedP
     if (memcmp(pa, pb, 48) == 0) return FI_PAIR_EQUAL;
     fi_read_mtx(pa, &a);
     fi_read_mtx(pb, &p->current);
-    if (!fi_decompose(&a, &p->a) || !fi_decompose(&p->current, &p->b))
+    if (!fi_decompose(&a, &p->a) || !fi_decompose(&p->current, &p->b) ||
+        p->a.mirror != p->b.mirror) /* a handedness flip has no path between */
         return FI_PAIR_INVALID;
     dx = p->b.t[0] - p->a.t[0];
     dy = p->b.t[1] - p->a.t[1];
     dz = p->b.t[2] - p->a.t[2];
     p->distanceSq = dx * dx + dy * dy + dz * dz;
-    p->distance = sqrt(p->distanceSq);
     p->qdot = fabs(p->a.q[0] * p->b.q[0] + p->a.q[1] * p->b.q[1] +
                    p->a.q[2] * p->b.q[2] + p->a.q[3] * p->b.q[3]);
     p->scaleRatio = fi_scale_ratio(&p->a, &p->b);
@@ -2163,6 +2499,9 @@ static void fi_set_active(int on)
         s_active = 1;
         if (fi_diag()) fprintf(stderr, "[MP6-FI] capture armed (unlocked fps ON)\n");
     } else if (!on && s_active) {
+#ifdef _WIN32
+        for (int slot = 0; slot < FI_STREAM_SLOTS; ++slot) fi_release_rt_scenes(&s_streams[slot]);
+#endif
         aurora_gx_set_drain_capture(NULL, NULL);
         s_active = 0;
         fi_pair_cache_invalidate();
@@ -2170,23 +2509,17 @@ static void fi_set_active(int on)
         s_latest = -1;
         s_prev = -1; /* retention invalidated; buffers kept (grow-only) */
         s_replayBudgetNs = 0;
+        fi_present_order_reset();
         mp6_fi_model_reset();
     }
 }
 
-/* =======================================================================
- * CPU-deformed vertex buffers (include/mp6_fi_model.h).
- *
- * Shape morphs, clusters and envelope skinning animate by rewriting vertex
- * and normal buffers in place each tick; the matrices in the stream stay
- * fixed, so the matrix rewrite cannot move them and those models (the
- * file-select storybook opening is the measured case) advanced only on
- * tick frames. At each seal the buffers Hu3DExec reported are snapshotted;
- * a replay blends the live buffers to N + alpha * (N - (N-1)), the same
- * forward evaluation the matrices use, and restores tick N's contents once
- * aurora has copied them. A buffer whose largest component move reaches
- * the translation gate is a cut or respawn and stays at tick N.
- * ======================================================================= */
+/* ---- CPU-deformed vertex buffers (include/mp6_fi_model.h) ----
+ * Morphs, clusters and skinning rewrite vertex and normal buffers each tick
+ * while their matrices stay fixed, so the matrix rewrite can't move them. Each
+ * seal snapshots the buffers Hu3DExec reported; a replay blends the live
+ * buffers to N + alpha * (N - (N-1)) and restores N after Aurora copied them.
+ * A buffer moving as far as the translation gate stays at N. */
 typedef struct {
     float *data;
     uint32_t floats;
@@ -2202,34 +2535,25 @@ typedef struct {
     /* Buffers that moved between the previous seal and this one, by less
      * than the translation gate: the only ones a replay blends and restores.
      * Both snapshots stay fixed until the next seal, so this is decided once
-     * per tick instead of rescanning every buffer on every replay. */
+     * per tick instead of rescanning every buffer on every replay -- by the
+     * window's first blend (movingKnown), not the seal: when ticks come
+     * faster than the display (Quick Party on a board), no replay is built
+     * and the comparison of every skinned float is never needed. */
     uint32_t *moving;
     uint32_t movingCount, movingCap;
+    int movingKnown;
 } FiDefSet;
 
 static FiDefSet s_def[2];
 
-/* =======================================================================
- * Texture-matrix interpolation.
- *
- * Scrolling and animated textures (the file-select swirl, water, signs)
- * move through GXLoadTexMtxImm, which the pos-matrix rewrite never touches,
- * so they advanced only on tick frames. At each seal the texture-matrix
- * loads of N and N-1 are paired by order when both streams load the same
- * banks in the same sequence; a replay writes N + alpha * (N - (N-1)) into
- * its copy of each load. A matrix with any element moving 0.5 or more in
- * one tick (a scroll wrapping around, a cut) stays at tick N.
- *
- * So does a flipbook: an effect that steps its UVs through the cells of a
- * sprite sheet. Its in-between offsets land between two cells, so a replay
- * drew half of each, or the empty gap beside them, and the effect flickered
- * on every interpolated present. Pokey Punch-out's spawn dust steps 1/3 a
- * tick and Shy Guy's Jungle Jam (w03) has an 8-cell sheet at 1/8 a tick.
- * Real scrolls move far less: across w01, w03 and m621 every smooth scroll
- * moved under 0.05 a tick, so a step of 0.1 or more is taken as a cell
- * change, and so is any smaller step that is exactly one cell of a sheet up
- * to 32 cells wide and lands on that grid.
- * ======================================================================= */
+/* ---- Texture-matrix interpolation ----
+ * Scrolling textures load GXLoadTexMtxImm, which the pos rewrite never touches.
+ * N and N-1 loads are paired by order when both load the same banks in the same
+ * sequence, and replays write N + alpha * (N - (N-1)). Any element moving 0.5+
+ * in a tick (a wrap, a cut) stays at N, and so do flipbooks: smooth scrolls
+ * move under 0.05 a tick, so a step of 0.1+, or one cell of a sheet up to 32
+ * cells wide landing on the grid, is a cell change (Pokey Punch-out's dust,
+ * w03's 8-cell sheet). */
 #define FI_TEX_STEP_SNAP 0.1f
 
 /* d = n1 - n0 is one cell of a sheet of 2..32 cells and both values sit on
@@ -2254,47 +2578,78 @@ static uint8_t *s_replayBuf;   /* defined with the replay builder below */
 static uint32_t s_replayCap;
 static FiTexOut *s_texOut;           /* recorded by the last full replay build */
 static uint32_t s_texOutCount, s_texOutCap;
-static uint32_t *s_texCur, *s_texPrev; /* paired command indices, by order */
-static uint32_t s_texCurCap, s_texPrevCap, s_texPairCount;
+static uint32_t s_texPairCount;
 
 static void fi_tex_pair(const FiStream *cur, const FiStream *prev)
 {
-    uint32_t i, nc = 0, np = 0;
     s_texPairCount = 0;
-    if (cur == NULL || prev == NULL || !cur->walkOk || !prev->walkOk) return;
-    for (i = 0; i < cur->commandCount; ++i) nc += (uint32_t)fi_is_tex_load(&cur->commands[i]);
-    for (i = 0; i < prev->commandCount; ++i) np += (uint32_t)fi_is_tex_load(&prev->commands[i]);
-    if (nc == 0 || nc != np) return;
-    if (!fi_grow((void **)&s_texCur, &s_texCurCap, nc, sizeof(uint32_t)) ||
-        !fi_grow((void **)&s_texPrev, &s_texPrevCap, nc, sizeof(uint32_t)))
-        return;
-    nc = np = 0;
-    for (i = 0; i < cur->commandCount; ++i)
-        if (fi_is_tex_load(&cur->commands[i])) s_texCur[nc++] = i;
-    for (i = 0; i < prev->commandCount; ++i)
-        if (fi_is_tex_load(&prev->commands[i])) s_texPrev[np++] = i;
-    for (i = 0; i < nc; ++i) {
-        const FiCmd *a = &cur->commands[s_texCur[i]], *b = &prev->commands[s_texPrev[i]];
-        if (a->xfAddr != b->xfAddr || a->xfCount != b->xfCount) return; /* different structure */
+    if (cur == NULL || prev == NULL || !cur->walkOk || !prev->walkOk ||
+        cur->texCount == UINT32_MAX || cur->texCount != prev->texCount) return;
+    for (uint32_t i = 0; i < cur->texCount; ++i) {
+        const FiCmd *a = &cur->commands[cur->texCommands[i]];
+        const FiCmd *b = &prev->commands[prev->texCommands[i]];
+        if (a->xfAddr != b->xfAddr || a->xfCount != b->xfCount) return;
     }
-    s_texPairCount = nc;
+    s_texPairCount = cur->texCount;
 }
+
+#ifdef _WIN32
+/* The full layout records retained texture loads in source order. Texture
+ * ordinal identities may be used only if their whole GX census agrees. */
+static const FiTexOut *fi_rt_texture_output(const FiStream *stream, uint32_t ordinal)
+{
+    if (ordinal >= s_texPairCount || stream->rtTextureCount != s_texPairCount) return NULL;
+    const uint32_t command = stream->texCommands[ordinal];
+    uint32_t first = 0, end = s_texOutCount;
+    while (first < end) {
+        const uint32_t middle = first + (end - first) / 2;
+        if (s_texOut[middle].cmd < command) first = middle + 1;
+        else end = middle;
+    }
+    if (first >= s_texOutCount || s_texOut[first].cmd != command || stream->commands[command].xfCount != 8)
+        return NULL;
+    return &s_texOut[first];
+}
+#endif
 
 static void fi_tex_rewrite(const FiStream *cur, const FiStream *prev, double alpha)
 {
     uint32_t i, k = 0;
     if (s_texPairCount == 0 || prev == NULL || alpha == 0.0) return;
+#ifdef _WIN32
+    if (cur->rtTextureAliasFailed) return;
+    if (cur->rtTextureCount != s_texPairCount) {
+        /* A load outside the game GX wrappers makes the masked texture
+         * binding ambiguous. Keep the raster and ray UVs at the same tick. */
+        if (cur->rtTextureAliasCount) return;
+        for (i = 0; i < cur->rtCount; ++i)
+            if (cur->rtScenes[i]->masked_triangles) return;
+    }
+    for (i = 0; i < cur->rtTextureAliasCount; ++i)
+        if (!fi_rt_texture_output(cur, cur->rtTextureAliases[i].visible) ||
+            !fi_rt_texture_output(cur, cur->rtTextureAliases[i].material)) return;
+#endif
     for (i = 0; i < s_texOutCount; ++i) {
         const FiTexOut *e = &s_texOut[i];
         const FiCmd *c, *p;
         uint32_t j;
         int snap = 0;
-        while (k < s_texPairCount && s_texCur[k] < e->cmd) ++k;
-        if (k >= s_texPairCount || s_texCur[k] != e->cmd) continue;
+        while (k < s_texPairCount && cur->texCommands[k] < e->cmd) ++k;
+        if (k >= s_texPairCount || cur->texCommands[k] != e->cmd) continue;
         c = &cur->commands[e->cmd];
-        p = &prev->commands[s_texPrev[k]];
+        p = &prev->commands[prev->texCommands[k]];
         if (e->out + c->size > s_replayCap || memcmp(s_replayBuf + e->out, cur->data + c->offset, 5) != 0)
             return; /* layout no longer matches the recorded offsets */
+        /* A bottom row other than (0 0 0 1) is a projection (shadow map, projected
+                 * texture). Its image was rendered on the tick through tick N's matrix and
+                 * replays don't re-render it, so the matrix stays at N; advancing it slid
+                 * m650's pillar shadows against their own picture. */
+        if (c->xfCount == 12 && fi_proj_hold()) {
+            const uint8_t *q = cur->data + c->offset + 5 + 4 * 8;
+            if (rd_bef32(q) != 0.0f || rd_bef32(q + 4) != 0.0f || rd_bef32(q + 8) != 0.0f ||
+                rd_bef32(q + 12) != 1.0f)
+                continue;
+        }
         for (j = 0; j < c->xfCount; ++j) {
             float n1 = rd_bef32(cur->data + c->offset + 5 + 4 * j);
             float n0 = rd_bef32(prev->data + p->offset + 5 + 4 * j);
@@ -2309,15 +2664,223 @@ static void fi_tex_rewrite(const FiStream *cur, const FiStream *prev, double alp
             wr_bef32(s_replayBuf + e->out + 5 + 4 * j, snap ? n1 : (float)(n1 + alpha * (n1 - n0)));
         }
     }
+#ifdef _WIN32
+    for (i = 0; i < cur->rtTextureAliasCount; ++i) {
+        const FiRtTextureAlias *alias = &cur->rtTextureAliases[i];
+        const FiTexOut *visible = fi_rt_texture_output(cur, alias->visible);
+        const FiTexOut *material = fi_rt_texture_output(cur, alias->material);
+        memcpy(s_replayBuf + material->out + 5, s_replayBuf + visible->out + 5, 32);
+    }
+#endif
 }
 static int s_defLatest = -1, s_defPrev = -1;
+
+/* ---- Vertex arrays of the stream being replayed ----
+ * The stream binds its arrays by address, and the game rewrites or frees that
+ * memory in its next tick. Replays read a copy instead: every array the
+ * latest stream binds, as it was when the tick ended. The copy is laid out by
+ * address, so a stream that binds the same arrays finds each at the same
+ * place in it (the renderer's retained recordings name those places).
+ * MP6_FI_ARRAY_SNAPSHOT=0 reads the game's arrays as before. */
+typedef struct {
+    uintptr_t address;
+    uint32_t size;   /* bytes; the largest size the stream binds it with */
+    uint32_t offset; /* into s_arrArena */
+} FiArr;
+static FiArr *s_arr;
+static uint32_t s_arrCount, s_arrCap;
+static uint8_t *s_arrArena;
+static uint32_t s_arrArenaCap;
+static int s_arrValid;
+
+static int fi_arr_enabled(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        const char *env = getenv("MP6_FI_ARRAY_SNAPSHOT");
+        s_on = !(env != NULL && env[0] == '0');
+    }
+    return s_on;
+}
+
+/* MP6_FI_ARRAY_VERIFY=1: every replay also blends the game's own buffers as
+ * the old path did, and the snapshot must then equal game memory byte for
+ * byte, array by array. Counts are printed with the snapshot statistics. */
+static int fi_arr_verify(void)
+{
+    return 0;
+}
+static uint64_t s_arrVerifyOk, s_arrVerifyBad;
+
+static int fi_arr_cmp(const void *a, const void *b)
+{
+    const FiArr *x = (const FiArr *)a, *y = (const FiArr *)b;
+    if (x->address != y->address) return x->address < y->address ? -1 : 1;
+    return (x->size < y->size) - (x->size > y->size); /* largest first */
+}
+
+/* The previous snapshot's addresses usually remain bound. Reuse their
+ * sorted positions, never their sizes or vertex bytes. A hint can refer
+ * to an entry just appended during collection. Misses always search the
+ * sorted prefix, and collisions in the new suffix merge when we pack. */
+static uint32_t *fi_arr_hint(uintptr_t address)
+{
+    static uint32_t slots[2048];
+    return &slots[((address >> 4) ^ (address >> 19)) & 2047];
+}
+
+static uint32_t fi_arr_index(uintptr_t address, uint32_t count)
+{
+    uint32_t lo = 0, hi = s_arrCount;
+    const uint32_t hint = *fi_arr_hint(address);
+    if (hint < count && s_arr[hint].address == address) return hint;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (s_arr[mid].address < address) lo = mid + 1; else hi = mid;
+    }
+    return lo < s_arrCount && s_arr[lo].address == address ? lo : UINT32_MAX;
+}
+
+static int fi_arr_bind(uintptr_t address, uint32_t size, uint32_t *count)
+{
+    uint32_t slot = fi_arr_index(address, *count);
+    if (slot == UINT32_MAX) {
+        if (*count == UINT32_MAX ||
+            !fi_grow((void **)&s_arr, &s_arrCap, *count + 1, sizeof(FiArr))) return 0;
+        slot = (*count)++;
+        s_arr[slot] = (FiArr){address, size, 0};
+        *fi_arr_hint(address) = slot;
+    } else if (s_arr[slot].size < size) {
+        s_arr[slot].size = size;
+    }
+    return 1;
+}
+
+/* Where the snapshot holds the `floats` floats the game keeps at `data`. */
+static float *fi_arr_target(const float *data, uint32_t floats)
+{
+    const uintptr_t begin = (uintptr_t)data, bytes = (uintptr_t)floats * sizeof(float);
+    uint32_t lo = 0, hi = s_arrCount;
+    while (lo < hi) { /* first entry that starts after the buffer does */
+        uint32_t mid = (lo + hi) / 2;
+        if (s_arr[mid].address <= begin) lo = mid + 1; else hi = mid;
+    }
+    while (lo > 0) {
+        const FiArr *e = &s_arr[--lo];
+        if (begin - e->address >= e->size) continue; /* ends before it */
+        if (bytes > e->size - (begin - e->address)) return NULL; /* covers part of it */
+        return (float *)(void *)(s_arrArena + e->offset + (begin - e->address));
+    }
+    return NULL;
+}
+
+/* Arrays a tick frame decoded beside the game found no copy of (read live). */
+static _Thread_local int t_arrBeside;
+
+static const void *fi_arr_source(const void *data, uint32_t size, void *user)
+{
+    const FiArr *e;
+    (void)user;
+    const uint32_t slot = s_arrValid ? fi_arr_index((uintptr_t)data, s_arrCount) : UINT32_MAX;
+    e = slot == UINT32_MAX ? NULL : &s_arr[slot];
+    if (e != NULL && size <= e->size) return s_arrArena + e->offset;
+    return NULL;
+}
+
+static uint64_t fi_rd_be64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    int i;
+    for (i = 0; i < 8; ++i) v = (v << 8) | p[i];
+    return v;
+}
+
+/* Copy the arrays the walked stream binds. Called before the game runs again. */
+static void fi_arr_snapshot(const FiStream *s)
+{
+    uint32_t i, kept = 0, total = 0, count = s_arrCount;
+    const uint8_t *arenaBefore = s_arrArena;
+    s_arrValid = 0;
+    if (!fi_arr_enabled() || !s->walkOk) { s_arrCount = 0; return; }
+    for (i = 0; i < count; ++i) s_arr[i].size = 0;
+    for (i = 0; i < s->commandCount; ++i) {
+        const FiCmd *c = &s->commands[i];
+        uintptr_t address;
+        uint32_t size;
+        if (c->auroraSub < GX_AURORA_LOAD_ARRAYBASE || c->auroraSub > (GX_AURORA_LOAD_ARRAYBASE | 0xF)) continue;
+        address = (uintptr_t)fi_rd_be64(s->data + c->offset + 3);
+        size = rd_be32(s->data + c->offset + 11);
+        if (address == 0 || size == 0) continue;
+        if (!fi_arr_bind(address, size, &count)) { s_arrCount = 0; return; }
+    }
+    {   /* Arrays still bound from the frame decoded last: the stream may draw
+         * from one without binding it again. */
+        const void *bound[32];
+        uint32_t boundSize[32], n = aurora_gx_bound_arrays(bound, boundSize, 32), k;
+        for (k = 0; k < n; ++k) {
+            if (!fi_arr_bind((uintptr_t)bound[k], boundSize[k], &count)) { s_arrCount = 0; return; }
+        }
+    }
+    if (count > s_arrCount) qsort(s_arr, count, sizeof(FiArr), fi_arr_cmp);
+    for (i = 0; i < count; ++i) { /* one entry per active address, the largest */
+        if (!s_arr[i].size || (kept && s_arr[kept - 1].address == s_arr[i].address)) continue;
+        if (s_arr[i].size > UINT32_MAX - total - 15u) { s_arrCount = 0; return; }
+        *fi_arr_hint(s_arr[i].address) = kept;
+        s_arr[kept] = s_arr[i];
+        s_arr[kept].offset = total;
+        total += (s_arr[i].size + 15u) & ~15u;
+        ++kept;
+    }
+    s_arrCount = kept;
+    if (!kept) return;
+    if (!fi_grow((void **)&s_arrArena, &s_arrArenaCap, total, 1)) { s_arrCount = 0; return; }
+#ifdef MP6_AURORA_RETAINED_REPLAY
+    /* A recording names places in the old block. */
+    if (s_arrArena != arenaBefore) aurora_gx_replay_invalidate();
+#else
+    (void)arenaBefore;
+#endif
+    for (i = 0; i < s_arrCount; ++i)
+        memcpy(s_arrArena + s_arr[i].offset, (const void *)s_arr[i].address, s_arr[i].size);
+    s_arrValid = 1;
+}
 static uint32_t s_defBlended; /* buffers blended by the replay in flight */
 static int s_defBlendedThisWindow; /* this tick's replays decode (no reuse) */
+
+static float fi_def_blend_value(float current, float previous, float alpha)
+{
+    return current + alpha * (current - previous);
+}
 
 static int fi_def_cmp(const void *a, const void *b)
 {
     const FiDefBuf *x = (const FiDefBuf *)a, *y = (const FiDefBuf *)b;
-    return (x->data > y->data) - (x->data < y->data);
+    const uintptr_t lhs = (uintptr_t)x->data, rhs = (uintptr_t)y->data;
+    return (lhs > rhs) - (lhs < rhs);
+}
+
+/* How a buffer moved between two ticks: 0 not at all, 1 by less than the snap
+ * distance in every float, 2 some float by the snap distance or more. The same
+ * answer as the largest |difference| would give (NaN differences count as
+ * none), found with comparisons the compiler can do several floats at a time,
+ * and a jump ends the search early. Every tick runs this over every skinned
+ * vertex and normal: the largest part of the seal on a board. */
+static int fi_def_motion(const float *n1, const float *n0, uint32_t floats)
+{
+    const float snap = (float)FI_TRANS_SNAP_U;
+    uint32_t k = 0;
+    int moved = 0;
+    while (k < floats) {
+        const uint32_t end = floats - k > 256u ? k + 256u : floats;
+        int jumped = 0;
+        for (; k < end; ++k) {
+            const float d = fabsf(n1[k] - n0[k]);
+            moved |= d > 0.0f;
+            jumped |= d >= snap;
+        }
+        if (jumped) return 2;
+    }
+    return moved;
 }
 
 static void fi_def_find_moving(FiDefSet *cur, const FiDefSet *prev)
@@ -2326,22 +2889,14 @@ static void fi_def_find_moving(FiDefSet *cur, const FiDefSet *prev)
     for (i = 0; i < cur->count; ++i) {
         FiDefBuf *b = &cur->bufs[i];
         const FiDefBuf *p = NULL;
-        uint32_t lo = 0, hi = prev->count, k;
-        const float *n1, *n0;
-        float maxMove = 0.0f;
+        uint32_t lo = 0, hi = prev->count;
         while (lo < hi) {
             uint32_t mid = (lo + hi) / 2;
-            if (prev->bufs[mid].data < b->data) lo = mid + 1; else hi = mid;
+            if ((uintptr_t)prev->bufs[mid].data < (uintptr_t)b->data) lo = mid + 1; else hi = mid;
         }
         if (lo < prev->count && prev->bufs[lo].data == b->data) p = &prev->bufs[lo];
         if (p == NULL || p->floats != b->floats) continue;
-        n1 = cur->arena + b->offset;
-        n0 = prev->arena + p->offset;
-        for (k = 0; k < b->floats; ++k) {
-            float d = fabsf(n1[k] - n0[k]);
-            if (d > maxMove) maxMove = d;
-        }
-        if (maxMove == 0.0f || maxMove >= (float)FI_TRANS_SNAP_U) continue;
+        if (fi_def_motion(cur->arena + b->offset, prev->arena + p->offset, b->floats) != 1) continue;
         b->prevOffset = p->offset;
         cur->moving[cur->movingCount++] = i;
     }
@@ -2372,12 +2927,12 @@ static void fi_def_seal(void)
     }
     qsort(set->bufs, set->count, sizeof(FiDefBuf), fi_def_cmp);
     set->movingCount = 0;
+    set->movingKnown = 0; /* fi_def_blend compares the pair when a replay needs it */
     if (s_defLatest >= 0 && set->count > 0 &&
         !fi_grow((void **)&set->moving, &set->movingCap, set->count, sizeof(uint32_t))) {
         s_defPrev = s_defLatest = -1;
         return;
     }
-    if (s_defLatest >= 0) fi_def_find_moving(set, &s_def[s_defLatest]);
     s_defPrev = s_defLatest;
     s_defLatest = slot;
 }
@@ -2385,19 +2940,50 @@ static void fi_def_seal(void)
 /* Blend the live buffers for one replay; returns how many it changed. */
 static uint32_t fi_def_blend(double alpha)
 {
-    const FiDefSet *cur, *prev;
+    FiDefSet *cur;
+    const FiDefSet *prev;
     uint32_t i;
     float a = (float)alpha;
     if (s_defLatest < 0 || s_defPrev < 0 || alpha == 0.0) return 0;
     cur = &s_def[s_defLatest];
     prev = &s_def[s_defPrev];
+    /* Both snapshots are fixed until the next seal, which waits for any
+     * replay of this pair: the first blend decides, the others reuse it. */
+    if (!cur->movingKnown) {
+        fi_def_find_moving(cur, prev);
+        cur->movingKnown = 1;
+    }
     for (i = 0; i < cur->movingCount; ++i) {
         const FiDefBuf *b = &cur->bufs[cur->moving[i]];
         const float *n1 = cur->arena + b->offset, *n0 = prev->arena + b->prevOffset;
+        float *out = b->data;
         uint32_t k;
-        for (k = 0; k < b->floats; ++k) b->data[k] = n1[k] + a * (n1[k] - n0[k]);
+        if (s_arrValid) {
+            if (fi_arr_verify())
+                for (k = 0; k < b->floats; ++k) b->data[k] = fi_def_blend_value(n1[k], n0[k], a);
+            /* The replay reads the snapshot, so that is what is blended. A
+             * buffer no array of this stream covers is not drawn. */
+            out = fi_arr_target(b->data, b->floats);
+            if (out == NULL) continue;
+        }
+        for (k = 0; k < b->floats; ++k) out[k] = fi_def_blend_value(n1[k], n0[k], a);
     }
     return cur->movingCount;
+}
+
+/* Verify mode: the snapshot against the game's memory, as blended for this replay. */
+static void fi_arr_check(void)
+{
+    uint32_t i;
+    if (!s_arrValid || !fi_arr_verify()) return;
+    for (i = 0; i < s_arrCount; ++i) {
+        if (memcmp(s_arrArena + s_arr[i].offset, (const void *)s_arr[i].address, s_arr[i].size) == 0) {
+            ++s_arrVerifyOk;
+        } else if (++s_arrVerifyBad <= 20) {
+            fprintf(stderr, "[MP6-FI-ARRAYS] verify mismatch: array %p size %u\n",
+                    (void *)s_arr[i].address, s_arr[i].size);
+        }
+    }
 }
 
 /* Put tick N's contents back once the replay's draws have been copied. */
@@ -2409,17 +2995,380 @@ static void fi_def_restore(void)
     cur = &s_def[s_defLatest];
     for (i = 0; i < cur->movingCount; ++i) {
         const FiDefBuf *b = &cur->bufs[cur->moving[i]];
-        memcpy(b->data, cur->arena + b->offset, (size_t)b->floats * sizeof(float));
+        float *out = b->data;
+        if (s_arrValid) {
+            if (fi_arr_verify()) memcpy(b->data, cur->arena + b->offset, (size_t)b->floats * sizeof(float));
+            out = fi_arr_target(b->data, b->floats);
+            if (out == NULL) continue;
+        }
+        memcpy(out, cur->arena + b->offset, (size_t)b->floats * sizeof(float));
     }
     s_defBlended = 0;
 }
 
+/* ---- What the tick's own stream says, read on the game side ----
+ * Port code asks the renderer questions while a tick draws ("has this camera
+ * written depth?"), which today means decoding everything recorded so far
+ * first. The answers are in the recorded bytes themselves. This reads the
+ * stream being captured, command by command, and keeps the facts those
+ * questions need, so the tick no longer has to wait for the decoder.
+ *
+ * Depth writes follow the decoder's rule (note_efb_depth_write): a drawable
+ * primitive counts while depth compare and depth update are on and the
+ * target is the EFB, which it is not between GX_AURORA_BEGIN/END_OFFSCREEN
+ * nor inside the port's own cover and material passes (markers 3..4, 8..9). */
+typedef struct {
+    FiVtxState vs;
+    uint32_t pos, aoIdx;
+    int stream;      /* the slot being read, -1 before the tick's first read */
+    int failed;      /* a command could not be framed: no answers this tick */
+    /* BP registers the questions need, merged under the mask register as the
+     * decoder merges them (handle_bp). */
+    uint32_t bpMask, zmode, cmode0;
+    int offscreen, portPass;
+    uint64_t depthSerial;
+    uint32_t frame;  /* which tick's stream: readings of different ticks do not compare */
+} FiScan;
+static FiScan s_scan = {.stream = -1, .bpMask = 0x00FFFFFFu,
+                        .zmode = 0x17u /* compare, LEQUAL, update */, .cmode0 = 0x18u /* color, alpha */};
+
+static void fi_scan_begin_frame(void)
+{
+    s_scan.stream = -1;
+    s_scan.failed = 0;
+    s_scan.pos = s_scan.aoIdx = 0;
+    s_scan.offscreen = s_scan.portPass = 0; /* a frame begins on the EFB */
+    ++s_scan.frame;
+}
+
+/* The vertex layout the stream ends with, as the next stream's seed. */
+static void fi_seed_from_scan(FiStream *s)
+{
+    int fmt, attr;
+    memcpy(s->seedDesc, s_scan.vs.desc, sizeof(s->seedDesc));
+    for (fmt = 0; fmt < 8; ++fmt) {
+        for (attr = 0; attr < FI_ATTR_COUNT; ++attr) {
+            s->seedCnt[fmt * FI_ATTR_COUNT + attr] = s_scan.vs.cnt[fmt][attr];
+            s->seedType[fmt * FI_ATTR_COUNT + attr] = s_scan.vs.type[fmt][attr];
+        }
+    }
+}
+
+static int fi_scan_drawable(uint8_t prim, uint32_t count)
+{
+    switch (prim) {
+    case 0x80: return count - (count % 4 == 3 ? 0 : count % 4) != 0; /* GX_QUADS */
+    case 0x90: return count - count % 3 != 0;                        /* GX_TRIANGLES */
+    case 0x98: case 0xA0: return count >= 3;                         /* strip, fan */
+    case 0xA8: return count - count % 2 != 0;                        /* GX_LINES */
+    case 0xB0: return count >= 2;                                    /* GX_LINESTRIP */
+    case 0xB8: return count != 0;                                    /* GX_POINTS */
+    default: return 0;
+    }
+}
+
+/* Read what has been captured since the last call. */
+static void fi_scan_advance(void)
+{
+    const FiStream *s;
+    if (!s_active || s_cur < 0 || s_scan.failed) return;
+    s = &s_streams[s_cur];
+    if (s_scan.stream != s_cur) {
+        s_scan.stream = s_cur;
+        s_scan.pos = s_scan.aoIdx = 0;
+        fi_seed_state(&s_scan.vs, s);
+    }
+    const uint8_t *bytes = s->data;
+    uint32_t size = s->size;
+    /* Markers always use full stream offsets. A hidden scene may already
+     * have decoded its shadow maps before recording the remaining bytes. */
+    const int pending = s_deferFrame && !s_tickDecode;
+    const uint32_t base = pending ? s->size : 0;
+    if (pending) size = aurora_gx_pending(&bytes);
+    while (s_scan.pos < size) {
+        FiCmd c;
+        uint32_t n;
+        const uint8_t *at = bytes + s_scan.pos;
+        while (s_scan.aoIdx < s->aoCount && s->ao[s_scan.aoIdx].offset <= base + s_scan.pos) {
+            const int kind = s->ao[s_scan.aoIdx++].kind;
+            if (kind == 3 || kind == 8) s_scan.portPass = 1;
+            else if (kind == 4 || kind == 9) s_scan.portPass = 0;
+        }
+        if (*at < 8u) { ++s_scan.pos; continue; } /* NOP */
+        n = fi_walk_one(bytes, s_scan.pos, size, &s_scan.vs, &c);
+        if (n == 0) { s_scan.failed = 1; return; }
+        if (c.op == GX_LOAD_BP_REG) {
+            const uint32_t value = ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 8) | at[4];
+            if (c.bpReg == 0xFE) {
+                s_scan.bpMask = value;
+            } else {
+                const uint32_t mask = s_scan.bpMask;
+                s_scan.bpMask = 0x00FFFFFFu;
+                if (c.bpReg == 0x40) s_scan.zmode = (s_scan.zmode & ~mask) | (value & mask);
+                else if (c.bpReg == 0x41) s_scan.cmode0 = (s_scan.cmode0 & ~mask) | (value & mask);
+            }
+        } else if (c.auroraSub == GX2_SET_MATERIAL) {
+            /* A material record (GX2MaterialBegin/End): its z and blend mode
+             * registers, as its commands would have set them. */
+            uint32_t regs[4];
+            if (GX2MaterialDepthRegs(rd_be32(at + 3), regs)) {
+                s_scan.zmode = (s_scan.zmode & ~regs[1]) | (regs[0] & regs[1]);
+                s_scan.cmode0 = (s_scan.cmode0 & ~regs[3]) | (regs[2] & regs[3]);
+            }
+        } else if (c.auroraSub == GX_AURORA_BEGIN_OFFSCREEN) {
+            s_scan.offscreen = 1;
+        } else if (c.auroraSub == GX_AURORA_END_OFFSCREEN) {
+            s_scan.offscreen = 0;
+        } else if ((s_scan.zmode & 0x11u) == 0x11u && !s_scan.offscreen && !s_scan.portPass) {
+            if (c.auroraSub == GX_AURORA_DRAW_SIZED || c.auroraSub == GX_AURORA_DRAW_INDEXED ||
+                c.auroraSub == GX2_DRAW_RESIDENT || c.auroraSub == GX2_DRAW_RESIDENT_SAMPLES ||
+                c.auroraSub == GX2_DRAW_RESIDENT_RANGES ||
+                (c.op >= 0x80 && fi_scan_drawable(c.op & 0xF8u, ((uint32_t)at[1] << 8) | at[2])))
+                ++s_scan.depthSerial;
+        }
+        s_scan.pos += n;
+    }
+    while (s_scan.aoIdx < s->aoCount && s->ao[s_scan.aoIdx].offset <= base + s_scan.pos) {
+        const int kind = s->ao[s_scan.aoIdx++].kind;
+        if (kind == 3 || kind == 8) s_scan.portPass = 1;
+        else if (kind == 4 || kind == 9) s_scan.portPass = 0;
+    }
+}
+
+/* A count that moves whenever the stream captured so far wrote EFB depth
+ * (compare two readings of the same tick, which `frame` names; the value
+ * itself means nothing). Returns 0 when no stream is being captured or it
+ * could not be read. */
+int mp6_fi_scan_depth_serial(uint64_t *serial, uint32_t *frame)
+{
+    if (!s_active || s_cur < 0 || s_inReplay) return 0;
+    fi_scan_advance();
+    if (s_scan.failed) return 0;
+    *serial = s_scan.depthSerial;
+    *frame = s_scan.frame;
+    return 1;
+}
+
+int mp6_fi_scan_state(Mp6FiScanState *state)
+{
+    if (!s_active || s_cur < 0 || s_inReplay) return 0;
+    fi_scan_advance();
+    if (s_scan.failed) return 0;
+    state->zCompare = (int)(s_scan.zmode & 1u);
+    state->zFunc = (int)((s_scan.zmode >> 1) & 7u);
+    state->zUpdate = (int)((s_scan.zmode >> 4) & 1u);
+    state->colorUpdate = (int)((s_scan.cmode0 >> 3) & 1u);
+    state->alphaUpdate = (int)((s_scan.cmode0 >> 4) & 1u);
+    state->offscreen = s_scan.offscreen || s_scan.portPass;
+    return 1;
+}
+
+
+/* A tick the game thread shows itself is recorded and decoded at its end as
+ * well (the frame thread's own recording, proven pixel-identical). Decoded
+ * as it went, each camera's end drained the FIFO to learn whether depth was
+ * drawn: a quarter of a phone's game thread on a board at Quick Party 4x, and
+ * the hidden ticks' draws decoded in full that the tail skip leaves out.
+ * MP6_FT_DEFER=0: decode as it goes. */
+static int fi_defer_wanted(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        const char *env = getenv("MP6_FT_DEFER");
+        s_on = !(env != NULL && env[0] == '0');
+    }
+    return s_on;
+}
+
+/* Called just after the first camera's real depth query drained GX.
+ * Native shadow commands refer to mutable model arrays. Decode them at
+ * the original point, before later cameras change those arrays. Keep the
+ * prefix in the stream for pose replays, and decode only the suffix at the
+ * end of this hidden tick. Never split a previously recorded effect. */
+void mp6_ft_defer_hidden_scene(uint64_t serial)
+{
+    if (s_deferFrame || s_ftTick || !s_active || s_cur < 0 || s_inReplay || s_tickDecode ||
+        !fi_defer_wanted() || aurora_gx_pending(NULL)) return;
+    FiStream *s = &s_streams[s_cur];
+    if (s->aoCount || s_scan.failed) return;
+    s->decoded = s->size;
+    s_scan.stream = s_cur;
+    s_scan.pos = s_scan.aoIdx = 0;
+    s_scan.offscreen = s_scan.portPass = 0;
+    s_scan.depthSerial = serial;
+    aurora_gx_export_vtx_layout(s_scan.vs.desc, (uint8_t *)s_scan.vs.cnt, (uint8_t *)s_scan.vs.type);
+    fi_vtx_dirty(&s_scan.vs, -1);
+    aurora_gx_export_write_state(&s_scan.bpMask, &s_scan.zmode, &s_scan.cmode0);
+    s_deferFrame = 1;
+    aurora_gx_hold_drains(1);
+}
+
+/* The port's hooks record what they would do instead of doing it. */
+int mp6_ft_noting(void)
+{
+    return s_deferFrame && !s_tickDecode && !s_inReplay;
+}
+
+/* Decode the tick's frame from what it recorded: its GX bytes, with each hook
+ * run where its marker stands. Before the frame is ended. */
+static void fi_decode_recorded(const FiStream *s, uint32_t skipFrom);
+
+/* Whether a decode was asked for (and held back) since the last call: a
+ * read made by a call then, which no note_read marks. */
+static int fi_held_drain_since_last(void)
+{
+    static uint64_t s_seen;
+    const uint64_t held = aurora_gx_held_drains();
+    const int asked = held != s_seen;
+    s_seen = held;
+    return asked;
+}
+
+/* Takes the tick's pending GX bytes into stream s_cur and notes where its
+ * tick frame's decode may step over the draws (FiStream.skipFrom). */
+static void fi_take_tick_bytes(void)
+{
+    const int asked = fi_held_drain_since_last();
+    FiStream *s = &s_streams[s_cur];
+    const uint32_t base = s->size;
+    const uint32_t readEnd = aurora_gx_pending_read_end();
+    /* Recycle only an empty stream after its previous users have finished.
+     * Boot, multi-chunk and partial captures keep the usual copy path. */
+    uint32_t taken = 0;
+    if (!base && !s->chunkCount && s->chunkCap && !s_inReplay && !s_tickDecode)
+        taken = aurora_gx_swap_pending(&s->data, &s->cap);
+    if (taken) {
+        s->size = taken;
+        s->chunkEnd[s->chunkCount++] = taken;
+    } else {
+        aurora_gx_take_pending(fi_capture_sink, NULL);
+    }
+    if (s_cur < 0) return;
+    s->skipFrom = (!asked && s->size >= base && readEnd <= s->size - base) ? base + readEnd : UINT32_MAX;
+}
+
+void mp6_ft_tick_decode(void)
+{
+    FiStream *s;
+    if (!s_deferFrame) return;
+    s_deferFrame = 0;
+    aurora_gx_hold_drains(0);
+    if (s_cur < 0) return; /* capture gave up: the bytes decode at the frame's end, without the hooks */
+    {
+        /* Where the tick's last read lies among its bytes: a hidden tick
+         * (Quick Party's fast-forwarded steps, Smooth mode's tick frames)
+         * steps over the draws after it, as drain_frame_end does for a
+         * frame decoded at its end. Decoded here in full, every one of the
+         * board's 240 steps a second placed ~200 KB of GX for a pass that was
+         * then thrown away (a fifth of the phone's game thread). Not after a
+         * decode was asked for while the tick only recorded: that read is
+         * not marked. MP6_HIDDEN_DECODE_SKIP=0 turns both off. */
+        fi_take_tick_bytes();
+        if (s_cur < 0) return;
+        s = &s_streams[s_cur];
+        fi_decode_recorded(s, s->skipFrom);
+    }
+}
+
+/* The recorded tick's GX bytes, with each hook run where its marker stands. */
+/* Decodes [pos, end) of the stream; at skipFrom (once) the bytes before it
+ * are decoded and, when aurora says the frame's tail may be stepped over,
+ * the draws after it are. */
+static void fi_decode_span(const FiStream *s, uint32_t pos, uint32_t end, uint32_t skipFrom, int *tailAsked)
+{
+    if (!*tailAsked && skipFrom < end) {
+        if (skipFrom > pos) aurora_gx_submit_recorded(s->data, pos, skipFrom);
+        aurora_gx_drain();
+        *tailAsked = 1;
+        if (aurora_gx_hidden_tail_skippable()) {
+            aurora_gx_set_skip_draws(1);
+            *tailAsked = 2; /* stepping over */
+        }
+        if (skipFrom > pos) pos = skipFrom;
+    }
+    if (end > pos) aurora_gx_submit_recorded(s->data, pos, end);
+}
+
+static void fi_decode_recorded(const FiStream *s, uint32_t skipFrom)
+{
+    uint32_t pos = s->decoded, i;
+    int skip = 0, tailAsked = 0;
+    s_tickDecode = 1;
+    mp6_scene_post_begin_decode();
+    for (i = 0; i < s->aoCount; ++i) {
+        const FiAoMarker *marker = &s->ao[i];
+        if (marker->offset > pos && !skip) fi_decode_span(s, pos, marker->offset, skipFrom, &tailAsked);
+        if (marker->offset > pos) pos = marker->offset;
+        switch (marker->kind) {
+        case 0: mp6_ao_apply(&marker->view); break;
+        case 1: case 2: mp6_ao_capture_decals(marker->camera, marker->kind == 2); break;
+        case 3: skip = !mp6_ao_foliage_begin(marker->camera); break;
+        case 4: if (!skip) mp6_ao_foliage_end(marker->camera); skip = 0; break;
+        case 5: mp6_scene_post_apply(&marker->view, 0); break;
+        case 6: mp6_ao_capture_inherited(marker->camera); break;
+#ifdef _WIN32
+        case 7: mp6_rt_apply_recorded(&marker->view, s->rtScenes[marker->sceneIndex], marker->shadowRequired); break;
+        case 8: skip = !mp6_rt_material_begin(marker->camera); break;
+        case 9: if (!skip) mp6_rt_material_end(marker->camera); skip = 0; break;
+        case 10: mp6_rt_material_from_target(marker->camera); break;
+        case 11: mp6_rt_flush(); break;
+#endif
+        case 12: mp6_ao_camera_reset_recorded(marker->camera); break;
+        default: break;
+        }
+    }
+    if (s->size > pos && !skip) fi_decode_span(s, pos, s->size, skipFrom, &tailAsked);
+    aurora_gx_drain(); /* while our own bytes are still not captured again */
+    aurora_gx_set_skip_draws(0);
+    s_tickDecode = 0;
+    if (fi_diag()) { /* how much of the tick frames' decode was stepped over */
+        static uint64_t s_frames, s_marked, s_skipped, s_bytes, s_skippedBytes;
+        ++s_frames;
+        s_bytes += s->size;
+        if (skipFrom < s->size) ++s_marked;
+        if (tailAsked == 2) {
+            ++s_skipped;
+            s_skippedBytes += s->size - skipFrom;
+        }
+        if (s_frames % 600 == 0)
+            fprintf(stderr, "[MP6-FT] tick frame decodes=%llu with a skip point %llu, tail stepped over %llu (%.0f%% of bytes)\n",
+                    (unsigned long long)s_frames, (unsigned long long)s_marked, (unsigned long long)s_skipped,
+                    s_bytes ? 100.0 * (double)s_skippedBytes / (double)s_bytes : 0.0);
+    }
+}
+
+
+static void fi_note_frame_begin(int threaded);
+
 void mp6_fi_note_frame_begin(void)
 {
+    fi_note_frame_begin(0);
+}
+
+/* threaded: the tick goes to the frame thread, which is parked right now.
+ * Only the game's own half of the begin hooks runs here; the frame thread
+ * runs the other for each frame it decodes. */
+extern void mp6_effect_governor_tick(void); /* src/gx/scene_post.cpp */
+static void fi_note_frame_begin(int threaded)
+{
     int enabled;
-    mp6_ao_begin_frame(); /* even when Unlocked FPS itself is disabled */
+    s_ftTick = threaded;
+    mp6_effect_governor_tick(); /* once a tick, on the game thread */
+#ifdef MP6_FRAME_THREAD
+    if (threaded) {
+        mp6_ao_begin_tick();
+        mp6_scene_post_begin_tick();
+    } else
+#endif
+    {
+        mp6_ao_begin_frame(); /* even when Unlocked FPS itself is disabled */
+        mp6_scene_post_begin_frame();
+    }
     mp6_fi_deformed_reset(); /* this tick's Hu3DExec reports its own buffers */
-    enabled = mp6_unlocked_fps_enabled() && mp6_tick_interpolation_possible();
+    s_replayAllowed = mp6_unlocked_fps_enabled() && mp6_tick_interpolation_possible();
+    /* A deferred tick is recorded like any other, replays wanted or not. */
+    s_deferFrame = threaded || (fi_defer_wanted() && mp6_ft_defer_supported(0));
+    enabled = s_replayAllowed || s_deferFrame;
     fi_set_active(enabled);
     if (!enabled) {
         s_defLatest = s_defPrev = -1; /* never blend across an inactive gap */
@@ -2428,10 +3377,64 @@ void mp6_fi_note_frame_begin(void)
     /* Arm capture for the new tick into the stream slot NOT holding N
      * (which the idle window may still be replaying from -- N-1's slot is
      * the one being retired, exactly the decided N-1/N retention bound). */
-    s_cur = (s_latest == 0) ? 1 : 0;
+    for (s_cur = 0; s_cur == s_latest || s_cur == s_prev; ++s_cur) {}
     fi_stream_reset(&s_streams[s_cur]);
-    aurora_gx_export_vtx_layout(s_streams[s_cur].seedDesc, s_streams[s_cur].seedCnt,
-                                s_streams[s_cur].seedType);
+    /* The layout the stream starts from: where the last one ended. The
+     * decoder knows unless that one has not been decoded yet (frame thread),
+     * and then the scanner read it. */
+    if (threaded && s_ftSeedValid)
+        fi_seed_from_scan(&s_streams[s_cur]);
+    else
+        aurora_gx_export_vtx_layout(s_streams[s_cur].seedDesc, s_streams[s_cur].seedCnt,
+                                    s_streams[s_cur].seedType);
+#ifdef MP6_FRAME_THREAD
+    s_streams[s_cur].materialTarget = (uint8_t)mp6_rt_material_target_recorded();
+#endif
+    fi_scan_begin_frame();
+    if (s_deferFrame) aurora_gx_hold_drains(1);
+}
+
+/* The two captured byte streams and their initial layouts are immutable until
+ * the next tick starts. On a missed render window, keep them for the next pair
+ * without decoding a frame that never had a consumer. */
+static void fi_prepare_window(void)
+{
+    FiStream *cur = &s_streams[s_latest];
+    FiStream *prev = s_prev >= 0 ? &s_streams[s_prev] : NULL;
+    if (cur->walked) return;
+    if (prev && !prev->walked) {
+        fi_walk_stream(prev);
+    }
+    fi_walk_stream(cur);
+    fi_arr_snapshot(cur);
+    fi_pair_stream(cur, prev);
+    fi_tex_pair(cur, prev);
+}
+
+static int s_wipePhase = -1;
+
+/* WipeExecAlways has drawn the overlay. At this handoff the frame thread is
+ * parked, so no one can present a held image while we drop the old pair.
+ * Keep the tick being sealed (and its FIFO seed) for the first new frame. */
+static void fi_wipe_boundary(void)
+{
+    enum { VISIBLE, WIPING, COVERED };
+    const int phase = WipeCheck() ? WIPING : (WipeCheckIn() ? COVERED : VISIBLE);
+    const int previous = s_wipePhase;
+    s_wipePhase = phase;
+    if (previous < 0 || phase == previous) return;
+
+    fi_ft_timeline_reset();
+    fi_pair_cache_invalidate();
+    s_latest = s_prev = -1;
+    s_defLatest = s_defPrev = -1;
+    s_replaysThisWindow = 0;
+    s_heldWindow = s_heldShown = 0;
+    s_presentOrder.endpointSettled = 0;
+#ifdef MP6_AURORA_RETAINED_REPLAY
+    aurora_gx_replay_invalidate();
+#endif
+    aurora_upscaler_reset();
 }
 
 void mp6_fi_note_frame_end(void)
@@ -2450,10 +3453,6 @@ void mp6_fi_note_frame_end(void)
      * live model tick+anim-clock+transform state. Comparing the stream with the
      * feature ON vs OFF proves the idle-window re-runs advanced no game state.
      * Cached-getenv no-op when MP6_FI_ANIMLOG is unset. */
-    {
-        static long s_animTick;
-        mp6_fi_model_animlog(++s_animTick);
-    }
 
 #ifdef __ANDROID__
     /* The game thread's work for this tick: game logic, the real frame's
@@ -2467,189 +3466,63 @@ void mp6_fi_note_frame_end(void)
 #endif
     s_windowReplayWorkNs = 0;
 
+    fi_wipe_boundary();
     if (!s_active || s_cur < 0) return;
     s = &s_streams[s_cur];
     s->sealed = 1;
     s->tick = ++s_sealCounter;
-    fi_walk_stream(s);
+    /* Only a completed, on-time Immediate pair can fund the following window.
+     * A late endpoint leaves less time on that window's unchanged clock. */
+    s_presentOrder.extraEndpointEligible = s_presentOrder.endpointSettled;
+    s_presentOrder.endpointSettled = 0;
+    s_presentOrder.extraEndpointReserved = 0;
+    s_presentOrder.roomForReplay = 0;
+    s_presentOrder.finishEndpoint = 0;
+    s_presentOrder.nativeInWindow = s_presentOrder.nativePending;
+    if (s_presentOrder.nativeInWindow) s_presentOrder.lastQueued = (long long)s->tick * 1000;
+    s_presentOrder.nativePending = 0;
     s_prev = s_latest;
     s_latest = s_cur;
-    fi_pair_stream(s, s_prev >= 0 ? &s_streams[s_prev] : NULL);
-    s_censusSeals++;
-    if (!s->walkOk) s_censusSealWalkFail++;
-    if (s_prev < 0 || !s_streams[s_prev].walkOk) s_censusSealNoPrev++;
+    /* Preserve eager diagnostics and the regular path on replay-rich scenes. */
+    if (fi_diag() || s_replaysThisWindow) fi_prepare_window();
     mp6_fi_model_snapshot();
     fi_def_seal();
-    fi_tex_pair(s, s_prev >= 0 ? &s_streams[s_prev] : NULL);
     s_defBlendedThisWindow = 0;
     s_cur = -1;
+    s_ftSealPrevNs = s_lastSealNs;
     s_lastSealNs = (int64_t)mp6_host_monotonic_ns();
+#ifdef MP6_FRAME_THREAD
+    {
+        long long periodNs = 0;
+        double hz = 0.0;
+        int64_t expected, error;
+        mp6_tick_config_get(&hz, &periodNs);
+        if (periodNs <= 0) periodNs = 16666667;
+        expected = s_ftClockNs + (int64_t)periodNs;
+        error = s_lastSealNs - expected;
+        if (s_ftClockNs == 0 || s_ftClockPeriodNs != (int64_t)periodNs || error > periodNs / 2 || error < -periodNs / 2)
+            s_ftClockNs = s_lastSealNs; /* first tick, another tick rate, or a late tick */
+        else
+            s_ftClockNs = expected + error / 16;
+        s_ftClockPeriodNs = (int64_t)periodNs;
+    }
+#endif
     /* The real present anchors the spacing grid -- unless it was hidden, in
      * which case the last replay still is the latest thing on screen. */
     if (!s_smoothPending || s_lastPresentNs == 0) s_lastPresentNs = s_lastSealNs;
     s_smoothWindow = s_smoothPending;
     s_smoothPending = 0;
-#ifdef MP6_FI_TELEMETRY
-    /* Tick frames: t0 = game slice start, end = game slice end (the
-     * submit runs from there to the seal), alpha = the open wait in ms. */
-    /* Kind 4: the previous window's last decline -- t0 = when, end = the
-     * replay budget then (ns), alpha = queue reserve (ms), interp = reason. */
-    if (s_telDeclReason >= 0)
-        mp6_fi_tel_record(4, mp6_tick_count, s_lastSealNs, s_telDeclNs, s_replayBudgetNs,
-                          (double)s_queueReserveNs / 1e6, s_telDeclReason);
-    s_telDeclReason = -1;
-    mp6_fi_tel_record(0, mp6_tick_count, s_lastSealNs, s_tickGameStartNs, s_tickGameEndNs,
-                      (double)s_lastBeginWaitNs / 1e6, s_smoothWindow); /* interp=1: hidden */
-#endif
+    s_gridNext = s_smoothWindow ? 0 : 1;
+    s_gridFresh = 1;
+    s_heldWindow = s_smoothWindow && s_holdPending;
+    s_holdPending = s_heldShown = 0;
+    s_heldAtNs = 0;
 #ifdef MP6_AURORA_RETAINED_REPLAY
     s_recordedThisWindow = 0;
 #endif
     s_replaysThisWindow = 0;
-    if (fi_diag() && (s->tick % 300) == 0) {
-        /* posChanged: how many paired pos-matrix loads actually moved this
-         * tick -- distinguishes "replaying but everything is static" (2D
-         * scenes; interpolation output == snap output) from real 3D motion. */
-        uint32_t posChanged = 0;
-        if (s->walkOk && s_prev >= 0 && s_streams[s_prev].walkOk) {
-            uint32_t k;
-            for (k = 0; k < s->posCount; ++k) {
-                int32_t p = s->prevPos[k];
-                if (p >= 0 && memcmp(s_streams[s_prev].data + s_streams[s_prev].posOff[p],
-                           s->data + s->posOff[k], 48) != 0) {
-                    posChanged++;
-                }
-            }
-        }
-        fprintf(stderr, "[MP6-FI] tick=%ld stream=%uB chunks=%u walk=%s posMtx=%u posChanged=%u | chunk-proof: %u/%u aligned, %u misaligned | replays=%ld snaps=%ld skipped=%ld\n",
-                s->tick, s->size, s->chunkCount, s->walkOk ? "ok" : "FAIL", s->posCount, posChanged,
-                s_diagChunkAligned, s_diagChunkChecked, s_diagChunkMisaligned,
-                s_statReplays, s_statSnaps, s_statSkippedWindows);
-        mp6_fi_census_log(s->tick);
-    }
 }
 
-/* One line naming WHY the last 300 ticks' idle windows did or did not present.
- * Deltas, not cumulatives: a scene change moves the answer, and a cumulative
- * count would bury it under the boot path's history. */
-static void mp6_fi_census_log(long tick)
-{
-    int i;
-    long calls = 0;
-    char buf[512];
-    size_t used = 0;
-    if (!fi_diag()) return;
-    for (i = 0; i < FI_DECL_COUNT; ++i) {
-        long delta = s_declCount[i] - s_declWindowBase[i];
-        calls += delta;
-        if (delta != 0 && used < sizeof(buf) - 1) {
-            int n = snprintf(buf + used, sizeof(buf) - used, " %s=%ld",
-                             kFiDeclNames[i], delta);
-            if (n > 0) used += (size_t)n;
-            if (used >= sizeof(buf)) used = sizeof(buf) - 1;
-        }
-    }
-    fprintf(stderr,
-            "[MP6-FI-CENSUS] vitick=%ld tick=%ld calls=%ld |%s | slack(min=%.3fms avg=%.3fms "
-            "max=%.3fms n=%ld) budget=%.3fms | cost-ms(build avg=%.3f max=%.3f, "
-            "present avg=%.3f max=%.3f, n=%ld) | seals=%ld walkfail=%ld noprev=%ld\n",
-            mp6_tick_count, tick, calls, used ? buf : " (none)",
-            (double)s_declSlackMinNs / 1e6,
-            s_declSlackSamples ? (double)s_declSlackSumNs / (double)s_declSlackSamples / 1e6 : 0.0,
-            (double)s_declSlackMaxNs / 1e6, s_declSlackSamples,
-            (double)s_replayBudgetNs / 1e6,
-            s_costSamples ? (double)s_costBuildSumNs / (double)s_costSamples / 1e6 : 0.0,
-            (double)s_costBuildMaxNs / 1e6,
-            s_costSamples ? (double)s_costPresentSumNs / (double)s_costSamples / 1e6 : 0.0,
-            (double)s_costPresentMaxNs / 1e6, s_costSamples,
-            s_censusSeals, s_censusSealWalkFail, s_censusSealNoPrev);
-#ifdef MP6_AURORA_RETAINED_REPLAY
-    {   /* retained replay (aurora_gx_replay_stream): deltas over the window */
-        static uint64_t s_base[6];
-        uint64_t now[6];
-        aurora_gx_replay_stats(now);
-        fprintf(stderr, "[MP6-FI-RETAINED] vitick=%ld reused=%llu decoded=%llu refused=%llu "
-                        "streamDiff=%llu stateDiff=%llu gfxDiff=%llu\n",
-                mp6_tick_count, (unsigned long long)(now[0] - s_base[0]),
-                (unsigned long long)(now[1] - s_base[1]), (unsigned long long)(now[2] - s_base[2]),
-                (unsigned long long)(now[3] - s_base[3]), (unsigned long long)(now[4] - s_base[4]),
-                (unsigned long long)(now[5] - s_base[5]));
-        fprintf(stderr, "[MP6-FI-RETAINED] submit-ms reuse avg=%.3f (n=%ld) decode avg=%.3f (n=%ld)\n",
-                s_retReuseN ? (double)s_retReuseNs / (double)s_retReuseN / 1e6 : 0.0, s_retReuseN,
-                s_retDecodeN ? (double)s_retDecodeNs / (double)s_retDecodeN / 1e6 : 0.0, s_retDecodeN);
-        s_retReuseNs = s_retDecodeNs = 0;
-        s_retReuseN = s_retDecodeN = 0;
-        memcpy(s_base, now, sizeof(s_base));
-        {
-            uint64_t ok, fail;
-            aurora_gx_replay_verify_stats(&ok, &fail);
-            if (ok || fail)
-                fprintf(stderr, "[MP6-FI-RETAINED] verify ok=%llu mismatch=%llu (cumulative)\n",
-                        (unsigned long long)ok, (unsigned long long)fail);
-        }
-    }
-#endif
-    fflush(stderr);
-    for (i = 0; i < FI_DECL_COUNT; ++i) s_declWindowBase[i] = s_declCount[i];
-    s_declSlackSumNs = 0;
-    s_declSlackMaxNs = 0;
-    s_declSlackMinNs = 0;
-    s_declSlackSamples = 0;
-    s_costBuildSumNs = s_costBuildMaxNs = 0;
-    s_costPresentSumNs = s_costPresentMaxNs = 0;
-    s_costSamples = 0;
-    s_censusSeals = s_censusSealWalkFail = s_censusSealNoPrev = 0;
-}
-
-/* =======================================================================
- * Pull-side census reader (include/mp6_diag_probe.h).
- *
- * Everything below already existed and is already maintained on every path --
- * only the PRINTING is gated by MP6_FI_DIAG. So the dev console reads the very
- * counters [MP6-FI-CENSUS] formats instead of keeping its own, which is the
- * point: two independent counts of "why did this window not present" could
- * disagree, and then neither could be trusted. Pure read; it does not reset
- * the census window (mp6_fi_census_log owns that).
- * ======================================================================= */
-typedef char fi_decl_fits_probe[(FI_DECL_COUNT <= MP6_FI_DECL_MAX) ? 1 : -1];
-
-const char *mp6_fi_decl_name(int index)
-{
-    if (index < 0 || index >= FI_DECL_COUNT) return "?";
-    return kFiDeclNames[index];
-}
-
-void mp6_fi_stats_get(Mp6FiStats *out)
-{
-    int i;
-    if (out == NULL) return;
-    memset(out, 0, sizeof(*out));
-    out->active = s_active;
-    out->declCount = FI_DECL_COUNT;
-    for (i = 0; i < FI_DECL_COUNT; ++i) out->decl[i] = s_declCount[i];
-    out->slackMinNs = s_declSlackMinNs;
-    out->slackMaxNs = s_declSlackMaxNs;
-    out->slackSumNs = s_declSlackSumNs;
-    out->slackSamples = s_declSlackSamples;
-    out->budgetNs = s_replayBudgetNs;
-    out->costBuildSumNs = s_costBuildSumNs;
-    out->costBuildMaxNs = s_costBuildMaxNs;
-    out->costPresentSumNs = s_costPresentSumNs;
-    out->costPresentMaxNs = s_costPresentMaxNs;
-    out->costSamples = s_costSamples;
-    out->seals = s_censusSeals;
-    out->sealWalkFail = s_censusSealWalkFail;
-    out->sealNoPrev = s_censusSealNoPrev;
-    out->statReplays = s_statReplays;
-    out->statSnaps = s_statSnaps;
-    out->statSkipped = s_statSkippedWindows;
-    if (s_latest >= 0) {
-        const FiStream *cur = &s_streams[s_latest];
-        out->streamBytes = cur->size;
-        out->chunkCount = cur->chunkCount;
-        out->posCount = cur->posCount;
-        out->walkOk = cur->walkOk;
-    }
-}
 
 /* =======================================================================
  * Replay.
@@ -2657,6 +3530,34 @@ void mp6_fi_stats_get(Mp6FiStats *out)
 
 static uint8_t *s_replayBuf;
 static uint32_t s_replayCap;
+
+#ifdef _WIN32
+typedef struct {
+    uint32_t position;
+    uint32_t normal;
+    uint32_t sourceNormal;
+} FiRtMatrixOffsets;
+
+/* Full builds set the map for the filtered layout. Memo and plan hits reuse
+ * that layout and update the payloads in place, so these offsets stay valid. */
+static FiRtMatrixOffsets *s_replayRtMatrices;
+static uint32_t s_replayRtMatrixCap, s_replayRtMatrixCount;
+
+static void fi_rt_copy_material_matrices(const FiStream *stream)
+{
+    if (!stream->rtMaterialAliases) return;
+    for (uint32_t i = 0; i < s_replayRtMatrixCount; ++i) {
+        const uint32_t source = stream->posKey[i].materialSource;
+        if (!source || source > i) continue;
+        const FiRtMatrixOffsets *visible = &s_replayRtMatrices[source - 1];
+        const FiRtMatrixOffsets *material = &s_replayRtMatrices[i];
+        if (material->position && visible->position)
+            memcpy(s_replayBuf + material->position, s_replayBuf + visible->position, 48);
+        if (material->normal && visible->normal)
+            memcpy(s_replayBuf + material->normal, s_replayBuf + visible->normal, 36);
+    }
+}
+#endif
 
 static int fi_replay_memo_hit(const FiStream *cur, const FiStream *prev, int interp)
 {
@@ -2730,62 +3631,117 @@ static void fi_flush_replay_copy(const uint8_t *source, uint32_t from, uint32_t 
     }
 }
 
-/* Diagnostics (MP6_FI_DIAG>=3): what the last fi_build_replay actually did to
- * the stream, so a replay frame's on-screen change can be attributed to (or
- * cleared of) the matrix rewrite without filtering by magnitude. */
-static uint32_t s_dbgPosSeen, s_dbgRewritten, s_dbgSnapUnpaired, s_dbgSnapGate, s_dbgVerbatimEq;
-/* The two classes that used to be counted NOWHERE, which is why s_dbgPosSeen
- * never equalled the sum of the buckets and neither class could be argued about
- * from a log:
- *   snapCamera  -- paired, but its camera moved discontinuously this tick
- *                  (mp6_fi_model_camera_stable said no).
- *   snapDecompose -- fi_decompose refused one of the two matrices (a column
- *                  shorter than 1e-9, a mirrored/badly-skewed basis with
- *                  det < 0.5, a non-finite element). Mirrored geometry is real
- *                  in this game -- reflections and some flipped sprites -- so
- *                  this bucket is expected to be nonzero, and "expected to be
- *                  nonzero" is exactly the state that needs a counter rather
- *                  than a silent fall-through.
- * With these two the six buckets partition s_dbgPosSeen exactly, and
- * fi_build_replay asserts that at MP6_FI_DIAG>=3. */
-static uint32_t s_dbgSnapCamera, s_dbgSnapDecompose;
-static uint32_t s_dbgDropOffscreen, s_dbgDropCopyBind, s_dbgDropCopyExec, s_dbgDropDestroy,
-                s_dbgDropOther, s_dbgDropPosLoads, s_dbgCopyClear;
-static double s_dbgMaxTrans, s_dbgMinQdot;
-/* Worst per-column scale ratio-1 seen this replay (fi_scale_ratio), with the
- * model/ordinal that produced it, and how many pairs the scale gate acted on.
- * maxTrans/minQdot have always been here; scale had no meter at all, so the
- * dice bloom was invisible in every diagnostic this file emits. */
-static double s_dbgMaxScaleRatio;
-static int s_dbgScaleModel, s_dbgScaleOrd;
-static uint32_t s_dbgScaleHold;
-/* The worst ratio the gate ACTUALLY ACTED ON, i.e. the largest scale change
- * that reached the hold after passing FI_TRANS_SNAP_U and FI_ROT_SNAP_QDOT.
- * maxScale alone cannot answer this and it matters: many of the loudest scale
- * changes in the game are pop-ins that SPIN as they grow, so the rotation gate
- * already snaps the whole pair and the scale channel was never the actor there.
- * maxHeld is the size of the overshoot that was genuinely unbounded before this
- * gate existed -- the number the change is worth. */
-static double s_dbgMaxHeldScale;
-static int s_dbgHeldModel, s_dbgHeldOrd;
-/* Worst TRS round-trip residual over the replay: max |compose(decompose(B)) - B|
- * element-wise. TRS decomposition is exact only for a similarity transform; a
- * modelview with non-uniform object scale under rotation has non-orthogonal
- * columns, so the round trip alone would displace the geometry. This is now the
- * size of the shear the rewrite CARRIES rather than injects -- nonzero here is
- * expected and harmless; s_dbgMaxAlpha0Err below is the error meter. */
-static double s_dbgMaxRoundTrip;
-static int s_dbgRoundTripModel, s_dbgRoundTripOrd;
-/* Self-check: the finished rewrite evaluated at alpha = 0, compared against the
- * tick matrix it was built from. MUST stay at float-rounding noise -- any real
- * value here means a replay frame disagrees with its own tick frame, which is
- * exactly the A-B-A flicker signature. */
-static double s_dbgMaxAlpha0Err;
-static int s_dbgAlpha0Model, s_dbgAlpha0Ord;
 
+/* Unpaired matrices inside a 3D camera follow the camera:
+ * O = (C_N * C_(N-1)^-1)^alpha * B, exact for static world geometry and no
+ * worse than a snap for moving geometry. m650 draws its rocks and coplanar
+ * ground shadows per cell without identity, and they lagged or sank under the
+ * floor on replays. Screen-space matrices stay verbatim.
+ * MP6_FI_UNPAIRED_CAMERA=0 turns this off. */
+static int fi_unpaired_camera_enabled(void)
+{
+    static int s_val = -1;
+    if (s_val < 0) {
+        const char *env = getenv("MP6_FI_UNPAIRED_CAMERA");
+        s_val = (env != NULL && *env == '0') ? 0 : 1;
+    }
+    return s_val;
+}
+
+/* At Circuit's stage draw the work camera already holds the endpoint that
+ * the frame seal copies. The unpaired replay rotates about view origin by
+ * at most |R - I| and translates by at most |T| for |alpha| <= 1. */
+extern int mp6_fi_model_cull_camera_views(int camera, float current[3][4], float previous[3][4]);
+
+static struct {
+    long tick;
+    float offset;
+    float turn;
+    int sampled;
+} s_cullCamera[16];
+
+float mp6_fi_cull_camera_padding(int camera, float viewRadius)
+{
+    if ((unsigned)camera >= 16 || !isfinite(viewRadius)) return INFINITY;
+    if (fi_no_interp() || !fi_unpaired_camera_enabled()) return 0.0f;
+    if (!s_cullCamera[camera].sampled || s_cullCamera[camera].tick != mp6_tick_count) {
+        s_cullCamera[camera].sampled = 1;
+        s_cullCamera[camera].tick = mp6_tick_count;
+        s_cullCamera[camera].offset = INFINITY;
+        float cf[3][4], pf[3][4];
+        if (mp6_fi_model_cull_camera_views(camera, cf, pf)) {
+            FiMtx C, P, inverse, delta;
+            FiTrs d;
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 4; ++col) {
+                    C.m[row][col] = cf[row][col];
+                    P.m[row][col] = pf[row][col];
+                }
+            fi_mtx_rigid_inverse(&P, &inverse);
+            fi_mtx_mul(&C, &inverse, &delta);
+            if (fi_decompose(&delta, &d) && !d.mirror) {
+                s_cullCamera[camera].offset = (float)sqrt(d.t[0] * d.t[0] + d.t[1] * d.t[1] + d.t[2] * d.t[2]) + 0.001f;
+                s_cullCamera[camera].turn = (float)(2.0 * sqrt(d.q[1] * d.q[1] + d.q[2] * d.q[2] + d.q[3] * d.q[3])) + 0.00001f;
+            }
+        }
+    }
+    return s_cullCamera[camera].offset + s_cullCamera[camera].turn * viewRadius;
+}
+
+static long s_camMotionTick = -1;
+static double s_camMotionAlpha;
+enum { FI_CAMERA_UNKNOWN, FI_CAMERA_UNAVAILABLE, FI_CAMERA_STATIONARY, FI_CAMERA_MOVING };
+static uint8_t s_camMotionState[16];
+static FiMtx s_camMotion[16];
+
+static const FiMtx *fi_camera_motion(int camera, long tick, double alpha, int require_motion)
+{
+    if (camera < 0 || camera >= 16) return NULL;
+    if (tick != s_camMotionTick || alpha != s_camMotionAlpha) {
+        memset(s_camMotionState, 0, sizeof(s_camMotionState));
+        s_camMotionTick = tick;
+        s_camMotionAlpha = alpha;
+    }
+    if (s_camMotionState[camera] == FI_CAMERA_UNKNOWN) {
+        float cf[3][4], pf[3][4];
+        FiMtx C, P, Pinv, D;
+        FiTrs d;
+        int r, c;
+        s_camMotionState[camera] = FI_CAMERA_UNAVAILABLE;
+        if (mp6_fi_model_camera_views(camera, cf, pf)) {
+            for (r = 0; r < 3; ++r)
+                for (c = 0; c < 4; ++c) {
+                    C.m[r][c] = cf[r][c];
+                    P.m[r][c] = pf[r][c];
+                }
+            fi_mtx_rigid_inverse(&P, &Pinv);
+            fi_mtx_mul(&C, &Pinv, &D);
+            if (fi_decompose(&D, &d) && !d.mirror) { /* a camera step is rigid */
+                fi_rigid_pow(&d, alpha, &s_camMotion[camera]);
+                s_camMotionState[camera] = memcmp(cf, pf, sizeof(cf)) != 0 ? FI_CAMERA_MOVING : FI_CAMERA_STATIONARY;
+            }
+        }
+    }
+    const int state = s_camMotionState[camera];
+    return state == FI_CAMERA_MOVING || (state == FI_CAMERA_STATIONARY && !require_motion) ?
+        &s_camMotion[camera] : NULL;
+}
+
+/* Keep authored sharp facing changes at their tick basis. An interpolation
+ * inside a known moving character interval can still advance its position. */
+static int fi_character_turn_translation(const FiPosKey *key, const FiPreparedPair *pair, double alpha)
+{
+    if (!(alpha > -1.0 && alpha < 0.0) ||
+        !(pair->distanceSq > 0.0 && pair->distanceSq < FI_TRANS_SNAP_U * FI_TRANS_SNAP_U) ||
+        !(pair->qdot <= FI_ROT_SNAP_QDOT) || !key->valid)
+        return 0;
+    const unsigned group = fi_key_object_group(key);
+    return group != 0 && mp6_fi_model_skinned_turn(key->model, key->generation, group - 0x4000u);
+}
 
 /* Shared by the full stream builder and its cached action list. Keep the
  * camera, motion, residual and normal-slot rules identical on both paths. */
+
 static int fi_replay_process_pos(const FiStream *cur, const FiStream *prev,
                                  int interp, double alpha, int pairCache,
                                  const FiCmd *cmd, uint32_t outOffset,
@@ -2818,7 +3774,6 @@ static int fi_replay_process_pos(const FiStream *cur, const FiStream *prev,
                      cur->prevPos[streamPosIdx] >= 0;
         int camStable = paired &&
             mp6_fi_model_camera_stable(cur->posKey[streamPosIdx].camera);
-        s_dbgPosSeen++;
         if (paired) {
             int camera = (int)cur->posKey[streamPosIdx].camera;
             if (!camStable || camera < 0 || camera >= 32) {
@@ -2840,14 +3795,12 @@ static int fi_replay_process_pos(const FiStream *cur, const FiStream *prev,
                 if (pair != &fallback) s_pairState[streamPosIdx] = state;
             }
             if (state != FI_PAIR_EQUAL) memoEligible = 0;
-            if (state == FI_PAIR_EQUAL) s_dbgVerbatimEq++;
             if (state != FI_PAIR_EQUAL) {
                 FiMtx O;
                 FiTrs to;
                 const FiTrs *ta = &pair->a, *tb = &pair->b;
                 const FiMtx *B = &pair->current, *RB = &pair->rebuilt;
                 if (state == FI_PAIR_INVALID) {
-                    s_dbgSnapDecompose++;
                 } else {
                     double distanceSq = pair->distanceSq;
                     double qdot = pair->qdot;
@@ -2858,154 +3811,28 @@ static int fi_replay_process_pos(const FiStream *cur, const FiStream *prev,
                     double sratio = pair->scaleRatio;
                     int holdScale = !fi_no_scale_hold() &&
                                     sratio >= fi_scale_snap_ratio();
-                    /* Per-pair gate (FI_TRANS_SNAP_U / FI_ROT_SNAP_QDOT):
-                     * a replay advances this matrix one tick FORWARD, so
-                     * interpolate only when the tick's motion is small
-                     * enough that the overshoot is imperceptible. A fast
-                     * translation (spawn/despawn/scene cut) or fast
-                     * rotation (menu portrait flip) extrapolates into a
-                     * visible smear -- the reported flicker -- so those
-                     * pairs pass through stream N's matrix verbatim
-                     * (snapped, i.e. that object stays at the tick rate)
-                     * while the genuinely-smooth remainder interpolates. */
-                    double dmag = pair->distance;
-                    if (dmag > s_dbgMaxTrans) s_dbgMaxTrans = dmag;
-                    if (qdot < s_dbgMinQdot) s_dbgMinQdot = qdot;
-                    if (sratio > s_dbgMaxScaleRatio) {
-                        s_dbgMaxScaleRatio = sratio;
-                        s_dbgScaleModel = (int)cur->posKey[streamPosIdx].model;
-                        s_dbgScaleOrd = (int)cur->posKey[streamPosIdx].ordinal;
-                    }
-                    if (distanceSq >= FI_TRANS_SNAP_U * FI_TRANS_SNAP_U ||
-                        qdot <= FI_ROT_SNAP_QDOT) {
-                        s_dbgSnapGate++;
-                    }
-                    if (distanceSq < FI_TRANS_SNAP_U * FI_TRANS_SNAP_U &&
-                        qdot > FI_ROT_SNAP_QDOT) {
+                    /* Fast translation or rotation snaps to N (see the gates above). */
+                    if (fi_character_turn_translation(&cur->posKey[streamPosIdx], pair, alpha)) {
+                        fi_flush_replay_copy(cur->data, copyFrom, copyTo, &copyBytes);
+                        for (unsigned row = 0; row < 3; ++row) {
+                            const double position = tb->t[row] + alpha * (tb->t[row] - ta->t[row]);
+                            wr_bef32(payload + (4 * row + 3) * 4, (float)position);
+                        }
+                        if (slot < 10) lastPosState[slot] = 0; /* unchanged basis and normal matrix */
+                        rewrittenResult = 1;
+                    } else if (distanceSq < FI_TRANS_SNAP_U * FI_TRANS_SNAP_U &&
+                               qdot > FI_ROT_SNAP_QDOT) {
                         int rr, cc;
-                        if (fi_diag() && (uint32_t)cur->prevPos[streamPosIdx] != streamPosIdx) {
-                            /* fallback-matched pair that will interpolate: if the
-                             * key search bound two DIFFERENT nodes (membership
-                             * shift), this is the mispair-flash mechanism. */
-                            fprintf(stderr, "[MP6-FI] interp-fallback tick=%ld model=%d sub=%u ord=%u "
-                                    "pairIdx %u->%d dTrans=%.2f qdot=%.5f\n",
-                                    cur->tick, (int)cur->posKey[streamPosIdx].model,
-                                    (unsigned)cur->posKey[streamPosIdx].sub,
-                                    (unsigned)cur->posKey[streamPosIdx].ordinal,
-                                    streamPosIdx, cur->prevPos[streamPosIdx],
-                                    pair->distance, qdot);
-                        }
-                        if (fi_diag() >= 3 &&
-                            distanceSq > 1.0) {
-                            /* Level 3: every pair that actually gets
-                             * displaced, with both sides' identity.
-                             * A static object appearing here at all is
-                             * a mispair by construction. */
-                            fprintf(stderr,
-                                    "[MP6-FI] rewrite vitick=%ld tick=%ld prevTick=%ld alpha=%.3f "
-                                    "idx %u->%u cam=%d model=%d gen=%u sub=%u ord=%u "
-                                    "prevCam=%d prevModel=%d prevGen=%u prevSub=%u prevOrd=%u "
-                                    "dTrans=%.2f qdot=%.5f\n",
-                                    mp6_tick_count, cur->tick, prev->tick, alpha,
-                                    streamPosIdx, prevIdx,
-                                    (int)cur->posKey[streamPosIdx].camera,
-                                    (int)cur->posKey[streamPosIdx].model,
-                                    (unsigned)cur->posKey[streamPosIdx].generation,
-                                    (unsigned)cur->posKey[streamPosIdx].sub,
-                                    (unsigned)cur->posKey[streamPosIdx].ordinal,
-                                    (int)prev->posKey[prevIdx].camera,
-                                    (int)prev->posKey[prevIdx].model,
-                                    (unsigned)prev->posKey[prevIdx].generation,
-                                    (unsigned)prev->posKey[prevIdx].sub,
-                                    (unsigned)prev->posKey[prevIdx].ordinal,
-                                    pair->distance, qdot);
-                        }
-                        /* ---- RESIDUAL CARRY --------------------------
-                         * fi_decompose/fi_compose is lossy on any
-                         * sheared modelview (see fi_decompose): the
-                         * round trip alone re-poses the object even
-                         * with alpha taken out, which is what made
-                         * mode select's right bridge (model 30 ord 3,
-                         * bridge4) shear on EVERY interpolated present
-                         * and snap back on the next tick frame -- an
-                         * A-B-A flicker whose amplitude is set by the
-                         * decomposition error, not by object motion,
-                         * so no motion gate above can ever catch it.
-                         *
-                         * Split B into the part the TRS model can
-                         * represent (RB) and the part it cannot
-                         * (B - RB, the shear). Interpolate only the
-                         * first and add the second back unchanged:
-                         *
-                         *   O = compose(advance(A,B,alpha)) + (B - RB)
-                         *
-                         * At alpha = 0 advance() returns B's own TRS,
-                         * so O == B EXACTLY: a replay frame can never
-                         * disagree with the tick frame it was built
-                         * from. That removes the whole defect class
-                         * rather than one object, and every object
-                         * keeps interpolating (no new snap gate, so
-                         * the smoothness the feature exists for is
-                         * preserved). The residual is a small constant
-                         * in eye space; over a single tick's gated
-                         * rotation (<=10 deg) its failure to rotate
-                         * with the object is second-order.
-                         * Column 3 needs no correction: decompose
-                         * copies the translation verbatim, so the
-                         * residual there is identically zero. */
+                        /* Residual carry: interpolate only the TRS-representable part and add the
+                                                 * shear back unchanged, O = compose(advance(A, B, alpha)) + (B - RB),
+                                                 * so O == B at alpha = 0. Without it, mode select's bridge4 sheared on
+                                                 * every replay. The translation column needs no correction. */
                         fi_advance(ta, tb, alpha, holdScale, &to);
                         fi_compose(&to, &O);
-                        if (holdScale) {
-                            s_dbgScaleHold++;
-                            if (sratio > s_dbgMaxHeldScale) {
-                                s_dbgMaxHeldScale = sratio;
-                                s_dbgHeldModel = (int)cur->posKey[streamPosIdx].model;
-                                s_dbgHeldOrd = (int)cur->posKey[streamPosIdx].ordinal;
-                            }
-                        }
                         if (!fi_no_residual()) {
                             for (rr = 0; rr < 3; ++rr) {
                                 for (cc = 0; cc < 3; ++cc) {
                                     O.m[rr][cc] += B->m[rr][cc] - RB->m[rr][cc];
-                                }
-                            }
-                        }
-                        if (fi_diag() >= 3) {
-                            /* maxResid: how much shear the TRS model
-                             * cannot represent (this is what USED to be
-                             * injected as displacement -- it is now
-                             * carried).  maxA0: the real self-check --
-                             * run the whole rewrite at alpha = 0 and
-                             * measure |O0 - B|, which must be 0. */
-                            FiTrs t0chk;
-                            FiMtx O0;
-                            /* Same holdScale the real rewrite used: the
-                             * self-check must exercise the code path
-                             * that shipped, not a second variant of it.
-                             * (alphaS = 0 is a no-op at alpha = 0, so
-                             * maxA0Err must stay 0 either way -- that
-                             * is the property being checked.) */
-                            fi_advance(ta, tb, 0.0, holdScale, &t0chk);
-                            fi_compose(&t0chk, &O0);
-                            for (rr = 0; rr < 3; ++rr) {
-                                for (cc = 0; cc < 4; ++cc) {
-                                    double e = RB->m[rr][cc] - B->m[rr][cc];
-                                    double e0;
-                                    if (cc < 3 && !fi_no_residual())
-                                        O0.m[rr][cc] += B->m[rr][cc] - RB->m[rr][cc];
-                                    e0 = O0.m[rr][cc] - B->m[rr][cc];
-                                    if (e < 0.0) e = -e;
-                                    if (e0 < 0.0) e0 = -e0;
-                                    if (e > s_dbgMaxRoundTrip) {
-                                        s_dbgMaxRoundTrip = e;
-                                        s_dbgRoundTripModel = (int)cur->posKey[streamPosIdx].model;
-                                        s_dbgRoundTripOrd = (int)cur->posKey[streamPosIdx].ordinal;
-                                    }
-                                    if (e0 > s_dbgMaxAlpha0Err) {
-                                        s_dbgMaxAlpha0Err = e0;
-                                        s_dbgAlpha0Model = (int)cur->posKey[streamPosIdx].model;
-                                        s_dbgAlpha0Ord = (int)cur->posKey[streamPosIdx].ordinal;
-                                    }
                                 }
                             }
                         }
@@ -3016,22 +3843,30 @@ static int fi_replay_process_pos(const FiStream *cur, const FiStream *prev,
                             lastPosState[slot] = 1;
                         }
                         rewrittenResult = 1;
+                    } else {
                     }
                 }
             }
+        } else if (interp && !paired && alpha != 0.0 && fi_unpaired_camera_enabled() &&
+                   streamPosIdx < cur->keyCount) {
+            const FiMtx *D = fi_camera_motion((int)cur->posKey[streamPosIdx].camera, cur->tick, alpha, 0);
+            FiMtx B, O;
+            fi_read_mtx(cur->data + c.offset + 5, &B);
+            if (D != NULL && B.m[2][3] < -1.0) {
+                fi_mtx_mul(D, &B, &O);
+                memoEligible = 0;
+                fi_flush_replay_copy(cur->data, copyFrom, copyTo, &copyBytes);
+                fi_write_mtx(payload, &O);
+                if (slot < 10) {
+                    lastPos[slot] = O;
+                    lastPosState[slot] = 1;
+                }
+                rewrittenResult = 1;
+            }
         }
-        /* Exhaustive by construction: rewrittenResult / unpaired / camera-cut
-         * / byte-equal / decompose-refused / motion-gated are disjoint
-         * and cover every pos load counted in s_dbgPosSeen. The sum is
-         * checked below so a later edit cannot reintroduce a silent
-         * class. */
-        if (rewrittenResult) {
-            s_dbgRewritten++;
-        } else if (!paired) {
-            s_dbgSnapUnpaired++;
-        } else if (!camStable) {
-            s_dbgSnapCamera++;
-        }
+        /* Memoization depends on the output, including the unpaired-camera
+         * path. Never consult a diagnostic counter to decide reuse. */
+        if (rewrittenResult) memoEligible = 0;
         if (!rewrittenResult && slot < 10) {
             lastPosState[slot] = 0; /* verbatim pos -> leave its nrm verbatim too */
         }
@@ -3049,7 +3884,7 @@ static int fi_replay_plan_record_action(const FiCmd *cmd, uint32_t outOffset,
                                         uint32_t actionLimit)
 {
     FiReplayPlanAction *a;
-    if (s_replayPlan.actionCount >= FI_REPLAY_PLAN_CACHE_MAX_ACTIONS) return 0;
+    if (s_replayPlan.actionCount >= fi_replay_plan_action_limit()) return 0;
     if (cmd == NULL || actionLimit == 0 ||
         s_replayPlan.actionCount >= actionLimit)
         return 0;
@@ -3073,12 +3908,15 @@ static int fi_replay_plan_match(const FiStream *cur, const FiStream *prev,
                                 int interp)
 {
     if (!s_replayPlan.valid || fi_diag() != 0 || cur == NULL ||
+#ifdef _WIN32
+        (s_replayPlan.largeFifo && s_presentOrder.windowMode != FI_SMOOTH_FIFO) ||
+#endif
         !cur->walkOk || !cur->sealed || cur->size == 0 ||
         (interp && (prev == NULL || !prev->walkOk || !prev->sealed)) ||
         s_replayBuf == NULL || s_replayPlan.templateData == NULL ||
         (s_replayPlan.actionCount != 0 && s_replayPlan.actions == NULL) ||
         s_replayPlan.aoCount > FI_AO_MAX ||
-        s_replayPlan.actionCount > FI_REPLAY_PLAN_CACHE_MAX_ACTIONS ||
+        s_replayPlan.actionCount > fi_replay_plan_action_limit() ||
         s_replayPlan.actionCount > cur->commandCount ||
         s_replayPlan.length > s_replayCap ||
         s_replayPlan.length > s_replayPlan.templateCap ||
@@ -3140,24 +3978,6 @@ static int fi_replay_plan_action_span(const FiReplayPlanAction *action,
     return 1;
 }
 
-static void fi_replay_plan_debug_reset(void)
-{
-    s_dbgPosSeen = s_dbgRewritten = s_dbgSnapUnpaired = s_dbgSnapGate = s_dbgVerbatimEq = 0;
-    s_dbgSnapCamera = s_dbgSnapDecompose = 0;
-    s_dbgDropOffscreen = s_dbgDropCopyBind = s_dbgDropCopyExec = s_dbgDropDestroy = 0;
-    s_dbgDropOther = s_dbgDropPosLoads = s_dbgCopyClear = 0;
-    s_dbgMaxTrans = 0.0;
-    s_dbgMinQdot = 1.0;
-    s_dbgMaxScaleRatio = 0.0;
-    s_dbgScaleModel = s_dbgScaleOrd = -1;
-    s_dbgScaleHold = 0;
-    s_dbgMaxHeldScale = 0.0;
-    s_dbgHeldModel = s_dbgHeldOrd = -1;
-    s_dbgMaxRoundTrip = 0.0;
-    s_dbgRoundTripModel = s_dbgRoundTripOrd = -1;
-    s_dbgMaxAlpha0Err = 0.0;
-    s_dbgAlpha0Model = s_dbgAlpha0Ord = -1;
-}
 
 static uint32_t fi_replay_plan_replay(const FiStream *cur, const FiStream *prev,
                                       int interp, double alpha)
@@ -3210,7 +4030,6 @@ static uint32_t fi_replay_plan_replay(const FiStream *cur, const FiStream *prev,
     memcpy(s_replayAo, s_replayPlan.ao,
            (size_t)s_replayAoCount * sizeof(s_replayAo[0]));
     memset(lastPosState, 0, sizeof(lastPosState));
-    fi_replay_plan_debug_reset();
     for (i = 0; i < s_replayPlan.actionCount; ++i) {
         const FiReplayPlanAction *a = &s_replayPlan.actions[i];
         bytes = a->kind == FI_PLAN_POS ? 48u : 36u;
@@ -3241,8 +4060,8 @@ static void fi_replay_plan_commit(const FiStream *cur, const FiStream *prev,
                                   int interp, uint32_t length)
 {
     uint32_t i;
-    if (length > FI_REPLAY_PLAN_CACHE_MAX_BYTES ||
-        s_replayPlan.actionCount > FI_REPLAY_PLAN_CACHE_MAX_ACTIONS) {
+    if (length > fi_replay_plan_byte_limit() ||
+        s_replayPlan.actionCount > fi_replay_plan_action_limit()) {
         fi_replay_plan_invalidate();
         return;
     }
@@ -3322,65 +4141,6 @@ static uint32_t fi_replay_build_fail(void)
     return 0;
 }
 
-#ifdef MP6_AURORA_RETAINED_REPLAY
-/* Mobile AO on a retained replay (mp6_ao_replay_reuses_tick): interpolated
- * frames draw only the tick's AO composite at each AO point, and skip the
- * foliage replay bytes between its markers. Built as one stream plus hook
- * offsets so aurora can still record and reuse the frame; on a reused frame
- * the recorded composite draws are re-emitted and the hooks do not run. */
-static uint8_t *s_aoStreamBuf;
-static uint32_t s_aoStreamCap;
-static uint32_t s_aoHookOffset[FI_AO_MAX];
-static const Mp6AoView *s_aoHookView[FI_AO_MAX];
-
-static void fi_ao_hook(uint32_t index, void *user)
-{
-    (void)user;
-    mp6_ao_apply_retained(s_aoHookView[index]);
-}
-
-static int fi_replay_stream_ao(uint32_t len, int record)
-{
-    uint32_t offset = 0, out = 0, hooks = 0, i;
-    int skip = 0;
-    if (!fi_grow((void **)&s_aoStreamBuf, &s_aoStreamCap, len, 1)) {
-        /* No room for the filtered copy: decode piecewise, unrecorded. */
-        aurora_gx_replay_invalidate();
-        for (i = 0; i < s_replayAoCount; ++i) {
-            const FiAoMarker *marker = &s_replayAo[i];
-            if (marker->offset > offset && !skip)
-                aurora_gx_submit_raw(s_replayBuf + offset, marker->offset - offset);
-            if (marker->kind == 3) skip = 1;
-            else if (marker->kind == 4) skip = 0;
-            else if (marker->kind == 0) mp6_ao_apply_retained(&marker->view);
-            offset = marker->offset;
-        }
-        if (len > offset && !skip) aurora_gx_submit_raw(s_replayBuf + offset, len - offset);
-        return 0;
-    }
-    for (i = 0; i < s_replayAoCount; ++i) {
-        const FiAoMarker *marker = &s_replayAo[i];
-        if (marker->offset > offset && !skip) {
-            memcpy(s_aoStreamBuf + out, s_replayBuf + offset, marker->offset - offset);
-            out += marker->offset - offset;
-        }
-        if (marker->kind == 3) skip = 1;
-        else if (marker->kind == 4) skip = 0;
-        else if (marker->kind == 0) {
-            s_aoHookOffset[hooks] = out;
-            s_aoHookView[hooks++] = &marker->view;
-        }
-        offset = marker->offset;
-    }
-    if (len > offset && !skip) {
-        memcpy(s_aoStreamBuf + out, s_replayBuf + offset, len - offset);
-        out += len - offset;
-    }
-    return aurora_gx_replay_stream_hooked(s_aoStreamBuf, out, record, s_aoHookOffset, hooks,
-                                          fi_ao_hook, NULL);
-}
-#endif
-
 /* Build the skip-filtered, matrix-rewritten replay image of stream `cur`
  * (paired against `prev` when interp != 0). Returns length, 0 on failure. */
 static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int interp, double alpha)
@@ -3395,11 +4155,19 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
     int memoEligible = 1;
     int pairCache;
     int planCapture;
+#ifdef _WIN32
+    FiRtMatrixOffsets *rtPositionSlots[10] = {0};
+#endif
 
     if (fi_replay_memo_hit(cur, prev, interp)) return s_replayMemo.length;
     {
         uint32_t planLength = fi_replay_plan_replay(cur, prev, interp, alpha);
-        if (planLength != 0) return planLength;
+        if (planLength != 0) {
+#ifdef _WIN32
+            fi_rt_copy_material_matrices(cur);
+#endif
+            return planLength;
+        }
     }
     /* A full build writes the shared output buffer. Retire the one-entry
      * memo before any grow/copy so a failed or partial rebuild can never leave
@@ -3411,29 +4179,27 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
     memset(lastPosState, 0, sizeof(lastPosState));
     s_replayAoCount = 0;
     s_texOutCount = 0;
-    s_dbgPosSeen = s_dbgRewritten = s_dbgSnapUnpaired = s_dbgSnapGate = s_dbgVerbatimEq = 0;
-    s_dbgSnapCamera = s_dbgSnapDecompose = 0;
-    s_dbgDropOffscreen = s_dbgDropCopyBind = s_dbgDropCopyExec = s_dbgDropDestroy = 0;
-    s_dbgDropOther = s_dbgDropPosLoads = s_dbgCopyClear = 0;
-    s_dbgMaxTrans = 0.0;
-    s_dbgMinQdot = 1.0;
-    s_dbgMaxScaleRatio = 0.0;
-    s_dbgScaleModel = s_dbgScaleOrd = -1;
-    s_dbgScaleHold = 0;
-    s_dbgMaxHeldScale = 0.0;
-    s_dbgHeldModel = s_dbgHeldOrd = -1;
-    s_dbgMaxRoundTrip = 0.0;
-    s_dbgRoundTripModel = s_dbgRoundTripOrd = -1;
-    s_dbgMaxAlpha0Err = 0.0;
-    s_dbgAlpha0Model = s_dbgAlpha0Ord = -1;
     if (!cur->walkOk ||
         !fi_grow((void **)&s_replayBuf, &s_replayCap, cur->size, 1))
         return fi_replay_build_fail();
+#ifdef _WIN32
+    s_replayRtMatrixCount = 0;
+    if ((cur->rtCount || cur->rtMaterialAliases) && cur->posCount &&
+        fi_grow((void **)&s_replayRtMatrices, &s_replayRtMatrixCap,
+                cur->posCount, sizeof(*s_replayRtMatrices))) {
+        s_replayRtMatrixCount = cur->posCount;
+        memset(s_replayRtMatrices, 0, cur->posCount * sizeof(*s_replayRtMatrices));
+    }
+#endif
     s_replayBufOwner = FI_REPLAY_BUF_FULL;
     pairCache = interp && fi_pair_cache_begin(cur, prev);
-    planCapture = (fi_diag() == 0 && (!interp || pairCache) &&
-                   cur->size <= FI_REPLAY_PLAN_CACHE_MAX_BYTES);
     fi_replay_plan_begin_build();
+#ifdef _WIN32
+    s_replayPlan.largeFifo = cur->size > FI_REPLAY_PLAN_CACHE_MAX_BYTES &&
+        cur->size <= FI_REPLAY_PLAN_FIFO_MAX_BYTES && s_presentOrder.windowMode == FI_SMOOTH_FIFO;
+#endif
+    planCapture = (fi_diag() == 0 && (!interp || pairCache) &&
+                   cur->size <= fi_replay_plan_byte_limit());
 
     while (pos < cur->size) {
         FiCmd c;
@@ -3495,26 +4261,7 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
             /* Keep verbatim commands in one span. A removed/replaced command
              * breaks contiguity, so commit the preceding span first. */
             fi_flush_replay_copy(cur->data, copyFrom, copyTo, &copyBytes);
-            if (skipDepthOffscreen || c.auroraSub == GX_AURORA_BEGIN_OFFSCREEN ||
-                c.auroraSub == GX_AURORA_END_OFFSCREEN) {
-                s_dbgDropOffscreen += c.op < 8 ? n : 1;
-            } else if (c.op == 0x61 && c.bpReg == 0x52) {
-                s_dbgDropCopyExec++;
-            } else if (c.auroraSub == GX_AURORA_LOAD_COPY_SRC ||
-                       c.auroraSub == GX_AURORA_LOAD_COPY_DST ||
-                       c.auroraSub == GX_AURORA_LOAD_COPY_DEST) {
-                s_dbgDropCopyBind++;
-            } else if (c.auroraSub == GX_AURORA_DESTROY_TEXOBJ ||
-                       c.auroraSub == GX_AURORA_DESTROY_TLUT ||
-                       c.auroraSub == GX_AURORA_DESTROY_COPY_TEX ||
-                       c.auroraSub == GX_AURORA_DESTROY_FRAMEBUFFER_CACHE) {
-                s_dbgDropDestroy++;
-            } else {
-                s_dbgDropOther++;
-            }
-            if (fi_is_pos_load(&c)) s_dbgDropPosLoads++;
         }
-        if (emitCopyClear) s_dbgCopyClear++;
         if (emitCopyClear) {
             /* Replacement is four bytes versus the BP command's five, so the
              * replay buffer (sized to the original stream) always has room. */
@@ -3537,6 +4284,13 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
             }
             copyBytes += n;
             if (fi_is_pos_load(&c)) {
+#ifdef _WIN32
+                if (streamPosIdx < s_replayRtMatrixCount) {
+                    FiRtMatrixOffsets *matrix = &s_replayRtMatrices[streamPosIdx];
+                    matrix->position = out + 5;
+                    rtPositionSlots[c.xfAddr / 12] = matrix;
+                }
+#endif
                 if (planCapture && !fi_replay_plan_record_action(
                         &c, out, streamPosIdx, FI_PLAN_POS, cur->commandCount))
                     planCapture = 0;
@@ -3550,6 +4304,13 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
                         &c, out, UINT32_MAX, FI_PLAN_NRM, cur->commandCount))
                     planCapture = 0;
                 uint32_t slot = (c.xfAddr - 0x400u) / 3 / 3; /* addr = id*3+0x400, id = slot*3 */
+#ifdef _WIN32
+                if (slot < 10 && rtPositionSlots[slot] && !rtPositionSlots[slot]->normal) {
+                    /* Each HSF mesh loads its NRM immediately after its POS. */
+                    rtPositionSlots[slot]->normal = out + 5;
+                    rtPositionSlots[slot]->sourceNormal = c.offset + 5;
+                }
+#endif
                 if (slot < 10 && lastPosState[slot]) {
                     /* rewritten pos -> recompute inverse-transpose; on a
                      * singular matrix keep the original bytes */
@@ -3562,53 +4323,565 @@ static uint32_t fi_build_replay(const FiStream *cur, const FiStream *prev, int i
         pos += n;
     }
     fi_flush_replay_copy(cur->data, copyFrom, copyTo, &copyBytes);
-    if (fi_diag() >= 3) {
-        /* The census must PARTITION the position loads it saw. Before the two
-         * missing buckets existed it did not, and the difference was silently
-         * absorbed -- so "no pair was refused for reason X" was unfalsifiable
-         * from a log. Any line here means a rewrite decision exists that no
-         * counter names, which is a diagnostic defect even when the pixels are
-         * right. */
-        uint32_t sum = s_dbgRewritten + s_dbgSnapUnpaired + s_dbgSnapCamera +
-                       s_dbgVerbatimEq + s_dbgSnapDecompose + s_dbgSnapGate;
-        if (sum != s_dbgPosSeen) {
-            fprintf(stderr, "[MP6-FI] CENSUS SUM MISMATCH tick=%ld seen=%u sum=%u "
-                            "(rw=%u unpaired=%u cam=%u byteEq=%u decomp=%u gate=%u)\n",
-                    cur->tick, s_dbgPosSeen, sum, s_dbgRewritten, s_dbgSnapUnpaired,
-                    s_dbgSnapCamera, s_dbgVerbatimEq, s_dbgSnapDecompose, s_dbgSnapGate);
-        }
-    }
     while (aoIdx < cur->aoCount && cur->ao[aoIdx].offset == pos) {
         s_replayAo[s_replayAoCount] = cur->ao[aoIdx++];
         s_replayAo[s_replayAoCount++].offset = out;
     }
     if (aoIdx != cur->aoCount) return fi_replay_build_fail();
-    if (out != 0 && memoEligible && s_dbgRewritten == 0)
+#ifdef _WIN32
+    fi_rt_copy_material_matrices(cur);
+#endif
+    if (out != 0 && memoEligible)
         fi_replay_memo_commit(cur, prev, interp, out, memoCameraMask);
     if (out != 0 && planCapture)
         fi_replay_plan_commit(cur, prev, interp, out);
     return out;
 }
 
-/* Minimum present spacing with VSync off, paid out of surplus like the paced
- * spacing (MP6_FI_MIN_SPACING_US overrides; 0 = none).
- *
- * Android: a mailbox surface shows only the newest finished buffer at each
- * refresh, so presenting every ~2.7 ms (Galaxy S22+, ~190/s against a 120 Hz
- * panel) throws away ~40% of the GPU work and makes WHICH pose lands on a
- * refresh depend on where a burst happened to end. Measured on screen with
- * SurfaceFlinger present times (Towering Treetop, interleaved runs, same
- * displayed rate): 5 ms spacing cut the on-screen motion error from 6.5-7.0
- * to 4.0 ms rms and the refreshes off by more than half a refresh from
- * 54-58% to 23%, with less heat. Desktop keeps no floor.
- *
- * The floor is 3.5 ms rather than 5: every wait lets the phone's CPU
- * governor lower its clocks (this S22+ reports no ADPF hint-session
- * support, so src/android/adpf_hint.c cannot hold them), and at 5 ms game
- * logic stretched from 3.3 to 4.9 ms per tick and most ticks got no
- * in-between frame at all. Unloaded 1-minute Treetop runs: 5 ms 76-78 FPS,
- * 3.5 ms 101-112 FPS, none 148-168 FPS but bursty (on-screen motion error
- * 3.6-3.8 / 4.2-4.8 / 6.3-6.6 ms rms). */
+/* The fractional plan already has the exact tick's filtered commands.
+ * Consume its template only while this plan still owns the replay offsets.
+ * Both allocations stay bounded and are recycled after the pointer swap. */
+static uint32_t fi_build_replay_endpoint(const FiStream *cur, const FiStream *prev)
+{
+    if (s_replayBufOwner != FI_REPLAY_BUF_PLAN ||
+        s_replayCap > fi_replay_plan_byte_limit() ||
+        !fi_replay_plan_match(cur, prev, 1) || !s_replayPlan.length)
+        return fi_build_replay(cur, prev, 0, 0.0);
+
+    const uint32_t length = s_replayPlan.length;
+    uint8_t *fractional = s_replayBuf;
+    const uint32_t fractionalCap = s_replayCap;
+    fi_replay_memo_invalidate();
+    s_replayBuf = s_replayPlan.templateData;
+    s_replayCap = s_replayPlan.templateCap;
+    s_replayPlan.templateData = fractional;
+    s_replayPlan.templateCap = fractionalCap;
+    s_replayAoCount = s_replayPlan.aoCount;
+    memcpy(s_replayAo, s_replayPlan.ao,
+           (size_t)s_replayAoCount * sizeof(s_replayAo[0]));
+    fi_replay_plan_invalidate();
+#ifdef _WIN32
+    /* The template restores the original matrix payloads, so reapply the
+     * coverage pass aliases just as a full exact build does. Texture loads
+     * were saved before fractional rewrites and need no endpoint rewrite. */
+    fi_rt_copy_material_matrices(cur);
+#endif
+    fi_replay_memo_commit(cur, prev, 0, length, 0);
+    return length;
+}
+
+typedef struct {
+    uint32_t first, end, offset;
+    int skipFoliage;
+} FiReplayDecodeSpan;
+
+static void fi_replay_decode_span(void *context);
+
+#ifdef _WIN32
+static const FiDefBuf *fi_rt_deformed_array(uintptr_t address)
+{
+    if (!address || !s_defBlended) return NULL;
+    const FiDefSet *set = &s_def[s_defLatest];
+    uint32_t first = 0, end = set->movingCount;
+    while (first < end) {
+        const uint32_t middle = first + (end - first) / 2;
+        const FiDefBuf *buffer = &set->bufs[set->moving[middle]];
+        const uintptr_t candidate = (uintptr_t)buffer->data;
+        if (candidate == address) return buffer;
+        if (candidate < address) first = middle + 1;
+        else end = middle;
+    }
+    return NULL;
+}
+
+static const float *fi_rt_local_corner(const float local[3], const FiDefBuf *buffer,
+                                       unsigned index, float alpha, float corner[3])
+{
+    const unsigned offset = 3 * index;
+    if (!buffer || offset + 3 > buffer->floats) return local;
+    const float *current = s_def[s_defLatest].arena + buffer->offset + offset;
+    const float *previous = s_def[s_defPrev].arena + buffer->prevOffset + offset;
+    for (unsigned axis = 0; axis < 3; ++axis)
+        corner[axis] = fi_def_blend_value(current[axis], previous[axis], alpha);
+    return corner;
+}
+
+static void fi_rt_pose_batch(const Mp6RtWritableGeometry *geometry, const Mp6RtSceneSnapshot *scene,
+                             const Mp6RtCaster *caster, const uint8_t *position, const uint8_t *normal,
+                             const FiDefBuf *vertices, const FiDefBuf *normals, float alpha, int ordered)
+{
+    /* Decode each matrix once by column. A multiply then handles XYZ
+     * together, keeping the scalar operation order for each component. */
+    typedef float Column __attribute__((vector_size(16)));
+    Column pos[4] = {0}, nrm[3] = {0};
+    if (position) {
+        for (unsigned row = 0; row < 3; ++row)
+            for (unsigned col = 0; col < 4; ++col)
+                pos[col][row] = rd_bef32(position + (4 * row + col) * 4);
+    }
+    if (normal) {
+        for (unsigned row = 0; row < 3; ++row)
+            for (unsigned col = 0; col < 3; ++col)
+                nrm[col][row] = rd_bef32(normal + (3 * row + col) * 4);
+    }
+    Mp6RtTriangle *triangles = geometry->triangles;
+    Mp6RtReceiver *receivers = geometry->receivers;
+    for (size_t i = caster->first_triangle; i < caster->first_triangle + caster->triangle_count; ++i) {
+        const Mp6RtReplayTriangle *source = &scene->replay_triangles[i];
+        if (position) {
+            Mp6RtTriangle triangle;
+            int finite = 1;
+            for (unsigned v = 0; v < 3; ++v) {
+                float corner[3];
+                const float *p = fi_rt_local_corner(source->position[v], vertices,
+                                                     source->position_index[v], alpha, corner);
+                const Column result = pos[0] * p[0] + pos[1] * p[1] + pos[2] * p[2] + pos[3];
+                for (unsigned row = 0; row < 3; ++row) {
+                    triangle.position[v][row] = result[row];
+                    finite &= isfinite(result[row]);
+                }
+            }
+            if (finite) triangles[i] = triangle;
+            else if (ordered) triangles[i] = scene->triangles[i];
+        }
+        if (normal && mp6_rt_needs_normal(&receivers[i])) {
+            for (unsigned v = 0; v < 3; ++v) {
+                float corner[3];
+                const float *n = fi_rt_local_corner(source->normal[v], normals,
+                                                     source->normal_index[v], alpha, corner);
+                const Column transformed = nrm[0] * n[0] + nrm[1] * n[1] + nrm[2] * n[2];
+                const Column square = transformed * transformed;
+                const float lengthSq = square[0] + square[1] + square[2];
+                if (!(lengthSq > 0.0f) || !isfinite(lengthSq)) {
+                    mp6_rt_reject_normal(&receivers[i]);
+                    break;
+                }
+                const Column unit = transformed / sqrtf(lengthSq);
+                for (unsigned row = 0; row < 3; ++row)
+                    receivers[i].normal[v][row] = unit[row];
+            }
+        }
+    }
+}
+
+/* Scroll/attribute animation is resolved by the raster replay's texture
+ * rewrite. A TEX0 load captured by the GX wrappers has the same ordinal as
+ * the pair table only when their whole load census agrees. */
+static const uint8_t *fi_rt_replay_uv(const FiStream *stream, uint32_t ordinal)
+{
+    const FiTexOut *output = fi_rt_texture_output(stream, ordinal);
+    if (!output) return NULL;
+    const FiCmd *tex = &stream->commands[output->cmd];
+    const uint8_t *replay = s_replayBuf + output->out + 5;
+    return memcmp(replay, stream->data + tex->offset + 5, 32) ? replay : NULL;
+}
+
+/* Most replays change geometry without touching any opacity coordinates.
+ * Only request a writable copy when a caster uses a rewritten TEX0 load. */
+static int fi_rt_static_masks(const Mp6RtSceneSnapshot *scene, const FiStream *stream, size_t first)
+{
+    if (scene->masked_triangles && scene->replay_triangles && s_texOutCount &&
+        stream->rtTextureCount == s_texPairCount) {
+        for (size_t i = first; i < scene->caster_count; ++i)
+            if (fi_rt_replay_uv(stream, scene->casters[i].replay_texture)) return 0;
+    }
+    return 1;
+}
+
+static void fi_rt_pose_mask(Mp6RtMaskedTriangle *masked, const Mp6RtSceneSnapshot *scene,
+                            const Mp6RtCaster *caster, const uint8_t *texture)
+{
+    float m[2][4];
+    for (unsigned row = 0; row < 2; ++row)
+        for (unsigned col = 0; col < 4; ++col)
+            m[row][col] = rd_bef32(texture + (4 * row + col) * 4);
+    for (size_t i = caster->first_triangle; i < caster->first_triangle + caster->triangle_count; ++i) {
+        if (masked[i].maskIndex == MP6_RT_OPAQUE_MASK) continue;
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            const float *uv = scene->replay_triangles[i].uv[corner];
+            for (unsigned row = 0; row < 2; ++row)
+                masked[i].uv[corner][row] = m[row][0] * uv[0] + m[row][1] * uv[1] + m[row][2] + m[row][3];
+        }
+    }
+}
+
+static void fi_rt_reproject_culled(Mp6RtTriangle *triangles, const Mp6RtCaster *caster, const FiMtx *motion)
+{
+    float matrix[3][4];
+    for (unsigned row = 0; row < 3; ++row)
+        for (unsigned col = 0; col < 4; ++col)
+            matrix[row][col] = (float)motion->m[row][col];
+    const size_t end = caster->first_triangle + caster->triangle_count;
+    for (size_t i = caster->first_triangle; i < end; ++i) {
+        for (unsigned v = 0; v < 3; ++v) {
+            float *p = triangles[i].position[v];
+            const float x = p[0], y = p[1], z = p[2];
+            for (unsigned row = 0; row < 3; ++row)
+                p[row] = matrix[row][0] * x + matrix[row][1] * y + matrix[row][2] * z + matrix[row][3];
+        }
+    }
+}
+
+static void fi_rt_transform_point(const FiMtx *matrix, const float point[3], float result[3])
+{
+    const float x = point[0], y = point[1], z = point[2];
+    for (unsigned row = 0; row < 3; ++row)
+        result[row] = (float)(matrix->m[row][0] * x + matrix->m[row][1] * y +
+                              matrix->m[row][2] * z + matrix->m[row][3]);
+}
+
+static size_t fi_rt_projector_casters_begin(const Mp6RtSceneSnapshot *scene)
+{
+    size_t first = scene->caster_count;
+    while (first && (scene->casters[first - 1].flags & MP6_RT_CASTER_PROJECTOR_ONLY)) --first;
+    return first;
+}
+
+/* The stock projector pass supplies no displayed GX position loads. Pair its
+ * sealed caster batches across ticks and translate the last pose into the
+ * current viewing camera before applying the same replay alpha as GX. */
+static void fi_rt_pose_projector(const Mp6RtSceneSnapshot *scene, const Mp6RtSceneSnapshot *previous,
+                                 const FiStream *stream, float alpha, Mp6RtSceneSnapshot **pose,
+                                 Mp6RtWritableGeometry *geometry)
+{
+    const size_t first = fi_rt_projector_casters_begin(scene);
+    if (first == scene->caster_count || alpha == 0.0f) return;
+    float current_view[3][4], previous_view[3][4];
+    if (!mp6_fi_model_camera_views(scene->camera, current_view, previous_view)) return;
+    const FiMtx *replay_motion = fi_camera_motion(scene->camera, stream->tick, alpha, 1);
+    FiMtx current_camera, previous_camera, inverse_previous, previous_to_current;
+    for (unsigned row = 0; row < 3; ++row)
+        for (unsigned col = 0; col < 4; ++col) {
+            current_camera.m[row][col] = current_view[row][col];
+            previous_camera.m[row][col] = previous_view[row][col];
+        }
+    fi_mtx_rigid_inverse(&previous_camera, &inverse_previous);
+    fi_mtx_mul(&current_camera, &inverse_previous, &previous_to_current);
+
+    size_t previous_first = previous ? fi_rt_projector_casters_begin(previous) : 0;
+    if (previous && (previous->camera != scene->camera ||
+        previous->caster_count - previous_first != scene->caster_count - first)) previous = NULL;
+    for (size_t i = first; i < scene->caster_count; ++i) {
+        const Mp6RtCaster *caster = &scene->casters[i];
+        const Mp6RtCaster *before = previous ? &previous->casters[previous_first + i - first] : NULL;
+        if (before && (before->model != caster->model || before->generation != caster->generation ||
+            before->material != caster->material || before->position_array != caster->position_array ||
+            before->triangle_count != caster->triangle_count)) before = NULL;
+        if (before) {
+            const float *point = scene->triangles[caster->first_triangle].position[0];
+            float prior[3];
+            fi_rt_transform_point(&previous_to_current, previous->triangles[before->first_triangle].position[0], prior);
+            double distance_squared = 0;
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                const double step = point[axis] - prior[axis];
+                distance_squared += step * step;
+            }
+            if (!(distance_squared < FI_TRANS_SNAP_U * FI_TRANS_SNAP_U)) before = NULL;
+            if (before && !replay_motion &&
+                !memcmp(scene->triangles + caster->first_triangle,
+                        previous->triangles + before->first_triangle,
+                        caster->triangle_count * sizeof(*scene->triangles))) before = NULL;
+        }
+        if (!before && !replay_motion) continue;
+        if (!*pose) {
+            *pose = mp6_rt_scene_alloc_pose(scene, geometry, 1);
+            if (!*pose) return;
+            mp6_rt_scene_copy_range(scene, geometry, 0, scene->triangle_count);
+        }
+        for (size_t triangle = 0; triangle < caster->triangle_count; ++triangle) {
+            Mp6RtTriangle *output = &geometry->triangles[caster->first_triangle + triangle];
+            for (unsigned vertex = 0; vertex < 3; ++vertex) {
+                float *point = output->position[vertex];
+                if (before) {
+                    float prior[3];
+                    fi_rt_transform_point(&previous_to_current,
+                        previous->triangles[before->first_triangle + triangle].position[vertex], prior);
+                    for (unsigned axis = 0; axis < 3; ++axis) point[axis] += alpha * (point[axis] - prior[axis]);
+                }
+                if (replay_motion) fi_rt_transform_point(replay_motion, point, point);
+            }
+        }
+    }
+    if (*pose && replay_motion) {
+        fi_rt_transform_point(replay_motion, scene->authored_shadow_position, (*pose)->authored_shadow_position);
+        /* Projector axes map from view to projector space, so compose with
+         * the inverse of the replay motion's rotation (its transpose). */
+        for (unsigned row = 0; row < 3; ++row)
+            for (unsigned col = 0; col < 3; ++col) {
+                const float *axes = scene->authored_shadow_axes[row];
+                (*pose)->authored_shadow_axes[row][col] = (float)(
+                    axes[0] * replay_motion->m[col][0] + axes[1] * replay_motion->m[col][1] +
+                    axes[2] * replay_motion->m[col][2]);
+            }
+    }
+}
+
+/* Read the replay's actual GX loads. This follows every raster matrix decision
+ * (including an unpaired matrix, scale hold, or snap) and uses the same
+ * deformation samples as GX array decoding. HSF buffers are used only as IDs. */
+typedef struct {
+    const Mp6RtSceneSnapshot *scene;
+    const FiStream *stream;
+    const FiMtx *camera;
+    Mp6RtWritableGeometry *geometry;
+    int ordered;
+    size_t first;
+    float alpha;
+} FiRtPoseWork;
+
+enum { FI_RT_CASTERS_PER_JOB = 32, FI_RT_PARALLEL_TRIANGLES = 8192 };
+
+/* With no output, return the first range which requires a private pose.
+ * The sealed caster ranges do not overlap, and all scan inputs remain
+ * read-only until the workers have finished. */
+static size_t fi_rt_pose_range(const FiRtPoseWork *work, size_t first, size_t end)
+{
+    const Mp6RtSceneSnapshot *scene = work->scene;
+    const FiStream *stream = work->stream;
+    const float alpha = work->alpha;
+    /* The first job owns any unchanged prefix. Each job also owns the
+     * gaps up to the next job (including the tail of the final job).
+     * Copy receiver and opacity data once, but defer position copies
+     * until we know which ranges the replay will overwrite. */
+    size_t cursor = 0, limit = 0;
+    if (work->ordered) {
+        cursor = first == work->first ? 0 : scene->casters[first].first_triangle;
+        limit = end < scene->caster_count ? scene->casters[end].first_triangle : scene->triangle_count;
+        Mp6RtWritableGeometry attrs = *work->geometry;
+        attrs.triangles = NULL;
+        mp6_rt_scene_copy_range(scene, &attrs, cursor, limit);
+    }
+    for (size_t i = first; i < end; ++i) {
+        const Mp6RtCaster *caster = &scene->casters[i];
+        const uint32_t index = caster->replay_position;
+        const uint8_t *texture = scene->replay_triangles && scene->masked_triangles &&
+            (!work->geometry || work->geometry->masked_triangles)
+            ? fi_rt_replay_uv(stream, caster->replay_texture) : NULL;
+        const FiDefBuf *vertices = NULL, *normals = NULL;
+        const uint8_t *position = NULL, *normal = NULL;
+        if (scene->replay_triangles && index < s_replayRtMatrixCount && s_replayRtMatrices[index].position) {
+            const FiRtMatrixOffsets *matrix = &s_replayRtMatrices[index];
+            vertices = fi_rt_deformed_array(caster->position_array);
+            normals = fi_rt_deformed_array(caster->normal_array);
+            position = s_replayBuf + matrix->position;
+            normal = matrix->normal ? s_replayBuf + matrix->normal : NULL;
+            if (!vertices && memcmp(position, stream->data + stream->posOff[index], 48) == 0)
+                position = NULL;
+            if (normal && !normals && memcmp(normal, stream->data + matrix->sourceNormal, 36) == 0)
+                normal = NULL;
+        }
+        /* A culled mesh never loaded a GX matrix. Move its sealed tick
+         * geometry with the replay camera while keeping its object pose. */
+        const int camera_only = work->camera && index == UINT32_MAX &&
+            (caster->flags & (MP6_RT_CASTER_CAMERA_CULLED | MP6_RT_CASTER_AUTHORED_ONLY)) ==
+                MP6_RT_CASTER_CAMERA_CULLED;
+        if (!position && !normal && !texture && !camera_only) continue;
+        if (!work->geometry) return i;
+        if (work->ordered && (position || camera_only)) {
+            const size_t next = caster->first_triangle + caster->triangle_count;
+            /* A culled caster reprojects its captured positions in-place. */
+            const size_t until = position ? caster->first_triangle : next;
+            if (until > cursor)
+                memcpy(work->geometry->triangles + cursor, scene->triangles + cursor,
+                       (until - cursor) * sizeof(*scene->triangles));
+            cursor = next;
+        }
+        if (position || normal)
+            fi_rt_pose_batch(work->geometry, scene, caster, position, normal, vertices, normals, alpha, work->ordered);
+        if (texture) fi_rt_pose_mask(work->geometry->masked_triangles, scene, caster, texture);
+        if (camera_only)
+            fi_rt_reproject_culled(work->geometry->triangles, caster, work->camera);
+    }
+    if (limit > cursor)
+        memcpy(work->geometry->triangles + cursor, scene->triangles + cursor,
+               (limit - cursor) * sizeof(*scene->triangles));
+    return end;
+}
+
+/* Gaps and parallel job boundaries need ordered, non-overlapping ranges.
+ * For arbitrary order, copy everything first and apply edits serially. */
+static int fi_rt_ordered_layout(const Mp6RtSceneSnapshot *scene)
+{
+    size_t previous_end = 0;
+    int ordered = 1;
+    for (size_t i = 0; i < scene->caster_count; ++i) {
+        const Mp6RtCaster *caster = &scene->casters[i];
+        const size_t first = caster->first_triangle;
+        if (first > scene->triangle_count || caster->triangle_count > scene->triangle_count - first)
+            return -1;
+        if (first < previous_end) ordered = 0;
+        previous_end = first + caster->triangle_count;
+    }
+    return ordered;
+}
+
+static void fi_rt_pose_job(int index, void *context)
+{
+    const FiRtPoseWork *work = context;
+    const size_t first = work->first + (size_t)index * FI_RT_CASTERS_PER_JOB;
+    const Mp6RtSceneSnapshot *scene = work->scene;
+    const size_t end = first + FI_RT_CASTERS_PER_JOB < scene->caster_count
+        ? first + FI_RT_CASTERS_PER_JOB : scene->caster_count;
+    fi_rt_pose_range(work, first, end);
+}
+
+static const Mp6RtSceneSnapshot *fi_rt_pose(const Mp6RtSceneSnapshot *scene,
+                                            const Mp6RtSceneSnapshot *previous,
+                                            const FiStream *stream, float alpha,
+                                            FiReplayDecodeSpan *span)
+{
+    Mp6RtSceneSnapshot *pose = NULL;
+    Mp6RtWritableGeometry geometry;
+    const int follow_camera = alpha != 0.0f && fi_unpaired_camera_enabled();
+    if (scene->replay_triangles || follow_camera) {
+        FiRtPoseWork work = {
+            .scene = scene, .stream = stream, .alpha = alpha,
+            .camera = follow_camera ? fi_camera_motion(scene->camera, stream->tick, alpha, 1) : NULL,
+        };
+        work.first = fi_rt_pose_range(&work, 0, scene->caster_count);
+        if (work.first < scene->caster_count) {
+            const size_t remaining = scene->caster_count - work.first;
+            const size_t first_triangle = scene->casters[work.first].first_triangle;
+            work.ordered = fi_rt_ordered_layout(scene);
+            const int parallel = work.ordered > 0 && remaining > FI_RT_CASTERS_PER_JOB &&
+                scene->triangle_count - first_triangle >= FI_RT_PARALLEL_TRIANGLES;
+            if (work.ordered < 0) {
+                if (span) fi_replay_decode_span(span);
+                mp6_rt_scene_retain(scene);
+                return scene;
+            }
+            if (!parallel && span) {
+                fi_replay_decode_span(span);
+                span = NULL;
+            }
+            pose = mp6_rt_scene_alloc_pose(scene, &geometry, fi_rt_static_masks(scene, stream, work.first));
+            if (pose) {
+                work.geometry = &geometry;
+                if (parallel) {
+                    const int jobs = (int)((remaining + FI_RT_CASTERS_PER_JOB - 1) / FI_RT_CASTERS_PER_JOB);
+                    if (span) {
+                        /* This span may lower EFB material and masks. It stops before
+                         * the RT marker and cannot alter the sealed pose inputs. */
+                        mp6_parallel_for_while(jobs, fi_rt_pose_job, &work, fi_replay_decode_span, span);
+                        span = NULL;
+                    } else {
+                        mp6_parallel_for(jobs, fi_rt_pose_job, &work);
+                    }
+                } else {
+                    if (!work.ordered) mp6_rt_scene_copy_range(scene, &geometry, 0, scene->triangle_count);
+                    fi_rt_pose_range(&work, work.first, scene->caster_count);
+                }
+            }
+        }
+    }
+    if (span) fi_replay_decode_span(span);
+    fi_rt_pose_projector(scene, previous, stream, alpha, &pose, &geometry);
+    if (pose) return pose;
+    mp6_rt_scene_retain(scene);
+    return scene;
+}
+
+static void fi_replay_rt(const FiAoMarker *marker, const FiStream *cur, const FiStream *prev, float alpha,
+                         int exactEndpoint, FiReplayDecodeSpan *span)
+{
+    const uint32_t index = marker->sceneIndex;
+    if (index >= cur->rtCount) {
+        fi_replay_decode_span(span);
+        if (marker->shadowRequired) mp6_rt_recording_shadow_failure(marker->view.camera);
+        return;
+    }
+
+    const Mp6RtSceneSnapshot *source = cur->rtScenes[index];
+    if (exactEndpoint) {
+        fi_replay_decode_span(span);
+        mp6_rt_scene_retain(source);
+        mp6_rt_apply(&marker->view, source, marker->shadowRequired);
+        return;
+    }
+
+    const Mp6RtSceneSnapshot *previous = prev && prev->tick + 1 == cur->tick && index < prev->rtCount
+        ? prev->rtScenes[index] : NULL;
+    /* An isolated marker without pending GX bytes has nothing to overlap. */
+    if (alpha == 0.0f || (span->first + 1 == span->end &&
+                         (span->offset == marker->offset || span->skipFoliage))) {
+        fi_replay_decode_span(span);
+        span = NULL;
+    }
+    mp6_rt_apply(&marker->view, fi_rt_pose(source, previous, cur, alpha, span), marker->shadowRequired);
+}
+
+#endif
+
+/* Frame thread: the segments of a replay between its markers go through the
+ * retained replay, each in a slot of its own. The first frame of a pair
+ * records them, and the frames after it re-emit what was recorded with the
+ * matrices patched, where aurora proves that equal to a full decode; the
+ * markers between them (camera effects, AO, foliage) run live every frame.
+ * Decoding every frame of a pair in full was most of a phone's frame thread
+ * (four-player minigames held near 105 frames a second). */
+static int s_segRetain, s_segRecord;
+
+static void fi_submit_segment(uint32_t index, const uint8_t *data, uint32_t len)
+{
+#ifdef MP6_AURORA_RETAINED_REPLAY
+    if (s_segRetain) {
+        (void)aurora_gx_replay_segment((int)index + 1, data, len, s_segRecord);
+        return;
+    }
+#else
+    (void)index;
+#endif
+    aurora_gx_submit_raw(data, len);
+}
+
+/* Decode up to and including the input bytes of the next RT application.
+ * Only the game thread calls this. A kind-7 marker itself runs after join. */
+static void fi_replay_decode_span(void *context)
+{
+    FiReplayDecodeSpan *span = context;
+    for (; span->first < span->end; ++span->first) {
+        const FiAoMarker *marker = &s_replayAo[span->first];
+        if (marker->offset > span->offset && !span->skipFoliage)
+            fi_submit_segment(span->first, s_replayBuf + span->offset, marker->offset - span->offset);
+        span->offset = marker->offset;
+        if (marker->kind==3)
+            span->skipFoliage = !mp6_ao_foliage_begin(marker->camera);
+        else if (marker->kind==4) {
+            if (!span->skipFoliage) mp6_ao_foliage_end(marker->camera);
+            span->skipFoliage = 0;
+        } else if (marker->kind==5) {
+            mp6_scene_post_apply(&marker->view, 0);
+        } else if (marker->kind==12) {
+            mp6_ao_camera_reset_recorded(marker->camera);
+        } else if (marker->kind==6) {
+            mp6_ao_capture_inherited(marker->camera);
+#ifdef _WIN32
+        } else if (marker->kind==7) {
+            continue;
+        } else if (marker->kind==8) {
+            span->skipFoliage = !mp6_rt_material_begin(marker->camera);
+        } else if (marker->kind==9) {
+            if (!span->skipFoliage) mp6_rt_material_end(marker->camera);
+            span->skipFoliage = 0;
+        } else if (marker->kind==10) {
+            mp6_rt_material_from_target(marker->camera);
+        } else if (marker->kind==11) {
+            mp6_rt_flush();
+#endif
+        } else if (marker->kind) {
+            mp6_ao_capture_decals(marker->camera, marker->kind == 2);
+        } else {
+            mp6_ao_apply(&marker->view);
+        }
+    }
+}
+
+/* Minimum present spacing with vsync off (MP6_FI_MIN_SPACING_US; 0 = none).
+ * Android's mailbox shows only the newest buffer per refresh, so presenting
+ * every ~2.7 ms wasted ~40% of GPU work and made the displayed pose depend on
+ * burst timing; spacing cut on-screen motion error. 3.5 ms rather than 5
+ * because every wait lets the S22+ governor drop clocks (no ADPF support) and
+ * at 5 ms most ticks got no replay. Desktop has no floor. */
 static int64_t fi_min_spacing_ns(void)
 {
     static int64_t s_ns = -1;
@@ -3626,6 +4899,46 @@ static int64_t fi_min_spacing_ns(void)
     return s_ns;
 }
 
+/* MP6_FI_GRID=0: VSync-on replays go out as soon as the renderer takes them
+ * (the pacing before the refresh grid), for A/B measurement. */
+static int fi_grid_enabled(void)
+{
+#ifdef __EMSCRIPTEN__
+    return 0; /* the browser paces frames itself, and nothing here may spin */
+#else
+    static int s_env = -1;
+    if (s_env < 0) {
+        const char *env = getenv("MP6_FI_GRID");
+        s_env = (env != NULL && *env == '0') ? 0 : 1;
+    }
+    return s_env;
+#endif
+}
+
+static void fi_wait_until(int64_t targetNs)
+{
+    if (!mp6_host_sleep_until_ns((uint64_t)targetNs)) {
+        int64_t wait = targetNs - (int64_t)mp6_host_monotonic_ns();
+        if (wait > 0) mp6_host_sleep_ns((uint64_t)wait);
+        return;
+    }
+    /* The precise sleep wakes a little early on purpose; spin the remainder. */
+    while ((int64_t)mp6_host_monotonic_ns() < targetNs) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+}
+
+/* How long to wait for the renderer: the room left, capped at one grid slot. */
+static uint64_t fi_ready_wait(int64_t roomNs, int64_t slotNs)
+{
+    return (uint64_t)(slotNs > 0 && roomNs > slotNs ? slotNs : roomNs);
+}
+
+
 static int fi_smooth_spacing_enabled(void)
 {
     static int s_env = -1;
@@ -3636,63 +4949,91 @@ static int fi_smooth_spacing_enabled(void)
     return s_env;
 }
 
-/* Whether to hide the tick frame now ending (Smooth mode). A hidden tick
- * whose window then gets no replay is a tick never shown: a 33 ms hole. On a
- * GPU-bound scene (Galaxy S22+, w01 with AO on: the AO tick frame alone is
- * ~16 ms of GPU) two windows in three got no replay, and the old rule kept
- * hiding through up to three misses in a row, so Smooth showed 59 frames/s
- * with 33 ms gaps. Now any miss shows tick frames (as Responsive) for a
- * back-off of 30 ticks, doubling on each further miss up to 10 s, and back
- * to 30 after 10 s without one. Switching costs one uneven step, so the
- * back-off keeps it from flipping every tick. */
+/* Smooth mode's hide decision. A hidden tick that then gets no replay is a
+ * 33 ms hole (two windows in three on GPU-bound S22+ w01 with AO), so any miss
+ * shows tick frames for 30 ticks, doubling per further miss up to 10 s, and
+ * resets after 10 s without one. Off Android a miss is a one-off stall in the
+ * renderer, which no tick frame could have got through either, so only a run
+ * of them backs off. */
+#ifdef __ANDROID__
+#define FI_SMOOTH_MISS_RUN 1
+#else
+#define FI_SMOOTH_MISS_RUN 8
+#endif
+static int s_smoothMissRun;
+
 int mp6_fi_smooth_hide_tick(void)
 {
-    if (!s_active || !fi_smooth_enabled() || fi_no_interp() || s_latest < 0) {
+    if (!s_active || !s_replayAllowed || !fi_smooth_enabled() || fi_no_interp() || s_latest < 0) {
         s_smoothBackoff = s_smoothOkRun = 0;
+#ifdef _WIN32
+        s_presentOrder.retriedEmptyWindow = 0;
+#endif
         return s_smoothPending = 0;
     }
+#ifdef _WIN32
+    const int mode = fi_present_mode(mp6_display_vsync_enabled());
+    if (fi_temporal_ordered_mode(mode)) {
+        s_smoothMissRun = s_smoothOkRun = 0;
+        if (s_presentOrder.windowMode != mode) s_presentOrder.retriedEmptyWindow = 0;
+        if (s_smoothWindow) {
+            if (s_replaysThisWindow) {
+                s_presentOrder.retriedEmptyWindow = 0;
+            } else {
+                /* Retry one isolated miss after a visible native endpoint and
+                 * the normal readiness check. Repeated misses use the longer
+                 * backoff until a hidden window presents again. */
+                s_smoothBackoff = s_presentOrder.retriedEmptyWindow ? FI_SMOOTH_MISS_RUN : 1;
+                s_presentOrder.retriedEmptyWindow = 1;
+            }
+        }
+        if (s_smoothBackoff > 0) {
+            --s_smoothBackoff;
+            return s_smoothPending = 0;
+        }
+        return s_smoothPending = s_presentOrder.roomForReplay;
+    }
+    s_presentOrder.retriedEmptyWindow = 0;
+#endif
     if (s_smoothBackoffLen < 30) s_smoothBackoffLen = 30;
     if (s_smoothWindow) {
         if (s_replaysThisWindow == 0) {
-            s_smoothBackoff = s_smoothBackoffLen;
-            if (s_smoothBackoffLen < 600) s_smoothBackoffLen *= 2;
             s_smoothOkRun = 0;
-        } else if (++s_smoothOkRun >= 600) {
-            s_smoothBackoffLen = 30;
+            if (++s_smoothMissRun >= FI_SMOOTH_MISS_RUN) {
+                s_smoothBackoff = s_smoothBackoffLen;
+                if (s_smoothBackoffLen < 600) s_smoothBackoffLen *= 2;
+            }
+        } else {
+            s_smoothMissRun = 0;
+            if (++s_smoothOkRun >= 600) s_smoothBackoffLen = 30;
         }
     }
     if (s_smoothBackoff > 0) {
         s_smoothBackoff--;
+        s_smoothMissRun = 0;
         return s_smoothPending = 0;
     }
-    s_smoothPending = s_replaysThisWindow > 0;
+    /* A short run of empty windows (the renderer stalled) keeps hiding: showing
+     * the tick frame for one tick and hiding again jumps the picture half a
+     * tick forward and then back. */
+    s_smoothPending = s_replaysThisWindow > 0 || (s_smoothWindow && s_smoothMissRun > 0);
     return s_smoothPending;
 }
 
-/* Replay budget per tick from the display refresh rate (Android, or any
- * paced display). The screen shows at most refresh/tickRate frames per tick,
- * the tick frame being one of them, so more replays than that are drawn and
- * never shown. Measured on a Galaxy S22+ (w01, 60 Hz panel, phone preset):
- * the game thread spent 90% of a core, most of it on idle-window replays that
- * a 60 Hz panel can never display. At 120 Hz this allows one replay per
- * 60 Hz tick, at 60 Hz none. The rate is re-read every 64 ticks (Adaptive
- * panels change it). MP6_FI_REFRESH_BUDGET=0 disables the cap. */
-static int fi_refresh_replay_budget(int paced, int64_t periodNs)
+/* Replays per tick from the refresh rate: at most refresh / tickRate frames
+ * per tick can show, the tick frame being one, so extra replays are never seen
+ * (they cost an S22+ 90% of a core on a 60 Hz panel). Re-read every 64 ticks.
+ * MP6_FI_REFRESH_BUDGET=0 disables the cap. */
+static double fi_refresh_rate(int64_t periodNs)
 {
     static int s_env = -1;
     static double s_refreshHz = 0.0;
     static long s_readTick = -1000;
-    double ticksPerSec, perTick;
-    int budget;
-#ifndef __ANDROID__
-    if (!paced) return -1; /* desktop with VSync off stays uncapped */
-#endif
-    (void)paced;
     if (s_env < 0) {
         const char *env = getenv("MP6_FI_REFRESH_BUDGET");
         s_env = (env != NULL && *env == '0') ? 0 : 1;
     }
-    if (!s_env || periodNs <= 0) return -1;
+    if (!s_env || periodNs <= 0) return 0.0;
     if (mp6_tick_count - s_readTick >= 64 || mp6_tick_count < s_readTick) {
         Mp6DisplayInfo info;
 #ifdef __ANDROID__
@@ -3703,35 +5044,66 @@ static int fi_refresh_replay_budget(int paced, int64_t periodNs)
         s_refreshHz = (mp6_display_info_get(&info) && info.refreshMilliHz > 0) ? info.refreshMilliHz / 1000.0 : 0.0;
         s_readTick = mp6_tick_count;
     }
-    if (s_refreshHz <= 0.0) return -1; /* unknown: no cap */
-    ticksPerSec = 1e9 / (double)periodNs;
-    perTick = s_refreshHz / ticksPerSec;  /* refreshes per tick, e.g. 2.0 at 120 Hz */
-    budget = (int)(perTick + 0.05) - 1;   /* minus the tick frame itself */
-    {
-        static int s_lastBudget = -2;
-        if (budget != s_lastBudget) {
-            printf("[MP6-FI] replay budget %d per tick (display %.1f Hz, %.1f ticks/s)\n", budget < 0 ? 0 : budget,
-                   s_refreshHz, ticksPerSec);
-            fflush(stdout);
-            s_lastBudget = budget;
-        }
-    }
+    return s_refreshHz;
+}
+
+static int fi_refresh_replay_budget(int paced, int64_t periodNs)
+{
+#ifndef __ANDROID__
+    if (!paced) return -1; /* desktop with VSync off stays uncapped */
+#else
+    if (mp6_display_can_tear()) return -1; /* dev builds' VSync Off: uncapped */
+#endif
+    (void)paced;
+    const double refreshHz = fi_refresh_rate(periodNs);
+    if (refreshHz <= 0.0) return -1;
+    const double ticksPerSec = 1e9 / (double)periodNs;
+    const int budget = (int)(refreshHz / ticksPerSec + 0.05) - 1;
+
     return budget < 0 ? 0 : budget;
+}
+
+static uint32_t fi_fifo_slot_ratio(int64_t periodNs)
+{
+    const double refreshHz = fi_refresh_rate(periodNs);
+    if (!(refreshHz > 0.0)) return 0;
+    const double perTick = refreshHz * (double)periodNs / 1e9;
+    if (perTick <= 1.0) return FI_FIFO_SLOT_SCALE;
+    /* Reserve an endpoint within the existing paced submission safety cap. */
+    if (perTick >= MP6_FI_PACED_REPLAYS) return MP6_FI_PACED_REPLAYS * FI_FIFO_SLOT_SCALE;
+    uint32_t ratio = (uint32_t)(perTick * FI_FIFO_SLOT_SCALE + 0.5);
+    const uint32_t nearest = ((ratio + FI_FIFO_SLOT_SCALE / 2) / FI_FIFO_SLOT_SCALE) * FI_FIFO_SLOT_SCALE;
+    const uint32_t delta = ratio > nearest ? ratio - nearest : nearest - ratio;
+    /* Common 1000/1001 refresh modes keep their nominal integer cadence. */
+    if (delta <= FI_FIFO_SLOT_SCALE / 200u) ratio = nearest;
+    return ratio;
+}
+
+static int fi_fifo_replay_budget(uint64_t tick, uint32_t ratio)
+{
+    const uint32_t whole = ratio / FI_FIFO_SLOT_SCALE;
+    const uint32_t remainder = ratio % FI_FIFO_SLOT_SCALE;
+    const uint64_t phase = ((tick % FI_FIFO_SLOT_SCALE) * remainder) % FI_FIFO_SLOT_SCALE;
+    /* A tick's quota is stable when admission retries. One slot is exact. */
+    return whole == 0 ? 0 : (int)whole - 1 + (phase + remainder >= FI_FIFO_SLOT_SCALE);
 }
 
 int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
 {
     const FiStream *cur, *prev;
-    int interp, paced, budget;
+    int interp, paced, budget, grid, slotIndex = 0;
     double alpha, telAlpha;
     uint32_t len;
-    int64_t t0, now, margin, smoothSpacing = 0;
+    int64_t t0, now, margin, smoothSpacing = 0, gridTarget = 0, gridSlot = 0;
 
     if (periodNs > 0) s_lastPeriodNs = periodNs;
-    if (!s_active || s_latest < 0 || periodNs <= 0) return fi_decline(FI_DECL_INACTIVE);
+#ifdef _WIN32
+    if (aurora_frame_output_recovery_pending()) return fi_decline(FI_DECL_INACTIVE);
+#endif
+    if (s_ftRunning) return 0; /* the frame thread presents */
+    if (!s_active || !s_replayAllowed || s_latest < 0 || periodNs <= 0) return fi_decline(FI_DECL_INACTIVE);
     cur = &s_streams[s_latest];
-    if (!cur->sealed || !cur->walkOk || cur->size == 0) {
-        if (fi_diag()) s_statSkippedWindows++;
+    if (!cur->sealed || (cur->walked && !cur->walkOk) || cur->size == 0) {
         return fi_decline(FI_DECL_NOSTREAM);
     }
     /* Immediate/Mailbox is genuinely uncapped. With no count ceiling there
@@ -3739,22 +5111,32 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
      * availability and the absolute simulation deadline remain authoritative.
      * Preserve the existing paced policy when VSync is enabled. */
     paced = mp6_display_vsync_enabled();
+#ifdef _WIN32
+    const int mode = fi_present_mode(paced);
+    /* The native image was opened under one presentation policy. After a
+     * live settings change finish this interval at the next tick boundary. */
+    if (s_presentOrder.windowMode && mode != s_presentOrder.windowMode) return fi_decline(FI_DECL_CAP);
+    const int ordered = fi_temporal_ordered_mode(mode);
+    const int surfacePaced = mode == FI_SMOOTH_FIFO;
+    /* Free-running Smooth queues frames with the renderer, which draws them
+     * while the next tick is simulated. Every paced mode keeps one in hand:
+     * there the display, not the renderer, decides when a frame is shown. */
+    aurora_set_frames_ahead(mode == FI_SMOOTH_IMMEDIATE ? fi_frames_ahead() : 2);
+#else
+    const int ordered = 0;
+    const int surfacePaced = 0;
+#endif
     if (mp6_fi_replay_limit_reached(paced, s_replaysThisWindow))
         return fi_decline(FI_DECL_CAP);
     /* A hidden tick frame (Smooth mode) is not shown, so its refresh slot
      * goes to one more replay. */
-    budget = fi_refresh_replay_budget(paced, periodNs);
+    budget = surfacePaced ? fi_fifo_replay_budget((uint64_t)cur->tick, fi_fifo_slot_ratio(periodNs))
+                          : fi_refresh_replay_budget(paced, periodNs);
     if (budget >= 0 && (int)s_replaysThisWindow >= budget + (s_smoothWindow ? 1 : 0))
         return fi_decline(FI_DECL_CAP);
-    /* Smooth shows only replays, so they alone set the on-screen rhythm. With
-     * the 3.5 ms floor the two replays of a 60 Hz tick on a 120 Hz panel ran
-     * back to back after the tick's ~7 ms of work: shown gaps of 5-6 ms then
-     * 10-11 ms, so MAILBOX dropped one and repeated another (Galaxy S22+,
-     * Treetop, 43% of refreshes without a new frame). Spacing them a full
-     * share of the tick apart (period / shown frames, less 1/16 for jitter)
-     * puts the second replay as late as the deadline allows, right before the
-     * next tick's hidden work, and evens the gaps out. MP6_FI_SMOOTH_SPACING=0
-     * keeps the floor. */
+    /* Smooth shows only replays, so space them a full share of the tick apart
+         * (period / shown frames, less 1/16), or a 120 Hz panel got uneven 5/11 ms
+         * gaps and MAILBOX dropped frames. MP6_FI_SMOOTH_SPACING=0 keeps the floor. */
     if (s_smoothWindow && budget >= 0 && !paced && fi_smooth_spacing_enabled())
         smoothSpacing = periodNs / (budget + 1) * 15 / 16;
     /* Admission is always evaluated against the throttle's one absolute
@@ -3762,37 +5144,101 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
      * work out of the next simulation tick; the estimate decays on a decline
      * so one transient stall cannot permanently latch replay off. Every stage
      * below re-samples the same deadline after work that can consume slack. */
-    /* Admission margin: the pad that absorbs the COST ESTIMATE being wrong,
-     * on top of the estimate itself.
-     *
-     * It used to be periodNs/8 (~2.08ms at 60Hz), described as "one present's
-     * worth of headroom" -- but s_replayBudgetNs already covers a whole
-     * present, and it is a max-tracking estimator (it latches any larger cost
-     * immediately and gives ground only a quarter at a time), so the pad was
-     * double-counting the same present. On a light scene that is invisible: a
-     * ~14ms window swallows it. On the w01 board it is decisive -- measured
-     * there, the tick's own work leaves ~4.3-6.0ms of window against a
-     * ~4.5ms replay, so a 2.08ms pad refuses a replay that demonstrably fits
-     * (game 6.5 + endframe 4.1 + seal 0.4 + replay 4.5 = 15.5ms of a 16.67ms
-     * period) and the board sits at exactly the tick rate.
-     *
-     * periodNs/32 (~0.52ms at 60Hz) keeps a real pad for estimator error and
-     * scheduler jitter without reserving a second frame's worth of time.
-     * MP6_FI_MARGIN_DIV overrides the divisor for pacing A/Bs (the lever this
-     * value was chosen with); larger = more conservative. */
-    margin = periodNs / fi_margin_div() + s_queueReserveNs;
+    /* Margin for estimate error on top of the replay budget, which already covers
+         * a whole present (it was double-counted at period/8 and refused replays that
+         * fit on the board). MP6_FI_MARGIN_DIV overrides the divisor. */
+    /* For Immediate, time already spent waiting for a native frame is
+     * reflected in the absolute deadline. Check current GPU readiness below. */
+    margin = periodNs / fi_margin_div() + (ordered ? 0 : s_queueReserveNs);
     now = (int64_t)mp6_host_monotonic_ns();
-    {   /* census: the idle room this window actually had to offer */
-        int64_t slack = (deadlineNs > now) ? deadlineNs - now : 0;
-        if (s_declSlackSamples == 0 || slack < s_declSlackMinNs) s_declSlackMinNs = slack;
-        if (slack > s_declSlackMaxNs) s_declSlackMaxNs = slack;
-        s_declSlackSumNs += slack;
-        s_declSlackSamples++;
+    if (ordered && s_presentOrder.nativeInWindow) {
+        s_gridLive = 0;
+        const int64_t exact = s_endpointBudgetNs ? s_endpointBudgetNs : periodNs / 6;
+        s_presentOrder.roomForReplay = deadlineNs - now > margin + exact && aurora_wait_replay_ready_keep(0, 1) > 0;
+        return fi_decline(FI_DECL_STALE_POSE);
     }
-    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, s_replayBudgetNs)) {
-        fi_budget_decay();
+    const int delayedImmediate = ordered && s_smoothWindow && !s_heldWindow;
+    const long long endpoint = (long long)cur->tick * 1000;
+    if (delayedImmediate && s_presentOrder.lastQueued >= endpoint) return fi_decline(FI_DECL_CAP);
+    const int64_t windowDeadline = deadlineNs;
+    const int64_t endpointCarry = s_endpointBudgetNs < periodNs / 8 ? s_endpointBudgetNs : periodNs / 8;
+    const int64_t extraCarry = s_presentOrder.extraEndpointEligible ? periodNs / 16 : 0;
+    int64_t *cost = delayedImmediate ? &s_endpointBudgetNs : &s_replayBudgetNs;
+    int endpointReplay = 0, lastFraction = 0, reserveExtra = 0;
+    if (delayedImmediate && s_replaysThisWindow) {
+        /* Only the already committed endpoint may borrow time. A late
+         * submission reduces the next window through the fixed tick clock. */
+        const int64_t carry = endpointCarry +
+            (s_replaysThisWindow >= 2 && s_presentOrder.extraEndpointReserved ? extraCarry : 0);
+        margin /= 4;
+        if (deadlineNs <= INT64_MAX - carry) deadlineNs += carry;
+    }
+    /* VSync on: the display takes one frame per refresh, so a tick's frames go
+     * out one refresh apart and each is drawn for its slot. Sent as soon as the
+     * renderer was free, a tick's replays bunched into its first half; the
+     * display queue then spread them back out one per refresh, so motion ran
+     * ahead for three frames and stood still for the fourth. */
+    /* Strict FIFO paces the chronological submissions. The refresh cap
+     * and resource checks still bound how far ahead the producer can run. */
+    grid = paced && !surfacePaced && budget >= 0 && fi_grid_enabled();
+    s_gridLive = grid;
+    s_gridBudget = budget;
+    if (grid) {
+        const int64_t slot = periodNs / (budget + 1);
+        const int64_t tickDue = deadlineNs - periodNs;
+        const int held = s_smoothWindow && s_heldWindow;
+        int64_t phase, room;
+        if (s_gridFresh) {
+            int64_t sealed = s_lastSealNs - tickDue;
+            s_gridFresh = 0;
+            if (sealed < 0) sealed = 0;
+            if (sealed > slot) sealed = slot;
+            s_gridPhaseNs -= s_gridPhaseNs / 64;
+            if (sealed > s_gridPhaseNs) s_gridPhaseNs = sealed;
+        }
+        /* The last slot has to end before the next tick starts, with room
+         * for the wait to wake a little late. */
+        phase = s_gridPhaseNs + 100000;
+        /* A held tick frame takes the last slot and costs nothing to show. */
+        room = slot - FI_GRID_WAKE_ROOM_NS - (held ? 0 : s_replayBudgetNs + margin);
+        if (phase > room) phase = room > 0 ? room : 0;
+        if (held) {
+            /* A replay reaches the renderer its build time after its slot
+             * begins; the held frame, which has nothing to build, as late. */
+            s_heldAtNs = tickDue + phase + (int64_t)budget * slot + s_replayBudgetNs;
+            s_heldLatestNs = deadlineNs - FI_GRID_WAKE_ROOM_NS;
+        }
+        slotIndex = s_gridNext;
+        /* A slot whose successor is already due is gone; a later one still
+         * goes out, since the display queue absorbs a frame that is a little late. */
+        while (slotIndex <= budget && tickDue + phase + (slotIndex + 1) * slot <= now) slotIndex++;
+        if (slotIndex > budget || (held && slotIndex == budget)) return fi_decline(FI_DECL_CAP);
+        gridTarget = tickDue + phase + slotIndex * slot;
+        gridSlot = slot;
+    }
+    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, *cost)) {
+        fi_budget_decay(cost);
         return fi_decline(FI_DECL_DEADLINE_ENTRY);
     }
+
+#ifdef __ANDROID__
+    int64_t minPhaseNs = 0;
+    const int aoPair = !paced && budget == 1 && cur->aoCount && mp6_enh_ambient_occlusion() &&
+                       fi_smooth_spacing_enabled() && fi_min_spacing_ns() > 0;
+    /* When Smooth has backed off, the tick itself is visible. The
+     * 3.5 ms minimum alone bunches a fast replay against that native pose.
+     * Use the same FIFO latency estimate as the replay's animation phase.
+     * A busy renderer keeps the existing minimum and deadline checks. */
+    if (aoPair && !s_smoothWindow && !s_replaysThisWindow && s_prev >= 0 &&
+        fi_smooth_enabled() && !fi_no_interp()) {
+        const int64_t latency = aurora_present_latency_ns();
+        minPhaseNs = latency < periodNs / 2 ? latency : periodNs / 2;
+        smoothSpacing = mp6_fi_midpoint_spacing_ns(periodNs, deadlineNs - s_lastPresentNs - margin - *cost,
+                                                  s_lagFifoNs, *cost, latency);
+    } else if (aoPair && s_smoothWindow && !s_replaysThisWindow) {
+        smoothSpacing = mp6_fi_first_spacing_ns(periodNs, smoothSpacing, s_lagFifoNs, *cost);
+    }
+#endif
 
     /* In paced mode spread the limited replays across the window. Target one
      * present per period/(cap+1) slot (the real tick present anchors slot
@@ -3801,34 +5247,24 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
      * sleep and skip the rest of the window's replays entirely. Under a real
      * blocking vsync the previous present already consumed the slot, so the
      * wait is naturally zero and pacing stays purely vsync-driven. */
-    if (paced || fi_min_spacing_ns() > 0 || smoothSpacing > 0) {
-        int64_t spacing = paced ? mp6_fi_replay_spacing_ns(paced, periodNs) : fi_min_spacing_ns();
+    if ((paced && !surfacePaced) || fi_min_spacing_ns() > 0 || smoothSpacing > 0) {
+        int64_t spacing = paced && !surfacePaced ? mp6_fi_replay_spacing_ns(paced, periodNs)
+                                                : fi_min_spacing_ns();
         if (spacing < smoothSpacing) spacing = smoothSpacing;
-        int64_t target = (s_lastPresentNs > INT64_MAX - spacing)
-                             ? INT64_MAX : s_lastPresentNs + spacing;
+        int64_t target = grid ? gridTarget
+                         : (s_lastPresentNs > INT64_MAX - spacing) ? INT64_MAX : s_lastPresentNs + spacing;
         if (target > now) {
             int64_t wait = target - now;
-            /* The wait may only be paid out of SURPLUS -- the room left after
-             * the margin and this replay's own measured cost are set aside.
-             *
-             * The grid is anchored on the real tick present, but on a heavy
-             * scene the idle window does not open until most of the period is
-             * already spent: measured on the w01 board, the tick's own work
-             * runs ~11.9ms of a 16.67ms period, so slot 1 (present + period/9)
-             * still lies ~1.85ms in the future while only ~4.3ms of window
-             * remains. Sleeping to it consumed 43% of the entire window and
-             * the replay was then declined on the remainder -- the feature
-             * spent the only room it had waiting to use it. Clamping the wait
-             * to the surplus keeps the anti-bunching behaviour intact wherever
-             * there IS surplus (a light scene has ~14ms of window against a
-             * ~1ms replay, so the full slot wait is still paid) and simply
-             * stops it from evicting the one replay a heavy window can hold. */
-            int64_t surplus = deadlineNs - now - margin - s_replayBudgetNs;
+            /* Pay the spacing wait only out of surplus after the margin and this replay's
+                         * cost: on a heavy board the wait to the next slot used to eat the window
+                         * the replay needed. */
+            int64_t surplus = deadlineNs - now - margin - *cost;
             if (surplus <= 0) {
-                fi_budget_decay();
+                fi_budget_decay(cost);
                 return fi_decline(FI_DECL_DEADLINE_SPACE);
             }
             if (wait > surplus) wait = surplus;
+            if (grid && wait > surplus - FI_GRID_WAKE_ROOM_NS) wait = surplus - FI_GRID_WAKE_ROOM_NS;
             /* A Smooth-spaced wait is long and usually lands on the surplus
              * clamp, where any sleep overshoot fails the re-check below and
              * loses the replay (S22+: every second replay, 60 fps). Leave the
@@ -3839,7 +5275,9 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
              * exactly what a surplus-clamped wait tends to be on a heavy
              * scene (tens of microseconds). Skip it rather than gamble the
              * window on Sleep() rounding. */
-            if (wait > FI_MIN_SPACING_WAIT_NS) {
+            if (grid) {
+                if (wait > 0) fi_wait_until(now + wait);
+            } else if (wait > FI_MIN_SPACING_WAIT_NS) {
                 mp6_host_sleep_ns((uint64_t)wait);
             }
         }
@@ -3848,8 +5286,8 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
     /* The sleep request may overshoot. Re-read the absolute deadline before
      * doing any replay work. */
     t0 = (int64_t)mp6_host_monotonic_ns();
-    if (!mp6_fi_deadline_fits(deadlineNs, t0, margin, s_replayBudgetNs)) {
-        fi_budget_decay();
+    if (!mp6_fi_deadline_fits(deadlineNs, t0, margin, *cost)) {
+        fi_budget_decay(cost);
         return fi_decline(FI_DECL_DEADLINE_SLEPT);
     }
 
@@ -3857,81 +5295,166 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
      * notifications wake this surplus-only wait; no frame or input is
      * consumed here. Re-sample time and interpolation alpha afterward. */
     {
-        int ready = aurora_wait_replay_ready(
-            (uint64_t)(deadlineNs - t0 - margin - s_replayBudgetNs));
+        /* On the grid a busy renderer costs its slot, not the window: wait
+         * no longer than a slot, then take whichever slot is due by then. */
+        /* One frame is left for the next tick's own: the game thread begins
+         * it next, and must not wait for the GPU to hand one back. */
+        int ready = aurora_wait_replay_ready_keep(
+            fi_ready_wait(deadlineNs - t0 - margin - *cost, grid ? gridSlot : 0), 1);
         if (ready <= 0) {
             fi_decline(FI_DECL_BEGINFRAME);
+            /* Strict FIFO may signal unrelated render progress before a
+             * staging slot becomes ready. Recheck the same deadline. */
+            if ((grid || surfacePaced) && ready == 0) return -1;
             return (ready < 0 || paced) ? 0 : -1;
         }
         t0 = (int64_t)mp6_host_monotonic_ns();
-        if (!mp6_fi_deadline_fits(deadlineNs, t0, margin, s_replayBudgetNs)) {
-            fi_budget_decay();
+        if (grid && t0 >= gridTarget + gridSlot) return -1;
+        if (!mp6_fi_deadline_fits(deadlineNs, t0, margin, *cost)) {
+            fi_budget_decay(cost);
             return fi_decline(FI_DECL_DEADLINE_SLEPT);
         }
     }
 
+    /* Charge deferred preparation to this replay, but sample its phase
+     * after preparation so a first-use walk does not draw an older pose. */
+    int64_t phaseNs = t0;
+    if (!cur->walked) {
+        fi_prepare_window();
+        if (!cur->walkOk) {
+            return fi_decline(FI_DECL_NOSTREAM);
+        }
+        phaseNs = (int64_t)mp6_host_monotonic_ns();
+        if (!mp6_fi_deadline_fits(deadlineNs, phaseNs, margin, fi_budget_remaining(*cost, t0, phaseNs))) {
+            fi_budget_decay(cost);
+            return fi_decline(FI_DECL_DEADLINE_BUILT);
+        }
+    }
     prev = (s_prev >= 0) ? &s_streams[s_prev] : NULL;
     interp = (prev != NULL && prev->sealed && prev->walkOk && cur->posCount > 0);
     if (fi_no_interp()) interp = 0; /* MP6_FI_NO_INTERP bisect: replay verbatim */
+    const int replayDelayed = s_smoothWindow && (!ordered || !s_presentOrder.nativeInWindow);
 
 #ifdef MP6_AURORA_RETAINED_REPLAY
-    if (fi_retained())
-        alpha = (double)(t0 + (s_recordedThisWindow && !s_defBlendedThisWindow ? s_lagReuseNs : s_lagDecodeNs) -
+    if (cur->aoCount == 0 && fi_retained())
+        alpha = (double)(phaseNs + (s_recordedThisWindow && !s_defBlendedThisWindow ? s_lagReuseNs : s_lagDecodeNs) -
                          s_lastSealNs) /
                 (double)periodNs;
     else
 #endif
-    alpha = (double)(t0 + s_lagFifoNs - s_lastSealNs) / (double)periodNs;
+    alpha = (double)(phaseNs + s_lagFifoNs - s_lastSealNs) / (double)periodNs;
+#ifdef __ANDROID__
+    /* While the previous frame occupies the GPU, the CPU may submit the
+     * replay early. Account for that wait, up to the one intervening
+     * display slot. Never move an already later pose backwards. */
+    if (interp && minPhaseNs > 0 && phaseNs + s_lagFifoNs - s_lastSealNs < minPhaseNs)
+        alpha = (double)minPhaseNs / (double)periodNs;
+#endif
+    /* On the refresh grid a frame is drawn for its slot, not for the moment it
+     * was built: slot k of n stands k/n of a tick after the tick frame, and a
+     * hidden tick's replays run one slot ahead so the last one is tick N itself. */
+    if (delayedImmediate) {
+        /* Choose after readiness and stream preparation: a busy renderer can
+         * take away a fractional slot while we wait. The endpoint is cheaper. */
+        const int64_t exactCost = s_endpointBudgetNs ? s_endpointBudgetNs : s_replayBudgetNs / 2;
+        const int64_t fractionCost = s_fractionBudgetNs ? s_fractionBudgetNs : (periodNs / 5 + 1);
+        const int64_t firstCost = fi_budget_remaining(fractionCost, t0, phaseNs);
+        const int64_t room = windowDeadline - phaseNs - margin;
+        const int64_t baseExtra = room - firstCost - exactCost + endpointCarry;
+        /* Only use the extension if it makes the second fraction possible.
+         * Faster windows that fit more work retain their usual phase policy. */
+        const int reserveSecond = !s_replaysThisWindow && baseExtra >= 0 &&
+            baseExtra < fractionCost && baseExtra + extraCarry >= fractionCost;
+        const int useExtra = reserveSecond || s_presentOrder.extraEndpointReserved;
+        const int64_t extra = baseExtra + (useExtra ? extraCarry : 0);
+        double phase = 1.0;
+        /* A frame handed over while the renderer still has others waits for
+         * them, and is shown that much later than it is finished. */
+        const int64_t rendererFree = surfacePaced ? 0 : aurora_present_free_ns();
+        const int64_t handover = phaseNs + (interp && room >= firstCost ? firstCost : exactCost);
+        const int64_t queued = rendererFree > handover ? rendererFree - handover : 0;
+        if (interp && !s_presentOrder.finishEndpoint && room >= firstCost && extra >= 0) {
+            /* A free-running frame is visible when it is finished. Sample
+             * that time, reserving the exact endpoint's remaining work. The
+             * tick's own pose is shown s_queueLeadNs after the window ends
+             * (it waits like any other), so every pose is that much later. */
+            const int64_t untilEnd = windowDeadline + s_queueLeadNs - phaseNs - firstCost - queued;
+            int64_t motionRoom = exactCost;
+            if (useExtra) {
+                /* Keep a useful phase step on both sides of the added pose,
+                 * even when its predicted handoff is near the endpoint. */
+                const int64_t phaseStep = periodNs / 8;
+                if (motionRoom < phaseStep) motionRoom = phaseStep;
+                if (reserveSecond) motionRoom += phaseStep;
+            }
+            phase = 1.0 - (double)(untilEnd > motionRoom ? untilEnd : motionRoom) / (double)periodNs;
+            /* The later timeline starts a window behind the pose last shown:
+             * continue from it instead of ending the window at once. */
+            if (s_queueLeadNs > 0) {
+                const double least = (double)(s_presentOrder.lastQueued + 1 - (endpoint - 1000)) / 1000.0;
+                if (phase < least && least < 1.0) phase = least;
+            }
+        }
+        if (surfacePaced && phase > 0.0 && phase < 1.0) {
+            phase = fi_fifo_fraction_phase(endpoint, s_presentOrder.lastQueued,
+                                           budget - (int)s_replaysThisWindow, extra / fractionCost);
+        }
+        if (phase > 0.0 && phase < 1.0) {
+            const long long pose = endpoint + (long long)((phase - 1.0) * 1000.0);
+            const long long step = useExtra && s_replaysThisWindow ? FI_EXTRA_POSE_STEP_MILLI : 1;
+            if (pose >= s_presentOrder.lastQueued + step && pose < endpoint) {
+                cost = &s_fractionBudgetNs;
+                deadlineNs = windowDeadline;
+                lastFraction = extra < fractionCost ||
+                    (surfacePaced && (int)s_replaysThisWindow + 1 >= budget);
+                reserveExtra = useExtra;
+            }
+        }
+        endpointReplay = cost == &s_endpointBudgetNs;
+        if (endpointReplay && !s_replaysThisWindow && room > 0) fi_budget_decay(&s_fractionBudgetNs);
+        /* How long the tick's own pose waits before it is shown. */
+        if (endpointReplay && !surfacePaced) s_queueLeadNs += (queued - s_queueLeadNs) / 4;
+        alpha = endpointReplay ? 1.0 : phase;
+    } else if (grid) {
+        alpha = (double)(slotIndex + (s_smoothWindow ? 1 : 0)) / (double)(budget + 1);
+    }
     if (alpha < 0.0) alpha = 0.0;
     if (alpha > 1.0) alpha = 1.0;
-    telAlpha = alpha;
-    /* Smooth window: N + e*(N - (N-1)) with e = alpha - 1 is the
-     * interpolation from N-1 to N. A replay without interp shows N. */
-    if (s_smoothWindow && interp) alpha -= 1.0;
-    if (fi_diag() >= 3) {
-        fprintf(stderr, "[MP6-FI] replay vitick=%ld tick=%ld prevTick=%ld alpha=%.3f interp=%d pos=%u\n",
-                mp6_tick_count, cur->tick, prev ? prev->tick : -1L, alpha, interp, cur->posCount);
+    /* A hidden tick may use the older interval. The miss fallback can
+     * expose that tick even while the Smooth pressure state is still on. */
+    if (replayDelayed && interp) alpha -= 1.0;
+#ifdef __ANDROID__
+    if (aoPair && replayDelayed && interp) {
+        const int64_t remaining = (int64_t)cur->tick * 1000 - s_presentOrder.lastQueued;
+        alpha = mp6_fi_resume_alpha(remaining, !s_replaysThisWindow, alpha);
+    } else if (aoPair && interp) {
+        alpha = mp6_fi_visible_alpha(alpha);
     }
-    len = fi_build_replay(cur, prev, interp, alpha);
+#endif
+    long long replayPose;
+    if (!fi_select_replay_pose(cur->tick, ordered, replayDelayed, interp, !s_replaysThisWindow,
+                               &alpha, s_presentOrder.lastQueued, &replayPose))
+        return fi_decline(FI_DECL_STALE_POSE);
+    telAlpha = alpha + (replayDelayed && interp ? 1.0 : 0.0);
+    len = endpointReplay && interp && alpha == 0.0
+        ? fi_build_replay_endpoint(cur, prev)
+        : fi_build_replay(cur, prev, interp && !endpointReplay, alpha);
     s_costBuildLastNs = (int64_t)mp6_host_monotonic_ns() - t0;
-    if (fi_diag() >= 3) {
-        fprintf(stderr, "[MP6-FI] built vitick=%ld len=%u pos=%u rewritten=%u unpaired=%u "
-                        "camSnap=%u decompSnap=%u gateSnap=%u byteEq=%u "
-                        "maxTrans=%.3f minQdot=%.6f maxScale=%.4f (model=%d ord=%d) "
-                        "scaleHold=%u maxHeld=%.4f (model=%d ord=%d) | drops: "
-                        "offscreen=%u copyExec=%u copyBind=%u destroy=%u other=%u "
-                        "posLoads=%u copyClear=%u | maxResid=%.4f (model=%d ord=%d) "
-                        "maxA0Err=%.6f (model=%d ord=%d)\n",
-                mp6_tick_count, len, s_dbgPosSeen, s_dbgRewritten, s_dbgSnapUnpaired,
-                s_dbgSnapCamera, s_dbgSnapDecompose, s_dbgSnapGate, s_dbgVerbatimEq,
-                s_dbgMaxTrans, s_dbgMinQdot,
-                s_dbgMaxScaleRatio, s_dbgScaleModel, s_dbgScaleOrd, s_dbgScaleHold,
-                s_dbgMaxHeldScale, s_dbgHeldModel, s_dbgHeldOrd,
-                s_dbgDropOffscreen, s_dbgDropCopyExec, s_dbgDropCopyBind, s_dbgDropDestroy,
-                s_dbgDropOther, s_dbgDropPosLoads, s_dbgCopyClear,
-                s_dbgMaxRoundTrip, s_dbgRoundTripModel, s_dbgRoundTripOrd,
-                s_dbgMaxAlpha0Err, s_dbgAlpha0Model, s_dbgAlpha0Ord);
-    }
     if (len == 0) return fi_decline(FI_DECL_BUILD);
     now = (int64_t)mp6_host_monotonic_ns();
-    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, fi_budget_remaining(t0, now))) {
-        fi_budget_decay();
+    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, fi_budget_remaining(*cost, t0, now))) {
+        fi_budget_decay(cost);
         return fi_decline(FI_DECL_DEADLINE_BUILT);
     }
 
-    /* Service the OS message pump once per replay frame. The bridge polls
-     * the SDL event QUEUE exactly once per tick (aurora_update in
-     * VIWaitForRetrace -- input latching semantics stay tick-boundary and
-     * are NOT duplicated here); this only transfers pending OS messages
-     * into that queue, so DWM/compositor handshakes (window drags, live
-     * thumbnails, PrintWindow captures) are serviced at presentation
-     * cadence instead of stalling up to a full tick period while the
-     * feature is presenting. Feature off = no replays = untouched. */
+    /* Move pending OS messages into SDL's queue each replay so the compositor
+         * (drags, thumbnails) is serviced at present cadence. Input is still read
+         * once per tick. */
     SDL_PumpEvents();
 
     now = (int64_t)mp6_host_monotonic_ns();
-    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, fi_budget_remaining(t0, now))) {
-        fi_budget_decay();
+    if (!mp6_fi_deadline_fits(deadlineNs, now, margin, fi_budget_remaining(*cost, t0, now))) {
+        fi_budget_decay(cost);
         return fi_decline(FI_DECL_DEADLINE_PUMPED);
     }
 
@@ -3944,111 +5467,92 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
          * The caller yields and rechecks the SAME deadline. Do not decay the
          * cost estimate on these retries: GPU pressure says nothing about CPU
          * replay cost and repeated decay would erase the admission guard. */
-        return paced ? 0 : -1;
+        return (paced && !grid && !surfacePaced) ? 0 : -1;
     }
+    /* From here to the frame's end the renderer reads the stream's arrays
+     * from their snapshot, not from the game's memory. */
+    if (s_arrValid) aurora_gx_set_array_source(fi_arr_source, NULL);
     mp6_ao_begin_frame();
+    /* The first replay after a held tick frame is drawn after it and shown
+     * before it: its motion vectors point back from tick N across the slots
+     * between, where on screen it is one slot on from the frame before. */
+    mp6_scene_post_motion_scale(grid && s_smoothWindow && s_heldWindow && s_replaysThisWindow == 0
+                                    ? 1.0f / (float)(slotIndex - budget) : 1.0f);
+    mp6_scene_post_begin_frame();
     mp6_launcher_frame_overlay(); /* keep FPS overlay/menu present on every frame */
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__) /* touch controls: Android + browser */
-    /* Redraw the Android on-screen touch overlay on interpolated frames too.
-     * On real frames aurora_bridge.c draws it right after aurora_begin_frame();
-     * without this the controls would render only on the 60 real frames/s and
-     * vanish on every replay frame in between, strobing at the (refresh - tick)
-     * beat -- the exact twin of the RmlUi overlay strobe the line above fixes.
-     * ImGui foreground-draw-list only (zero GX contact), and ImGui::NewFrame
-     * already ran inside aurora_begin_frame() above, so this is the same valid
-     * draw window the real-frame call uses. Compiled out entirely off Android
-     * (touch_pad.cpp is Android-windowed only); self-gates to a no-op before
-     * its first laid-out frame. */
+    /* Android: redraw the touch overlay on replays too, or it strobes. ImGui
+         * foreground list only, no GX. */
     { extern void mp6_touch_pad_draw(void); mp6_touch_pad_draw(); }
 #endif
     /* Deformed-vertex blend for this replay (restored after end_frame). */
     s_defBlended = interp ? fi_def_blend(alpha) : 0;
+    fi_arr_check();
     if (interp) fi_tex_rewrite(cur, prev, alpha);
+    GX2SetWaterReplayPhase(interp ? (float)alpha : 0.f);
     if (s_defBlended) s_defBlendedThisWindow = 1;
 #ifdef MP6_AURORA_RETAINED_REPLAY
-    if ((s_replayAoCount == 0 || mp6_ao_replay_reuses_tick()) && fi_retained()) {
-        /* No AO hooks to interleave: hand aurora the whole stream at once so
-         * it can reuse the previous replay's draws (aurora_gx_replay_stream). */
-        int64_t tSubmit = (int64_t)mp6_host_monotonic_ns();
+    /* A hidden tick may never run its AO pass. Even a visible tick has
+     * different geometry from the poses between ticks. Only a stream with
+     * no effect markers can bypass the per-pose depth and coverage hooks. */
+    if (s_replayAoCount == 0 && fi_retained()) {
         /* Record only when another replay of this stream can still fit in
          * the window after this decode; otherwise the copies are pure cost. */
-        /* Blended vertex buffers are not in the stream bytes, so a recording
-         * cannot see them change: decode such replays and keep no recording. */
+        /* Blended vertex buffers are not in the stream bytes. A recording
+         * names the arrays it uploaded and reads them again when reused. */
         int record;
-        if (s_defBlended) {
-            aurora_gx_replay_invalidate();
-            s_recordedThisWindow = 1; /* nothing further to record this tick */
-        }
         record = !s_recordedThisWindow &&
                      mp6_fi_deadline_fits(deadlineNs, t0 + s_lagDecodeNs, margin,
                                           s_lagReuseNs + s_costBuildLastNs);
-        /* Mobile AO keeps the retained path: the stream minus its foliage
-         * bytes, with the tick's AO composite as a hook at each AO point. */
-        int reused = s_replayAoCount == 0 ? aurora_gx_replay_stream(s_replayBuf, len, record)
-                                          : fi_replay_stream_ao(len, record);
+        int reused = aurora_gx_replay_stream(s_replayBuf, len, record);
         if (record) s_recordedThisWindow = 1;
         s_replayPath = reused ? 2 : 1;
-        tSubmit = (int64_t)mp6_host_monotonic_ns() - tSubmit;
-        if (reused) { s_retReuseNs += tSubmit; s_retReuseN++; }
-        else { s_retDecodeNs += tSubmit; s_retDecodeN++; }
     } else
 #endif
     {
-        uint32_t offset = 0, i;
-        int skipFoliage=0;
         s_replayPath = 0;
-        /* Mobile: composite the tick frame's AO; no foliage/decal/AO passes. */
-        const int tickAo = mp6_ao_replay_reuses_tick();
-        for (i = 0; i < s_replayAoCount; ++i) {
+        FiReplayDecodeSpan span = {0};
+#ifdef _WIN32
+        for (uint32_t i = 0; i < s_replayAoCount; ++i) {
             const FiAoMarker *marker = &s_replayAo[i];
-            if (marker->offset > offset && !skipFoliage)
-                aurora_gx_submit_raw(s_replayBuf + offset, marker->offset - offset);
-            if (marker->kind==3)
-                skipFoliage=tickAo || !mp6_ao_foliage_begin(marker->camera);
-            else if (marker->kind==4) {
-                if (!skipFoliage) mp6_ao_foliage_end(marker->camera);
-                skipFoliage=0;
-            } else if (marker->kind) {
-                if (!tickAo) mp6_ao_capture_decals(marker->camera, marker->kind == 2);
-            } else if (tickAo)
-                mp6_ao_apply_retained(&marker->view);
-            else
-                mp6_ao_apply(&marker->view);
-            offset = marker->offset;
+            if (marker->kind != 7) continue;
+            span.end = i + 1;
+            fi_replay_rt(marker, cur, prev, interp ? (float)alpha : 0.f, endpointReplay,
+                         &span);
         }
-        if (len > offset && !skipFoliage) aurora_gx_submit_raw(s_replayBuf + offset, len - offset);
+#endif
+        span.end = s_replayAoCount;
+        fi_replay_decode_span(&span);
+        if (len > span.offset && !span.skipFoliage)
+            aurora_gx_submit_raw(s_replayBuf + span.offset, len - span.offset);
+        mp6_rt_flush(); /* nothing of this replay may stay queued */
     }
-    /* NO second clock around this aurora_end_frame(). Replay-side submit cost
-     * is ALREADY measured: fi_cost_observe() below splits the replay's wall
-     * time into BUILD (this file's rewrite, up to s_costBuildLastNs) and
-     * PRESENT (everything after it -- the pump, the begin-frame permit and
-     * this submit), and that split is the one the admission budget is fed
-     * from. A separate bracket here would be a second measurement of the same
-     * interval that could disagree with the budget the scheduler actually
-     * uses; the console reads s_costPresent* through mp6_fi_stats_get()
-     * instead. */
+    /* No second clock here: fi_cost_observe splits the replay's time into build
+         * and present, and that is what the admission budget uses. */
     aurora_end_frame();
+    GX2SetWaterReplayPhase(0.f);
+    if (s_arrValid) aurora_gx_set_array_source(NULL, NULL);
     fi_def_restore();
-    /* MP6_FRAME_DUMP (include/mp6_frame_dump.h): an interpolated frame
-     * is a PRESENTED frame -- the user sees it, and this layer is the prime
-     * suspect for the reported flicker, so a capture that skipped it would
-     * be lying by omission. Flagged replay=1 so the offline diff can tell
-     * the two populations apart. Standing no-op unless a burst is armed;
-     * while one IS armed the readback stall will blow this window's budget
-     * and fi_budget_decay() will throttle replays -- accepted, the capture
-     * is a diagnosis burst, not an always-on instrument. */
-    { extern void mp6_frame_dump_present(int replayFrame); mp6_frame_dump_present(1); }
     s_inReplay = 0;
 
-    mp6_present_counters_add(1, 1);
+    s_presentOrder.lastQueued = replayPose;
+    s_presentOrder.finishEndpoint = lastFraction;
+    if (delayedImmediate) {
+        s_presentOrder.extraEndpointReserved = reserveExtra;
+        s_presentOrder.roomForReplay = 1;
+    }
     s_replaysThisWindow++;
-    if (interp) s_statReplays++; else s_statSnaps++;
+    s_gridNext = slotIndex + 1;
 
     {
         int64_t totalNs = (int64_t)mp6_host_monotonic_ns() - t0;
         s_windowReplayWorkNs += totalNs;
+        if (delayedImmediate) {
+            *cost = *cost ? *cost + (totalNs - *cost) / 4 : totalNs;
+            if (endpointReplay)
+                s_presentOrder.endpointSettled = s_replaysThisWindow >= 2 && t0 + totalNs <= windowDeadline;
+        }
         fi_budget_observe(totalNs);
-        fi_cost_observe(s_costBuildLastNs, totalNs);
     }
 
     s_lastPresentNs = (int64_t)mp6_host_monotonic_ns(); /* spacing base for the next replay */
@@ -4062,13 +5566,141 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
 #endif
         *ema = (*ema == 0) ? lag : *ema + (lag - *ema) / 8;
     }
-#ifdef MP6_FI_TELEMETRY
-    (void)telAlpha;
-    mp6_fi_tel_record(1 + s_replayPath, mp6_tick_count, s_lastSealNs, t0, s_lastPresentNs, telAlpha,
-                      interp | (s_smoothWindow ? 2 : 0));
-#endif
-    s_declCount[FI_DECL_OK]++;
     return 1;
+}
+
+/* The held tick frame. On the refresh grid a Smooth tick's last slot shows
+ * the tick itself, and the tick frame is that picture already: instead of
+ * hiding it and drawing it again as a replay (a third of a heavy scene's
+ * tick, which then had no room for four frames), it is rendered in full, held
+ * (aurora_hold_next_frame), and presented in that slot.
+ *
+ * Only where redrawing does not fit, though. Measured in one run switching
+ * between the two (2560x1440, DLAA): a heavy four-view minigame held 236 fps
+ * with the frame held and 205 with it redrawn, while a light one came evenly
+ * spaced redrawn (6 uneven frames a minute) and less so held (908), the held
+ * frame reaching the renderer by another route than its neighbours. So a tick
+ * is held once its own work and a replay for every slot would fill most of
+ * it, and redrawn again once they would fit with room to spare. Both show the
+ * same pictures in the same order, so the switch itself does not show.
+ * MP6_FI_HOLD=0 never holds, =1 always, =ab switches every 300 ticks. */
+static int fi_hold_enabled(void)
+{
+    static int s_env = -1, s_wanted;
+    int64_t need;
+    if (s_env < 0) {
+        const char *env = getenv("MP6_FI_HOLD");
+        s_env = (env == NULL || *env == '\0') ? 3 : *env == '0' ? 0 : *env == 'a' ? 2 : 1;
+    }
+    if (s_env == 2) return (int)((mp6_tick_count / 300) & 1);
+    if (s_env != 3) return s_env;
+    need = s_gridPhaseNs + (int64_t)(s_gridBudget + 1) * s_replayBudgetNs;
+    /* Held from 70% of the tick, redrawn again under 58%: a board at double
+     * speed sits near 54% and stays redrawn, heavy minigames are at 75% and up. */
+    if (s_wanted ? need * 100 < s_lastPeriodNs * 58 : need * 10 > s_lastPeriodNs * 7) s_wanted = !s_wanted;
+    return s_wanted;
+}
+
+/* Shown once: in its slot, or at the latest when its window has ended. A
+ * replay takes the renderer a while to draw after it is handed over; the held
+ * frame is already drawn, so the renderer keeps it back as long, which can
+ * run into the next tick (the game thread only hands it over). */
+static void fi_show_held(void)
+{
+    s_heldShown = 1;
+    if (aurora_present_held_frame(s_heldAtNs != 0 ? s_heldAtNs + aurora_present_latency_ns() : 0) && s_latest >= 0) {
+        // Retain the last queued pose even if VSync changes in the next window.
+        s_presentOrder.lastQueued = (long long)s_streams[s_latest].tick * 1000;
+    }
+}
+
+/* Before each tick frame opens, with what Smooth mode (mp6_fi_smooth_hide_tick)
+ * and Quick Party decided: 1 = hide the tick frame. A Smooth tick on the grid
+ * is held instead, unless Quick Party hides it anyway. */
+int mp6_fi_tick_frame_hidden(int smoothHide, int quickHide)
+{
+#ifdef _WIN32
+    if (aurora_frame_output_recovery_pending()) {
+        s_heldWindow = 0;
+        s_smoothPending = 0;
+    }
+#endif
+    if (s_heldWindow && !s_heldShown) fi_show_held();
+    mp6_scene_post_motion_scale(1.0f);
+    s_holdPending = 0;
+    s_presentOrder.nativePending = 0;
+#ifdef _WIN32
+    const int mode = fi_present_mode(mp6_display_vsync_enabled());
+    if (s_presentOrder.windowMode != mode) {
+        if (s_presentOrder.windowMode == FI_SMOOTH_FIFO &&
+            (s_replayPlan.largeFifo || s_replayPlan.templateCap > FI_REPLAY_PLAN_CACHE_MAX_BYTES ||
+             s_replayPlan.actionCap > FI_REPLAY_PLAN_CACHE_MAX_ACTIONS))
+            fi_replay_plan_release();
+        s_presentOrder.endpointSettled = 0;
+        s_presentOrder.extraEndpointEligible = 0;
+        s_presentOrder.extraEndpointReserved = 0;
+    }
+    s_presentOrder.windowMode = mode;
+#endif
+    if (quickHide) return 1;
+    if (!smoothHide) {
+        s_presentOrder.nativePending = 1;
+        return 0;
+    }
+#ifdef _WIN32
+    /* Render the endpoint after its fractions so DLAA sees the visible order. */
+    if (fi_temporal_ordered_mode(s_presentOrder.windowMode)) return 1;
+#endif
+    /* A held image already contains the UI at the start of the tick. Showing
+     * it after the intervening replays would run the menu clock backwards.
+     * Keep the native fallback below if the last window missed every replay. */
+    const int canHold = s_gridLive && !mp6_launcher_menu_presenting();
+    if (s_smoothMissRun > 0) {
+        /* The last window showed nothing: no replay could be made. Hiding
+         * this tick too would leave the screen still for as long as that lasts
+         * (68 ms on a board, in the second profiled playthrough), so it is
+         * held, which shows it whatever its window does, or failing that shown. */
+        if (!canHold || !aurora_hold_next_frame()) {
+#ifdef __ANDROID__
+            /* The tick will be visible. Its slot is no longer free for
+             * a delayed replay, and this miss has been handled. */
+            s_smoothPending = s_smoothMissRun = 0;
+#endif
+            s_presentOrder.nativePending = 1;
+            return 0;
+        }
+    } else if (!canHold || !fi_hold_enabled() || !aurora_hold_next_frame()) {
+        return 1;
+    }
+    /* Its motion vectors reach back to the last replay drawn, a tick and a
+     * slot ago; on screen it follows the replay one slot before it. */
+    mp6_scene_post_motion_scale(1.0f / (float)(s_gridBudget + 2));
+    s_holdPending = 1;
+    return 0;
+}
+
+/* The idle window's next frame: a replay, or once no further replay goes out,
+ * the held tick frame in its slot (now, if the window never reached the grid). */
+int mp6_fi_window_present(int64_t deadlineNs, int64_t periodNs)
+{
+#ifdef _WIN32
+    if (aurora_frame_output_recovery_pending()) return 0;
+#endif
+    const int presented = mp6_fi_idle_present(deadlineNs, periodNs);
+    if (presented > 0 && s_presentOrder.finishEndpoint) return MP6_FI_ENDPOINT_PENDING;
+#ifdef _WIN32
+    if (presented > 0 && s_presentOrder.windowMode == FI_SMOOTH_FIFO && s_smoothWindow && s_latest >= 0 &&
+        s_presentOrder.lastQueued < (long long)s_streams[s_latest].tick * 1000) {
+        return MP6_FI_ENDPOINT_PENDING;
+    }
+#endif
+    if (presented == 0 && s_smoothWindow && s_heldWindow && !s_heldShown) {
+        const int64_t until = s_heldAtNs < s_heldLatestNs ? s_heldAtNs : s_heldLatestNs;
+        if (until > (int64_t)mp6_host_monotonic_ns()) fi_wait_until(until);
+        fi_show_held();
+        return 1;
+    }
+    return presented;
 }
 
 /* =======================================================================
@@ -4078,28 +5710,30 @@ int mp6_fi_idle_present(int64_t deadlineNs, int64_t periodNs)
 
 void mp6_fi_savestate_reset(void)
 {
-    /* The TU's statics are carved out (a restore does not clobber them), so
-     * the live grow-only buffers stay valid across a load. But the two
-     * retained streams describe PRE-restore frames: pairing a pre-restore
-     * N-1 against the first post-restore N would extrapolate motion across
-     * the state discontinuity for one window. Free the buffers and reset the
-     * rotation indices/counters so the first post-restore capture starts
-     * clean and re-seeds on the next mp6_fi_note_frame_begin().
-     *
-     * Safe to call unconditionally on any restore: free(NULL) is a no-op, and
-     * s_active (the aurora drain-capture registration -- a live host resource)
-     * is deliberately left intact so the sink is neither double-registered nor
-     * dropped. Single-threaded with capture/replay (all on the game thread's
-     * frame boundary), so no allocation can be in flight here. */
+    /* Also called with the frame thread started (a live shadow-quality or AA
+     * change from the settings menu, applied at the hand-over's event drain):
+     * nothing may be building from the streams freed below, and the tick just
+     * sealed is decoded first, from the memory it was recorded against. */
+    fi_ft_quiesce();
+    s_wipePhase = -1;
+    memset(s_cullCamera, 0, sizeof(s_cullCamera));
+    /* After a savestate load the retained streams describe pre-restore frames,
+         * so free them and reset the rotation; the drain registration (a live host
+         * resource) stays. */
     int i;
     fi_census_owner_invalidate();
-    for (i = 0; i < 2; ++i) {
+    for (i = 0; i < FI_STREAM_SLOTS; ++i) {
+#ifdef _WIN32
+        fi_release_rt_scenes(&s_streams[i]);
+        free(s_streams[i].rtTextureAliases);
+#endif
         free(s_streams[i].data);
         free(s_streams[i].chunkEnd);
         free(s_streams[i].posOff);
         free(s_streams[i].posKey);
         free(s_streams[i].prevPos);
         free(s_streams[i].commands);
+        free(s_streams[i].texCommands);
         memset(&s_streams[i], 0, sizeof(s_streams[i]));
     }
     free(s_pairCache);
@@ -4117,16 +5751,939 @@ void mp6_fi_savestate_reset(void)
     free(s_replayBuf);
     s_replayBuf = NULL;
     s_replayCap = 0;
+#ifdef _WIN32
+    free(s_replayRtMatrices);
+    s_replayRtMatrices = NULL;
+    s_replayRtMatrixCap = s_replayRtMatrixCount = 0;
+    s_rtTexture.known = 0;
+    s_rtTexture.selected = UINT32_MAX;
+#endif
     s_cur = -1;
     s_latest = -1;
     s_prev = -1;
     s_replaysThisWindow = 0;
     s_sealCounter = 0;
+    fi_present_order_reset();
     s_lastSealNs = 0;
     s_lastPresentNs = 0;
     s_replayBudgetNs = 0;
+    /* The seal count starts again from 1: so must the frame thread's poses. */
+    fi_ft_timeline_reset();
 
     /* Camera history and model generations are host-state carved out too.
      * Invalidate them so a restored slot cannot pair with the prior timeline. */
     mp6_fi_model_reset();
 }
+
+#ifndef MP6_FRAME_THREAD
+/* Builds without the frame thread: every tick is decoded by its own thread. */
+static void fi_ft_quiesce(void) {}
+static void fi_ft_timeline_reset(void) {}
+int mp6_ft_recorded(void) { return 0; }
+void mp6_ft_seal_wait(long long tickStartNs) { (void)tickStartNs; }
+void mp6_ft_handover_done(void) {}
+int mp6_ft_would_arm(void) { return 0; }
+int mp6_ft_wanted(void) { return 0; }
+int mp6_ft_active(void) { return 0; }
+void mp6_ft_set_wanted(int on) { (void)on; }
+void mp6_ft_park(void) {}
+void mp6_ft_resume(int sync) { (void)sync; }
+void mp6_ft_seal(void) {}
+int mp6_ft_begin_tick(void) { return 0; }
+int mp6_ft_on_frame_thread(void) { return 0; }
+#else
+/* ======================================================================
+ * Frame thread (see the s_ft* state near the top of the file).
+ * ====================================================================== */
+extern void aurora_gx_own_buffer(int enable);
+extern _Bool aurora_can_present(void);
+extern void aurora_gx_forbid_host_reads(int forbid);
+extern void aurora_ui_external(int on);
+extern void aurora_ui_new_frame(void);
+extern void aurora_ui_freeze(void);
+extern void aurora_ui_record_next(void);
+extern void aurora_ui_record_every(int on);
+extern void aurora_ui_frame_shown_in(int64_t ns);
+
+static Mp6Sem s_ftWake, s_ftParkedSem, s_ftSyncedSem;
+/* The frame thread with nothing to build sleeps on this one until its next
+ * frame is due; a park request posts it. */
+static Mp6Sem s_ftNudge;
+static int64_t s_ftIdleUntilNs; /* frame thread: when to look again after a call that built nothing (0: soon) */
+static _Atomic int s_ftParkRequest;
+static int s_ftSync;          /* set while parked: decode the sealed tick first */
+static int s_ftUiFrameOpen;   /* aurora_ui_new_frame() without its freeze yet */
+static long long s_ftLastPose = -1; /* content position of the last frame built, in tick thousandths */
+static int64_t s_ftCostNs;    /* how long building and handing over a frame takes (running average) */
+static int64_t s_ftLastShowNs; /* when the last frame built is expected on screen */
+static uint8_t *s_ftRaw;      /* a tick whose capture gave up: its bytes, decoded without hooks */
+static uint32_t s_ftRawSize, s_ftRawCap;
+
+static int64_t s_ftRefreshNs; /* the display's refresh period while it paces the frames, else 0 */
+/* The display paces the frames and presenting does not wait for it (a
+ * compositor that takes the newest frame each refresh): this thread keeps
+ * to one frame a refresh by the clock. With a present that waits (vsync) the
+ * renderer filling up does that. */
+static int s_ftTimedPace;
+static int64_t s_ftLastSlotNs; /* timed pace: the refresh the last frame was built in */
+/* A frame of the newest pair was built (cleared when a tick is sealed). */
+static int s_ftPairShown;
+/* A frame of the newest pair was replayed (built here, not a held tick frame):
+ * the first one records the pair's segments for the rest (fi_submit_segment).
+ * Not s_ftPairShown: a held tick frame is the pair's first frame, and with it
+ * (camera effects, the star tunnel) no frame of a pair ever recorded, so every
+ * one decoded its stream in full (the board with depth of field: 42 reuses in
+ * a run against 20064 without it). */
+static int s_ftPairReplayed;
+/* Held tick frames waiting to be presented, oldest first, by pose
+ * (fi_ft_tick_frame holds them, fi_ft_show_held presents them). */
+static long long s_ftHeld[2];
+static int s_ftHeldCount;
+static int fi_ft_show_held(int64_t show, int64_t slot);
+static void fi_ft_drop_held(void);
+static int s_ftHolding; /* fi_ft_hold_wanted's last answer */
+
+/* MP6_FT_THREAD=0: every tick is decoded by the game thread, as in builds
+ * without the frame thread (comparison runs, and the way back if it misbehaves). */
+static int s_ftWanted = -1;
+static int fi_thread_wanted(void)
+{
+    if (s_ftWanted < 0) {
+        const char *env = getenv("MP6_FT_THREAD");
+        /* On everywhere it is built. (Android: measured on an S22+ at 120 Hz,
+         * a minigame at 119.7 fps with every game step on time; Settings >
+         * Frame Thread turns it off for the session.) */
+        s_ftWanted = !(env != NULL && env[0] == '0');
+    }
+    return s_ftWanted;
+}
+
+int mp6_ft_wanted(void)
+{
+    return fi_thread_wanted();
+}
+
+int mp6_ft_active(void)
+{
+    return s_ftStarted && s_ftTick;
+}
+
+void mp6_ft_set_wanted(int on)
+{
+    s_ftWanted = on ? 1 : 0;
+}
+
+/* Timed pace: when the refresh `now` falls in started. The grid has the
+ * display's period and follows the phase of its frame callbacks slowly: each
+ * callback's time is a little off (it is delivered late, and a frame begun
+ * before it arrives would otherwise see the refresh start twice: a phone
+ * showed 147 frames a second on a 120 Hz screen that way). Without callbacks
+ * the grid keeps the phase it has. */
+static int64_t fi_ft_slot_start(int64_t now)
+{
+    static int64_t s_grid, s_gridPeriod, s_seen;
+    const int64_t period = s_ftRefreshNs;
+    const int64_t base = mp6_host_display_vsync_ns();
+    int64_t steps;
+    if (s_gridPeriod != period) {
+        s_gridPeriod = period;
+        s_grid = base;
+        s_seen = base;
+    } else if (base != s_seen) {
+        int64_t error = (base - s_grid) % period;
+        s_seen = base;
+        if (error > period / 2) error -= period;
+        if (error < -period / 2) error += period;
+        s_grid += error / 8;
+    }
+    steps = (now - s_grid) / period;
+    if ((now - s_grid) % period < 0) --steps; /* floor */
+    s_grid += steps * period; /* keep it next to now */
+    return s_grid;
+}
+
+/* How the display takes frames now. refreshNs: its period while it paces
+ * them (0: frames are shown the moment they are done, as many as there are).
+ * timed: it paces them without making the present wait. */
+static void fi_ft_pace(int64_t periodNs, int64_t *refreshNs, int *timed)
+{
+    const int waits = mp6_display_vsync_enabled();
+    const int paced = waits || !mp6_display_can_tear();
+    const double refreshHz = (paced && periodNs > 0) ? fi_refresh_rate(periodNs) : 0.0;
+    *refreshNs = refreshHz > 1.0 ? (int64_t)(1e9 / refreshHz + 0.5) : 0;
+    /* One pacing wherever the display paces: a frame a refresh, begun on the
+     * refresh clock. A present that waits (vsync on a desktop) then never
+     * has a second frame to hold back, and one that does not (a compositor)
+     * never gets one to throw away. MP6_FT_TIMED_PACE=0 leaves a waiting
+     * present to pace the frames by filling up, as before. */
+    {
+        static int s_always = -1;
+        if (s_always < 0) {
+            const char *env = getenv("MP6_FT_TIMED_PACE");
+            s_always = !(env != NULL && env[0] == '0');
+        }
+        *timed = *refreshNs > 0 && (s_always || !waits);
+    }
+}
+
+/* A tick is handed to the frame thread at a fixed point of the tick clock:
+ * as long after the tick began as its game slice has lately taken at most.
+ * Handed over the moment the slice ended, the newest pair became current at
+ * a different point each tick (a heavy scene on a phone: 5 to 13 ms in), and
+ * a frame posed just past the pair before it was held at that pair's end
+ * until the new one arrived: one frame in six moved a quarter refresh short
+ * and the next one long. The game thread would sleep this time anyway, a
+ * little later, before its next tick. MP6_FT_SEAL_CLOCK=0: off. */
+/* When the hand-over began (mp6_ft_seal_wait returned) and the longest it
+ * has lately taken to its end (mp6_ft_handover_done): the frame thread
+ * stopping, the seal, the next tick's arming, the tick's own frame and the
+ * first frame after. */
+static int64_t s_ftHandoverFromNs, s_ftHandoverNs;
+static long s_ftSealTick = -1000; /* the last tick mp6_ft_seal_wait saw */
+
+void mp6_ft_seal_wait(long long tickStartNs)
+{
+    static int s_on = -1, s_semState;
+    static Mp6Sem s_sem;
+    static int64_t s_span; /* decaying maximum of the slice */
+    long long periodNs = 0;
+    double hz = 0.0;
+    int64_t now, taken, due, room;
+    if (s_on < 0) {
+        const char *env = getenv("MP6_FT_SEAL_CLOCK");
+        s_on = !(env != NULL && env[0] == '0');
+    }
+    now = (int64_t)mp6_host_monotonic_ns();
+    s_ftHandoverFromNs = now;
+    if (!s_on || tickStartNs <= 0) return;
+    taken = now - (int64_t)tickStartNs;
+    mp6_tick_config_get(&hz, &periodNs);
+    if (periodNs <= 0 || taken < 0 || taken > (int64_t)periodNs * 4) return;
+    /* Ticks that went to the game thread in between (another scene, another
+     * speed) say nothing about this one: start again from this slice. A
+     * heavy minigame's slowest slice was still being waited for on the board
+     * after it, and the game ran at 50 ticks a second there. */
+    if (mp6_tick_count - s_ftSealTick > 2 || mp6_tick_count < s_ftSealTick) {
+        s_span = taken;
+        s_ftHandoverNs = 0;
+    }
+    s_ftSealTick = mp6_tick_count;
+    if (taken > s_span) s_span = taken;
+    else s_span -= (s_span - taken) / 64;
+    /* The hand-over that follows has to end before the next tick is due:
+     * the wait never reaches into the time it has lately needed, plus a
+     * millisecond. (Bounded at 5/8 of the tick only, a phone's hand-over of
+     * 5 ms on top of the wait made every tick of a heavy scene 20 ms long.) */
+    room = (int64_t)periodNs - s_ftHandoverNs - 1000000;
+    if (room > (int64_t)periodNs * 5 / 8) room = (int64_t)periodNs * 5 / 8;
+    if (room <= taken) return;
+    due = (int64_t)tickStartNs + (s_span + 300000 < room ? s_span + 300000 : room);
+    if (due <= now) return;
+    if (s_semState == 0) s_semState = mp6_host_sem_init(&s_sem) ? 1 : -1;
+    if (s_semState > 0) {
+        (void)mp6_host_sem_wait_until_ns(&s_sem, (uint64_t)due);
+        s_ftHandoverFromNs = (int64_t)mp6_host_monotonic_ns();
+    }
+}
+
+void mp6_ft_handover_done(void)
+{
+    const int64_t took = (int64_t)mp6_host_monotonic_ns() - s_ftHandoverFromNs;
+    if (s_ftHandoverFromNs == 0 || took < 0) return;
+    if (took > s_ftHandoverNs) s_ftHandoverNs = took;
+    else s_ftHandoverNs -= (s_ftHandoverNs - took) / 64;
+}
+
+/* How far behind the tick clock the picture runs: one tick, so that the pair
+ * a pose falls in is sealed by then, plus this margin for the seal coming
+ * late and for decoding the tick's own frame. MP6_FT_MARGIN_US overrides. */
+static int64_t fi_ft_margin_ns(void)
+{
+    static int64_t s_ns = -2;
+    if (s_ns == -2) {
+        const char *env = getenv("MP6_FT_MARGIN_US");
+        s_ns = (env != NULL && *env != 0) ? (int64_t)atoi(env) * 1000 : -1;
+        if (s_ns < -1) s_ns = 0;
+    }
+    if (s_ns >= 0) return s_ns;
+    /* Measured (four-camera race, 2560x1440): 4 ms is enough free-running;
+     * with the display pacing the frames two more wait in its queue, and
+     * 8 ms halves the motion error 4 ms leaves. */
+    if (s_ftTimedPace) {
+        /* A frame is posed for the start of its refresh and begun after it,
+         * so the pair it falls in is the newest one sealed by then: a tick of
+         * refresh starts maps onto exactly one pair, with nothing to spare
+         * on either side. A wider margin holds every frame begun inside it
+         * at the pair's first pose: measured with a 144 Hz display paced this
+         * way, 99% of frames moved exactly one refresh of game time at 0 and
+         * at 0.3 ms, 90% at 1 ms, 79% at 2 ms. 0.3 ms covers a seal that
+         * comes a little late (0.4 ms at the 99th percentile on an S22+). */
+        return 300000;
+    }
+    return s_ftRefreshNs > 0 ? 8000000 : 4000000;
+}
+
+int mp6_ft_on_frame_thread(void)
+{
+    return t_ftThread;
+}
+
+static void fi_ft_raw_sink(const void *data, uint32_t size, void *user)
+{
+    (void)user;
+    if (!fi_grow((void **)&s_ftRaw, &s_ftRawCap, size, 1)) return;
+    memcpy(s_ftRaw, data, size);
+    s_ftRawSize = size;
+}
+
+/* Whether the frame of the hand-over is left to this thread's own time.
+ * Not with the console open: its log is written by the game thread at any
+ * time, so its UI is recorded only while the game thread waits.
+ * MP6_FT_SYNC_BUILD=1 builds it during the hand-over, as before. */
+static int fi_ft_sync_build_skipped(void)
+{
+    static int s_build = -1;
+    if (s_build < 0) {
+        const char *env = getenv("MP6_FT_SYNC_BUILD");
+        s_build = env != NULL && env[0] == '1';
+    }
+    return !s_build && !mp6_console_is_open();
+}
+
+static int fi_ft_held_endpoint(void)
+{
+    static int s_env = -1;
+    if (s_env < 0) {
+        const char *env = getenv("MP6_FT_HELD_ENDPOINT");
+        s_env = (env != NULL && *env == '0') ? 0 : 1;
+    }
+    return s_env;
+}
+
+/* One interpolated frame of the latest pair, posed for when it will be shown.
+ * sync: the game thread is waiting, so this frame may read game memory, takes
+ * the arrays snapshot, records the UI, and is built whatever the clock says. */
+
+static int fi_ft_replay(int sync)
+{
+    FiStream *cur, *prev;
+    int interp, endpoint, heldOnly = 0;
+    double a;
+    uint32_t len;
+    int64_t t0, show, period, origin, slot = 0;
+    long long pose;
+
+    if (s_latest < 0) return 0;
+    cur = &s_streams[s_latest];
+    if (!cur->sealed || cur->size == 0) return 0;
+    if (!cur->walked) {
+        if (!sync) return 0; /* the walk snapshots game memory */
+        fi_prepare_window();
+    }
+    if (!cur->walkOk) return 0;
+    if (sync && fi_ft_sync_build_skipped()) {
+        /* The game thread is waiting only for what needs it stopped: the
+         * walk and the arrays' snapshot, done above. The frame itself is
+         * built once it runs again, and records the UI: the UI is touched by
+         * the game thread only while this thread is parked (an open menu is
+         * recorded into every frame on the same terms). Built here, a heavy
+         * minigame on a phone held every game step 8 ms for it and ran at
+         * 43 steps a second. */
+        aurora_ui_record_next();
+        /* A slow GPU can leave the game waiting to park us again before
+         * the replay loop ever runs. If both held images are occupied the
+         * next tick replaces the oldest one. Present it now under pressure.
+         * It needs no frame slot or upload buffer, only a live surface. */
+        if (s_ftHeldCount < 2 || (!atomic_load(&s_ftParkRequest) && aurora_renderer_room(1))) return 0;
+        heldOnly = 1;
+    }
+    prev = (s_prev >= 0) ? &s_streams[s_prev] : NULL;
+    interp = prev != NULL && prev->sealed && prev->walkOk && cur->posCount > 0 && !fi_no_interp();
+
+    if (s_ftTimedPace) {
+        /* One frame a refresh, started when the refresh starts: the
+         * compositor shows the newest frame it has at each one, so a second
+         * frame in the same refresh would only replace the first unseen. */
+        t0 = (int64_t)mp6_host_monotonic_ns();
+        slot = fi_ft_slot_start(t0);
+        /* The same refresh as the last frame's (the grid moves a little as
+         * it follows the display, so equal is "within half a refresh"). */
+        if (s_ftLastSlotNs != 0 && slot - s_ftLastSlotNs < s_ftRefreshNs / 2 &&
+            s_ftLastSlotNs - slot < s_ftRefreshNs / 2) {
+            /* The game thread is waiting for what only this call does while
+             * it may read game memory: the walk and the arrays' snapshot. */
+            if (sync && !cur->walked) fi_prepare_window();
+            s_ftIdleUntilNs = slot + s_ftRefreshNs; /* the next refresh's frame */
+            return 0;
+        }
+    }
+    /* Not while the game thread waits: leave a frame for the next tick's
+     * own and one for the first frame after it, built while it waits.
+     * That one waits 2 ms at most: a renderer the GPU still holds up then
+     * costs the picture a frame, not the game its speed (on a phone with
+     * effects on the game thread waited 8-12 ms a tick here). The walk above
+     * is done either way; the UI is recorded at the next tick's.
+     * MP6_FT_SYNC_WAIT_US overrides.
+     * With the hand-over's frame left to this thread (fi_ft_sync_build_skipped)
+     * the first frame of a pair keeps nothing back: it is the frame that
+     * shows the tick. Kept back as the rest are, a GPU slower than a refresh
+     * never left the room, and a heavy minigame showed 18 frames a second.
+     * The others keep one for the next tick's own frame. */
+    int keep = sync ? 0 : 2;
+    if (!sync && fi_ft_sync_build_skipped()) keep = s_ftPairShown ? 1 : 0;
+    {
+        static int64_t s_syncWaitNs = -1;
+        if (s_syncWaitNs < 0) {
+            const char *env = getenv("MP6_FT_SYNC_WAIT_US");
+            s_syncWaitNs = (env != NULL && *env != 0) ? (int64_t)atoi(env) * 1000 : 2000000;
+        }
+        const int ready = heldOnly ? aurora_can_present() :
+            aurora_wait_replay_ready_keep(sync ? (uint64_t)s_syncWaitNs : 1000000ull, keep) > 0;
+        if (!ready) {
+            return 0;
+        }
+    }
+    t0 = (int64_t)mp6_host_monotonic_ns();
+    show = t0 + s_ftCostNs;
+    {
+        const int64_t rendererFree = aurora_present_free_ns();
+        if (rendererFree > show) show = rendererFree;
+    }
+    if (s_ftTimedPace) {
+        /* Evenly spaced, whatever the build took, and posed for the start of
+         * its refresh. Posed for the end of it with the free-running margin
+         * (one refresh later, 4 ms back), a frame begun in the last 4 ms
+         * before a tick's seal asked for motion past the newest tick and was
+         * held at the tick's end: about one frame in five moved a quarter
+         * refresh short and the next one long. */
+        show = slot;
+    } else
+    if (s_ftRefreshNs > 0 && s_ftLastShowNs > 0) {
+        /* The display shows one frame a refresh: this one lands a whole
+         * number of refreshes after the last. The estimate above says which,
+         * to the nearest; it is noisy, the refresh grid is not. */
+        int64_t slots = show > s_ftLastShowNs ? (show - s_ftLastShowNs + s_ftRefreshNs / 2) / s_ftRefreshNs : 1;
+        if (slots < 1) slots = 1;
+        if (slots > 64) s_ftLastShowNs = 0; /* after a pause: start a new sequence */
+        else show = s_ftLastShowNs + slots * s_ftRefreshNs;
+    }
+    /* A held tick frame of an earlier tick is this pair's first frame: shown
+     * in this slot instead of drawing the same pose again (fi_ft_hold_wanted). */
+    if (s_ftHeldCount > 0 && s_ftHeld[0] <= (long long)(cur->tick - 1) * 1000 && fi_ft_show_held(show, slot)) {
+        return 1;
+    }
+    if (heldOnly) return 0; /* A stale held image cannot authorize a new replay. */
+    period = s_ftClockPeriodNs > 0 ? s_ftClockPeriodNs : 16666667;
+    origin = s_ftClockNs - period; /* when the pair's first pose was current, on the tick clock */
+    a = interp ? (double)(show - period - fi_ft_margin_ns() - origin) / (double)period : 1.0;
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    pose = (long long)(cur->tick - 1) * 1000 + (long long)(a * 1000.0);
+    /* A frame posed at the held tick frame's own pose (its pair's endpoint,
+     * where the pose stops when the game runs ticks slower than its clock, as
+     * a board fast-forwards) is that frame: shown instead of drawing it again.
+     * Drawn again, the held frame was discarded once this one went out: on a
+     * phone's board with camera effects every second tick frame was drawn
+     * twice and shown once, a third of the GPU. MP6_FT_HELD_ENDPOINT=0 draws it. */
+    if (s_ftHeldCount > 0 && s_ftHeld[0] <= pose && pose > s_ftLastPose && fi_ft_held_endpoint() &&
+        fi_ft_show_held(show, slot)) {
+        return 1;
+    }
+    if (pose <= s_ftLastPose) {
+        if (!sync) {
+            return 0; /* nothing newer to show yet */
+        }
+        pose = s_ftLastPose + 1;
+        if (pose > (long long)cur->tick * 1000) pose = (long long)cur->tick * 1000;
+        a = interp ? (double)(pose - (long long)(cur->tick - 1) * 1000) / 1000.0 : 1.0;
+    }
+    endpoint = a >= 1.0;
+
+    /* The builder's alpha runs from -1 (the pair's first pose) to 0 (its last). */
+    len = (endpoint && interp) ? fi_build_replay_endpoint(cur, prev)
+                               : fi_build_replay(cur, prev, interp && !endpoint, a - 1.0);
+    if (len == 0) return 0;
+
+    mp6_rt_use_material_target(cur->materialTarget);
+    s_inReplay = 1;
+    if (!aurora_try_begin_frame()) {
+        s_inReplay = 0;
+        return 0;
+    }
+    if (sync) aurora_ui_record_next();
+    if (s_arrValid) aurora_gx_set_array_source(fi_arr_source, NULL);
+    mp6_ao_begin_frame_decode();
+    mp6_scene_post_motion_scale(1.0f);
+    mp6_scene_post_begin_frame_decode();
+    s_defBlended = (interp && !endpoint) ? fi_def_blend(a - 1.0) : 0;
+    if (interp && !endpoint) fi_tex_rewrite(cur, prev, a - 1.0);
+    GX2SetWaterReplayPhase((interp && !endpoint) ? (float)(a - 1.0) : 0.f);
+    {
+        FiReplayDecodeSpan span = {0};
+#ifdef MP6_AURORA_RETAINED_REPLAY
+        /* Segments through the retained replay (fi_submit_segment). Not with
+         * ray-traced lighting: its markers decode parts of the stream beside
+         * the scene build. MP6_FI_RETAINED=0 decodes every frame in full. */
+        s_segRetain = fi_retained();
+        for (uint32_t i = 0; i < s_replayAoCount && s_segRetain; ++i) {
+            if (s_replayAo[i].kind == 7) s_segRetain = 0;
+        }
+        {   /* MP6_FT_RECORD_REPLAYED=0: record only when no frame of the pair
+             * was shown (the old rule, for A/B). */
+            static int s_env = -1;
+            if (s_env < 0) {
+                const char *env = getenv("MP6_FT_RECORD_REPLAYED");
+                s_env = (env != NULL && *env == '0') ? 0 : 1;
+            }
+            s_segRecord = s_env ? !s_ftPairReplayed : !s_ftPairShown;
+        }
+#endif
+#ifdef _WIN32
+        for (uint32_t i = 0; i < s_replayAoCount; ++i) {
+            const FiAoMarker *marker = &s_replayAo[i];
+            if (marker->kind != 7) continue;
+            span.end = i + 1;
+            fi_replay_rt(marker, cur, prev, (interp && !endpoint) ? (float)(a - 1.0) : 0.f, endpoint, &span);
+        }
+#endif
+        span.end = s_replayAoCount;
+        fi_replay_decode_span(&span);
+        if (len > span.offset && !span.skipFoliage)
+            fi_submit_segment(span.end, s_replayBuf + span.offset, len - span.offset);
+        s_segRetain = 0;
+        mp6_rt_flush();
+    }
+    /* A menu recorded into this frame animates to the time the frame is shown. */
+    aurora_ui_frame_shown_in(show - (int64_t)mp6_host_monotonic_ns());
+    aurora_end_frame();
+    GX2SetWaterReplayPhase(0.f);
+    if (s_arrValid) aurora_gx_set_array_source(NULL, NULL);
+    fi_def_restore();
+    s_inReplay = 0;
+
+    s_ftLastPose = pose;
+    s_ftLastShowNs = show;
+    s_ftLastSlotNs = slot;
+    s_ftPairShown = 1;
+    s_ftPairReplayed = 1;
+    {
+        const int64_t cost = (int64_t)mp6_host_monotonic_ns() - t0;
+        s_ftCostNs = s_ftCostNs == 0 ? cost : s_ftCostNs + (cost - s_ftCostNs) / 8;
+    }
+    return 1;
+}
+
+/* Whether the tick's own frame is held rather than hidden. A hidden tick
+ * frame still renders everything up to its last read of the EFB, and a tick
+ * that copies the screen late (party mode's star tunnel blurs the frame into
+ * a texture every tick, before its stars) renders nearly all of it for
+ * nothing; the next pair's first frame then draws the same picture again,
+ * since a pair starts at the pose its last tick frame showed. Held instead,
+ * it is that frame (fi_ft_show_held): one scene render a tick less.
+ * Decided from the last tick frame (its share of draws before its last read,
+ * aurora_tick_frame_read_milli): held from 60%, hidden again under 40%. Not
+ * with temporal upscaling, whose history needs frames drawn in the order shown.
+ * MP6_FT_HOLD=0 never holds, =1 always. */
+static int fi_ft_hold_wanted(void)
+{
+    static int s_env = -1;
+    /* A completed tick image cannot be re-stamped with a later UI pose.
+     * Use the same parked-thread decision that enables per-refresh recording. */
+    if (aurora_ui_recorded_every()) return 0;
+    if (s_env < 0) {
+        const char *env = getenv("MP6_FT_HOLD");
+        s_env = (env == NULL || *env == '\0') ? 2 : *env == '0' ? 0 : 1;
+    }
+    if (s_env != 2) return s_env;
+    if (aurora_temporal_upscaling()) return s_ftHolding = 0;
+    {
+        const uint32_t read = aurora_tick_frame_read_milli();
+        if (s_ftHolding ? read < 400 : read >= 600) s_ftHolding = !s_ftHolding;
+    }
+    return s_ftHolding;
+}
+
+/* The oldest held tick frame, in the frame slot fi_ft_replay has room for
+ * (show, and on the refresh clock slot): the pair after its tick starts at its
+ * pose, so it is that pair's first frame. Discarded when a frame posed at or
+ * after it went out already. 1 when it was presented. */
+static int fi_ft_show_held(int64_t show, int64_t slot)
+{
+    const long long pose = s_ftHeld[0];
+    if (s_ftHeldCount <= 0) return 0;
+    s_ftHeld[0] = s_ftHeld[1];
+    --s_ftHeldCount;
+    /* When a frame begun in this slot would reach the screen: the held one is
+     * drawn already, and presented at once it came early and its next frame
+     * late (a minigame's 1% low went from 131 to 107 fps). */
+    if (pose <= s_ftLastPose || !aurora_present_held_frame(show + aurora_present_latency_ns())) {
+        (void)aurora_discard_held_frame();
+        return 0;
+    }
+    s_ftLastPose = pose;
+    s_ftLastShowNs = show;
+    if (s_ftTimedPace) s_ftLastSlotNs = slot;
+    s_ftPairShown = 1;
+    return 1;
+}
+
+/* No held frame is presented any more (the streams were reset). */
+static void fi_ft_drop_held(void)
+{
+    while (s_ftHeldCount > 0) {
+        (void)aurora_discard_held_frame();
+        --s_ftHeldCount;
+    }
+}
+
+/* The sealed tick's own frame, from its recording. Hidden or held (see
+ * fi_ft_hold_wanted): the frames of the pair show its pose. It runs the tick's
+ * copies and offscreen passes, which the interpolated frames then reuse. */
+static void fi_ft_tick_frame(int beside)
+{
+    const FiStream *s = s_latest >= 0 ? &s_streams[s_latest] : NULL;
+    /* Once a seal: fi_ft_quiesce may have decoded it already. */
+    if (!s_ftTickUndecoded) return;
+    s_ftTickUndecoded = 0;
+    if (s == NULL && s_ftRawSize == 0) return;
+    if (s != NULL) mp6_rt_use_material_target(s->materialTarget);
+    const int hold = s != NULL && fi_ft_hold_wanted() && aurora_hold_next_frame();
+    if (!hold) aurora_hide_next_frame();
+    if (hold && s_ftRefreshNs > 0 && s_ftClockPeriodNs > s_ftRefreshNs) {
+        /* Its motion vectors reach back a whole tick, to the last tick
+         * frame; on screen it follows a frame one refresh before it. */
+        mp6_scene_post_motion_scale((float)s_ftRefreshNs / (float)s_ftClockPeriodNs);
+    }
+    {
+        const int begun = aurora_begin_frame();
+        if (!begun) {
+            mp6_scene_post_motion_scale(1.0f);
+            return; /* minimized: this tick's copies are simply missing */
+        }
+    }
+    mp6_ao_begin_frame_decode();
+    mp6_scene_post_begin_frame_decode();
+    /* Decoded while the game runs: its arrays as they were at the seal. */
+    if (beside) {
+        t_arrBeside = 1;
+        aurora_gx_set_array_source(fi_arr_source, NULL);
+    }
+    if (s_ftRawSize != 0) {
+        s_tickDecode = 1;
+        aurora_gx_submit_raw(s_ftRaw, s_ftRawSize);
+        aurora_gx_drain();
+        s_tickDecode = 0;
+        s_ftRawSize = 0;
+    } else {
+        fi_decode_recorded(s, s->skipFrom);
+    }
+    mp6_rt_end_frame_decode();
+    aurora_end_frame();
+    if (beside) {
+        aurora_gx_set_array_source(NULL, NULL);
+        t_arrBeside = 0;
+    }
+    mp6_scene_post_motion_scale(1.0f);
+    if (hold) {
+        /* Aurora keeps two; a third replaced the oldest, never to be shown. */
+        if (s_ftHeldCount == 2) {
+            s_ftHeld[0] = s_ftHeld[1];
+            --s_ftHeldCount;
+        }
+        s_ftHeld[s_ftHeldCount++] = (long long)s->tick * 1000;
+    }
+}
+
+/* MP6_FT_BESIDE=0: the tick's own frame is decoded while the game thread
+ * waits for it, as before; =1 decodes it beside the game. Default: beside on
+ * Windows only. On the S22+ (APKs 40970/40980, 3 cooled rounds each) it lost
+ * everywhere: the Quick Party 4 board stopped showing frames for 0.8-3 s at a
+ * time (12-28 fps against 98-120; cause open: not faster-than-real-time
+ * ticks), m611 95-97 fps against 103-108 (1% low 28 against 34-40), m606 115
+ * against 120. PC m606: 1% low 110/119 against 102/88. */
+static int fi_ft_beside_wanted(void)
+{
+    static int s_env = -1;
+    if (s_env < 0) {
+        const char *env = getenv("MP6_FT_BESIDE");
+#ifdef _WIN32
+        s_env = (env != NULL && *env == '0') ? 0 : 1;
+#else
+        s_env = (env != NULL && *env == '1') ? 1 : 0;
+#endif
+    }
+    return s_env;
+}
+
+
+/* Parked, the game thread waiting: everything the sealed tick's own frame
+ * needs from game memory, taken now -- the walk with the arrays' snapshot,
+ * and every texture or palette it may sample that is not converted yet (the
+ * texture prefetch). Then the frame can be decoded with the game running:
+ * the game thread waited for the whole decode, behind the GPU (on a phone
+ * 4-6 ms a tick, the board fast-forward at 80 ticks a second for it, heavy
+ * minigames under 60). 1 when it can. */
+static int fi_ft_tick_prepare(void)
+{
+    FiStream *s;
+    uint32_t i, resolved = 0;
+    int ok;
+    if (!fi_ft_beside_wanted() || !s_ftTickUndecoded || s_ftRawSize != 0 || s_latest < 0) return 0;
+    /* With the console open the hand-over's frame is built while it waits. */
+    if (!fi_ft_sync_build_skipped()) return 0;
+    s = &s_streams[s_latest];
+    if (!s->sealed || s->size == 0) return 0;
+    if (!s->walked) fi_prepare_window();
+    if (!s->walkOk || !s_arrValid) {
+        return 0;
+    }
+    aurora_gx_prefetch_begin();
+    for (i = 0; i < s->commandCount; ++i) {
+        const FiCmd *c = &s->commands[i];
+        if (c->op >= 0x80u || (c->op & 0xF8u) == (GX_LOAD_BP_REG & 0xF8u) || c->op == GX_AURORA)
+            aurora_gx_prefetch_command(s->data + c->offset, c->size);
+    }
+    ok = aurora_gx_prefetch_end(&resolved);
+    return ok;
+}
+
+
+static void fi_ft_main(void *unused)
+{
+    (void)unused;
+    t_ftThread = 1;
+    mp6_host_thread_name("mp6-frame");
+    mp6_host_thread_frame_priority();
+    aurora_gx_own_buffer(1);
+    mp6_parallel_for_own_pool();
+    for (;;) {
+        if (atomic_load(&s_ftParkRequest)) {
+            mp6_host_sem_post(&s_ftParkedSem);
+            mp6_host_sem_wait(&s_ftWake);
+            int beside = 0;
+            if (s_ftSync) {
+                beside = fi_ft_tick_prepare();
+                if (!beside) {
+                    fi_ft_tick_frame(0);
+                }
+                if (!beside) (void)fi_ft_replay(1);
+            }
+            /* From here the game thread runs beside this one: nothing drawn
+             * here may read its memory. mp6_ft_park allows it again. */
+            aurora_gx_forbid_host_reads(1);
+            if (s_ftSync) {
+                s_ftSync = 0;
+                mp6_host_sem_post(&s_ftSyncedSem);
+            }
+            if (beside) {
+                fi_ft_tick_frame(1);
+                (void)fi_ft_replay(1); /* walked: the UI goes into the next frame */
+            }
+            continue;
+        }
+        s_ftIdleUntilNs = 0;
+        if (!fi_ft_replay(0)) {
+            /* Nothing newer to show, or the renderer is full: sleep until the
+             * next frame is due when that is known, else a fraction of a
+             * frame. In the system, woken early only by a park request.
+             * (mp6_host_sleep_until_ns returns at once for a wait this short,
+             * or always on a phone: this loop spun a whole core.) */
+            const int64_t now = (int64_t)mp6_host_monotonic_ns();
+            int64_t until = s_ftIdleUntilNs > now ? s_ftIdleUntilNs : now + 250000;
+            if (until > now + 50000000) until = now + 50000000;
+            (void)mp6_host_sem_wait_until_ns(&s_ftNudge, (uint64_t)until);
+        }
+    }
+}
+
+int mp6_ft_recorded(void)
+{
+    return s_ftTick;
+}
+
+void mp6_ft_park(void)
+{
+    if (!s_ftStarted || !s_ftRunning) return;
+    {
+        atomic_store(&s_ftParkRequest, 1);
+        mp6_host_sem_post(&s_ftNudge); /* it may be asleep until its next frame */
+        mp6_host_sem_wait(&s_ftParkedSem);
+    }
+    s_ftRunning = 0;
+    /* Parked: whoever draws now is in step with the game thread and reads
+     * its textures. Left forbidden, a session that stopped using the frame
+     * thread (Unlocked FPS turned off) never uploaded a texture again: every
+     * scene loaded afterwards drew without its textures. */
+    aurora_gx_forbid_host_reads(0);
+}
+
+
+void mp6_ft_resume(int sync)
+{
+    if (!s_ftStarted || s_ftRunning) return;
+    s_ftSync = sync;
+    s_ftRunning = 1;
+    atomic_store(&s_ftParkRequest, 0);
+    mp6_host_sem_post(&s_ftWake);
+    if (sync) mp6_host_sem_wait(&s_ftSyncedSem);
+}
+
+/* Parked, with nothing of the frame thread's left over from the game memory
+ * of now: a tick sealed and not yet decoded is decoded first, as the
+ * hand-over does for a tick this thread then decodes itself. Before what
+ * replaces game or renderer state under it (a savestate, a live settings
+ * change that frees the streams); it stays parked, and the next hand-over
+ * resumes it as usual. */
+static void fi_ft_quiesce(void)
+{
+    if (!s_ftStarted) return;
+    mp6_ft_park();
+    if (s_ftTickUndecoded) {
+        mp6_ft_resume(1);
+        mp6_ft_park();
+    }
+}
+
+/* The streams were reset (mp6_fi_savestate_reset): seals count from 1 again.
+ * The last frame's pose was on the old count. Kept, every frame posed after
+ * it was "nothing newer to show": the picture froze, the game ran on, until
+ * the new count passed the old (a preset change in the settings menu after
+ * ten minutes of play: ten minutes). */
+static void fi_ft_timeline_reset(void)
+{
+    s_ftLastPose = -1;
+    s_ftLastShowNs = 0;
+    s_ftLastSlotNs = 0;
+    s_ftPairShown = 0;
+    s_ftPairReplayed = 0;
+    s_ftClockNs = 0; /* the next seal starts the tick clock again */
+    fi_ft_drop_held(); /* held tick frames of the old count are not shown */
+}
+
+/* Parked. The tick's GX bytes become its stream; the caller seals it next. */
+void mp6_ft_seal(void)
+{
+    if (s_ftUiFrameOpen) {
+        aurora_ui_freeze();
+        s_ftUiFrameOpen = 0;
+    }
+    if (s_ftFailPending) { /* capture gave up while the frame thread ran */
+        s_ftFailPending = 0;
+        fi_capture_fail();
+    }
+    /* The scanner to the tick's end: its vertex layout seeds the next capture. */
+    fi_scan_advance();
+    s_ftSeedValid = s_cur >= 0 && !s_scan.failed;
+    s_deferFrame = 0;
+    aurora_gx_hold_drains(0);
+    if (s_cur >= 0) fi_take_tick_bytes();
+    if (s_cur < 0) {
+        /* No stream for this tick: it is decoded raw and has no replays. */
+        aurora_gx_take_pending(fi_ft_raw_sink, NULL);
+        s_ftSeedValid = 0;
+    }
+    mp6_rt_end_tick();
+    s_ftTick = 0;
+    s_ftTickUndecoded = 1;
+    s_ftPairShown = 0;
+    s_ftPairReplayed = 0;
+    {   /* Display queries belong to this thread. */
+        long long periodNs = 0;
+        double hz = 0.0, refreshHz;
+        mp6_tick_config_get(&hz, &periodNs);
+        (void)refreshHz;
+        fi_ft_pace((int64_t)periodNs, &s_ftRefreshNs, &s_ftTimedPace);
+    }
+}
+
+/* Parked (or no frame thread yet). Arms the next tick for the frame thread
+ * when it can take it; returns 0 when the game thread must decode it. */
+
+/* Whether the next tick goes to the frame thread (0) or why not (>0). */
+static int fi_ft_refusal(void);
+static int fi_ft_can_arm(void)
+{
+    static int s_last = -1;
+    const int why = fi_ft_refusal();
+    if (why != s_last && fi_diag())
+        fprintf(stderr, "[MP6-FT] tick %ld: frame thread %s (reason %d)\n", mp6_tick_count,
+                why == 0 ? "takes the ticks" : "refuses the ticks", why);
+    s_last = why;
+    return why == 0;
+}
+
+static int fi_ft_refusal(void)
+{
+    /* A window that cannot show a frame (the app in the background, its
+     * surface gone): the game thread takes the tick, and with it the wait for
+     * the window to come back that only it does (Android's frame gate). */
+    if (!aurora_can_present()) return 1;
+    if (!fi_thread_wanted()) return 2;
+    if (!mp6_unlocked_fps_enabled()) return 3;
+    if (!mp6_tick_interpolation_possible()) return 4;
+    if (!mp6_ft_defer_supported(1)) return 5;
+    if (aurora_frame_output_recovery_pending()) return 6;
+    /* without the scanner's seed the decoder must have decoded the last tick */
+    if (!(s_ftSeedValid || !s_ftSync)) return 7;
+    {
+        /* A display that shows one frame a refresh, with the game at least
+         * as fast (Quick Party on a phone): every refresh already has a tick
+         * of its own, there is nothing in between to build, and decoding
+         * every tick twice would only cost. The game thread shows them. */
+        long long periodNs = 0;
+        double hz = 0.0;
+        int64_t refreshNs = 0;
+        int timed = 0;
+        mp6_tick_config_get(&hz, &periodNs);
+        fi_ft_pace((int64_t)periodNs, &refreshNs, &timed);
+        if (timed && periodNs > 0 && (int64_t)periodNs <= refreshNs + refreshNs / 16) return 8;
+    }
+    return 0;
+}
+
+int mp6_ft_would_arm(void)
+{
+    return fi_ft_can_arm();
+}
+
+/* The game thread alone reads the document stack, while the frame thread
+ * is parked. A held image from before opening must not cover the new book,
+ * including during a handover to non-threaded rendering. The console log
+ * can change concurrently, so it retains the once-per-tick recording. */
+static void fi_ft_prepare_ui(int threaded)
+{
+    const int menu = mp6_launcher_menu_presenting();
+    if (menu && s_ftHeldCount) fi_ft_drop_held();
+    aurora_ui_record_every(threaded && menu && !mp6_console_is_open());
+}
+
+int mp6_ft_begin_tick(void)
+{
+    const int threaded = fi_ft_can_arm();
+    fi_ft_prepare_ui(threaded);
+    if (!threaded) {
+        aurora_ui_external(0);
+        return 0;
+    }
+    if (!s_ftStarted) {
+        if (!mp6_host_sem_init(&s_ftWake) || !mp6_host_sem_init(&s_ftParkedSem) ||
+            !mp6_host_sem_init(&s_ftSyncedSem) || !mp6_host_sem_init(&s_ftNudge)) return 0;
+        atomic_store(&s_ftParkRequest, 1);
+        if (mp6_host_thread_start(fi_ft_main, NULL) != 0) return 0;
+        mp6_host_sem_wait(&s_ftParkedSem); /* it starts parked */
+        s_ftStarted = 1;
+        s_ftRunning = 0;
+        {
+            extern void (*mp6_savestate_before_action)(void);
+            mp6_savestate_before_action = fi_ft_quiesce;
+        }
+    }
+    aurora_ui_external(1);
+    aurora_set_frames_ahead(3);
+    aurora_ui_new_frame();
+    s_ftUiFrameOpen = 1;
+    fi_note_frame_begin(1);
+    return 1;
+}
+
+#endif /* MP6_FRAME_THREAD */

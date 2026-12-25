@@ -20,6 +20,7 @@ float mp6_widescreen_scale_factor(void) { return enabled ? factor : 1.0f; }
 void mp6_widescreen_motion_reapply(void) { ++motionReapplyCalls; }
 void mp6_widescreen_motion_forget(int16_t modelId) { (void)modelId; ++motionForgetCalls; }
 void mp6_widescreen_tile_forget(int16_t modelId) { (void)modelId; ++tileForgetCalls; }
+void mp6_widescreen_native_fade(int16_t modelId, int bits, float radius) { (void)modelId; (void)bits; (void)radius; }
 void GXInvalidateVtxCache(void) { ++invalidations; }
 void mp6_widescreen_camera_reapply(void) { ++cameraUpdates; }
 static void mp6_ws_extend_reapply_all(float k) { ++extensionUpdates; }

@@ -1,0 +1,50 @@
+--- a/src/REL/m654DLL/player.cpp
++++ b/src/REL/m654DLL/player.cpp
+@@ -39,2 +39,2 @@
+-int lbl_1_bss_60 = minutesToFrames(1L);
+-float lbl_1_bss_64 = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++int lbl_1_bss_60 = (60 * (1L * 60));
++float lbl_1_bss_64 = 0.016666666666666666 * (0.016666666666666666 * (980.665f));
+@@ -44 +44 @@
+-std::vector<Player *> sm_players;
++extern "C++" { MP6_REL_OBJECT(RelVector<Player *>, sm_players); }
+@@ -49 +49 @@
+-        {cmToWorld(-750.0f), cmToWorld(526.0f), cmToWorld(-1200.0f)},
++        {(-750.0f), (526.0f), (-1200.0f)},
+@@ -51,2 +51,2 @@
+-            {cmToWorld(-650.0f), cmToWorld(526.0f), cmToWorld(-650.0f)},
+-            {cmToWorld(-140.0f), cmToWorld(110.0f), cmToWorld(-60.0f)}
++            {(-650.0f), (526.0f), (-650.0f)},
++            {(-140.0f), (110.0f), (-60.0f)}
+@@ -56 +56 @@
+-        {cmToWorld(750.0f), cmToWorld(526.0f), cmToWorld(-1200.0f)},
++        {(750.0f), (526.0f), (-1200.0f)},
+@@ -58,2 +58,2 @@
+-            {cmToWorld(650.0f), cmToWorld(526.0f), cmToWorld(-650.0f)},
+-            {cmToWorld(140.0f), cmToWorld(110.0f), cmToWorld(-60.0f)}
++            {(650.0f), (526.0f), (-650.0f)},
++            {(140.0f), (110.0f), (-60.0f)}
+@@ -267 +267 @@
+-    Vec *target = path.begin();
++    Vec *target = path.data();
+@@ -290 +290 @@
+-    Vec *target = path.begin();
++    Vec *target = path.data();
+@@ -360 +360 @@
+-    rumble(2, (int)secondsToFrames(0.8));
++    rumble(2, (int)(60 * 0.8));
+@@ -372 +372 @@
+-        fn_8008718C(player, 2, 180.0f + rotationY, (int)secondsToFrames(0.5));
++        fn_8008718C(player, 2, 180.0f + rotationY, (int)(60 * 0.5));
+@@ -386 +386 @@
+-        player->timer = (float)secondsToFrames(1.5);
++        player->timer = (float)(60 * 1.5);
+@@ -419 +419 @@
+-    Vec *target = path.begin();
++    Vec *target = path.data();
+@@ -465 +465 @@
+-    absoluteDifference = __fabsf(difference);
++    absoluteDifference = fabsf(difference);
+@@ -485 +485 @@
+-    shiftCharacterMotion(&static_cast<MotionOwner &>(*this), data, (float)secondsToFrames(0.3), 0.0f, 0);
++    shiftCharacterMotion(&static_cast<MotionOwner &>(*this), data, (float)(60 * 0.3), 0.0f, 0);

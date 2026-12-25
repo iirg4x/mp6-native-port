@@ -1,0 +1,14 @@
+--- a/src/REL/m634DLL/scene_setup.cpp
++++ b/src/REL/m634DLL/scene_setup.cpp
+@@ -1 +0,0 @@
+-template <class Time> Time secondsToFrames(Time seconds);
+@@ -27 +26 @@
+-extern const SetupTimingInterval lbl_1_rodata_7A8 = { 3.5, 60.0, { 1, 2, 4, 8 } };
++extern constexpr SetupTimingInterval lbl_1_rodata_7A8 = { 3.5, 60.0, { 1, 2, 4, 8 } };
+@@ -29,3 +28,3 @@
+-int lbl_1_bss_68 = secondsToFrames(2L);
+-int lbl_1_bss_6C = (int)secondsToFrames(lbl_1_rodata_7A8.seconds);
+-unsigned int lbl_1_bss_70 = (unsigned int)(int)secondsToFrames(lbl_1_rodata_7A8.seconds);
++int lbl_1_bss_68 = 60 * 2;
++int lbl_1_bss_6C = (int)(60 * lbl_1_rodata_7A8.seconds);
++unsigned int lbl_1_bss_70 = (unsigned int)(int)(60 * lbl_1_rodata_7A8.seconds);

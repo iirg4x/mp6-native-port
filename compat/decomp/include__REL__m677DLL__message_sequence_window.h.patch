@@ -1,0 +1,7 @@
+--- a/include/REL/m677DLL/message_sequence_window.h
++++ b/include/REL/m677DLL/message_sequence_window.h
+@@ -10 +10 @@
+-typedef std::vector<u32> MessageSequence;
++typedef RelVector<u32> MessageSequence;
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS

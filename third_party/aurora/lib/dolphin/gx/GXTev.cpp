@@ -1,5 +1,6 @@
 #include "gx.hpp"
 #include "__gx.h"
+#include <aurora/gx_fog.h>
 
 extern "C" {
 void GXSetTevOp(GXTevStageID id, GXTevMode mode) {
@@ -175,6 +176,31 @@ void GXSetZTexture(GXZTexOp op, GXTexFmt fmt, u32 bias) {
 void GXSetNumTevStages(u8 num) {
   SET_REG_FIELD(0, __gx->genMode, 4, 10, num - 1);
   __gx->dirtyState |= 4; // gen mode dirty
+}
+
+int aurora_gx_append_fog_tint(uint32_t rgb) {
+  const u32 count = 1 + ((__gx->genMode >> 10) & 15u);
+  if (count >= GX_MAX_TEVSTAGE) return 0;
+
+  // Leave the native alpha calculation intact, including its raster alpha.
+  constexpr GXTevAlphaArg outputs[] = {GX_CA_APREV, GX_CA_A0, GX_CA_A1, GX_CA_A2};
+  const GXTevAlphaArg alpha = outputs[(__gx->teva[count - 1] >> 22) & 3u];
+  const GXColor tint = {static_cast<u8>(rgb >> 16), static_cast<u8>(rgb >> 8),
+                        static_cast<u8>(rgb), static_cast<u8>(__gx->matColor[0])};
+  if (((__gx->genMode >> 4) & 7u) == 0) GXSetNumChans(1);
+  GXSetChanMatColor(GX_COLOR0, tint);
+  GXSetChanCtrl(GX_COLOR0, false, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL, GX_DF_NONE, GX_AF_NONE);
+
+  const auto stage = static_cast<GXTevStageID>(count);
+  GXSetNumTevStages(static_cast<u8>(count + 1));
+  GXSetTevDirect(stage);
+  GXSetTevSwapMode(stage, GX_TEV_SWAP0, GX_TEV_SWAP0);
+  GXSetTevOrder(stage, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GXSetTevColorIn(stage, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
+  GXSetTevColorOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, true, GX_TEVPREV);
+  GXSetTevAlphaIn(stage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, alpha);
+  GXSetTevAlphaOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, true, GX_TEVPREV);
+  return 1;
 }
 
 void GXSetTevKColor(GXTevKColorID id, GXColor color) {

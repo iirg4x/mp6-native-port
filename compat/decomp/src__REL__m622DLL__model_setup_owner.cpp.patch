@@ -1,0 +1,7 @@
+--- a/src/REL/m622DLL/model_setup_owner.cpp
++++ b/src/REL/m622DLL/model_setup_owner.cpp
+@@ -1,0 +2 @@
++#include "mp6_widescreen.h"
+@@ -13,0 +15,2 @@
++    /* Widescreen: the back wall stops just outside the 4:3 frame. */
++    mp6_widescreen_extend_sides(currentModel, "grid1", 0);

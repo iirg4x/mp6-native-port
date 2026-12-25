@@ -1,0 +1,30 @@
+--- a/src/game/gamework.c
++++ b/src/game/gamework.c
+@@ -4,0 +5,3 @@
++/* MP6 native port: the Unlock All mod answers every unlock query as owned
++ * without touching GwCommon (include/mp6_mods.h has the contract). */
++#include "mp6_mods.h"
+@@ -295,0 +299,3 @@
++    if(mp6_unlock_all_enabled()) {
++        return TRUE;
++    }
+@@ -311,0 +318,3 @@
++    if(mp6_unlock_all_enabled()) {
++        return;
++    }
+@@ -322 +331,2 @@
+-
++    (void)mgNo;
++    return FALSE;
+@@ -433,0 +444,3 @@
++    }
++    if(mp6_unlock_all_enabled()) {
++        return TRUE;
+@@ -512,0 +526,3 @@
++    if(flag != MP6_UNLOCK_ALL_BANK_OPTION_FLAG && mp6_unlock_all_enabled()) {
++        return;
++    }
+@@ -530,0 +547,3 @@
++    }
++    if(flag != MP6_UNLOCK_ALL_BANK_OPTION_FLAG && mp6_unlock_all_enabled()) {
++        return TRUE;

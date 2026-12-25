@@ -16,58 +16,47 @@
 namespace mp6::ui {
 
 BoolButton::BoolButton(Rml::Element *parent, Props props)
-    : BaseControlledSelectButton(parent,
-          {
-              .key = std::move(props.key),
-              .icon = std::move(props.icon),
-          })
-    , mGetValue(std::move(props.getValue))
-    , mSetValue(std::move(props.setValue))
-    , mIsDisabled(std::move(props.isDisabled))
-    , mIsModified(std::move(props.isModified))
+    : SelectButton(parent, std::move(props.key)), mGetValue(std::move(props.getValue)),
+      mSetValue(std::move(props.setValue)), mIsDisabled(std::move(props.isDisabled)),
+      mIsModified(std::move(props.isModified))
 {
-    mRoot->SetClass("toggle-row", true);
-    mSwitch = append(mRoot, "toggle-switch");
-    mSwitch->SetInnerRML("<toggle-knob/>");
+    mRoot->SetAttribute("role", "switch");
 }
 
 void BoolButton::update()
 {
-    BaseControlledSelectButton::update();
-    mSwitch->SetPseudoClass("checked", mGetValue() != 0);
+    SelectButton::update();
+    mRoot->SetAttribute("aria-checked", mGetValue() ? "true" : "false");
 }
 
-bool BoolButton::modified() const
+bool BoolButton::modified() const { return mIsModified && mIsModified(); }
+bool BoolButton::disabled() const { return mIsDisabled && mIsDisabled(); }
+Rml::String BoolButton::format_value() const { return mGetValue() ? "On" : "Off"; }
+
+bool BoolButton::reset()
 {
-    if (mIsModified) {
-        return mIsModified();
-    }
-    return BaseControlledSelectButton::modified();
+    if (disabled() || !modified()) return false;
+    mSetValue(!mGetValue());
+    return true;
 }
 
-bool BoolButton::disabled() const
+Rml::String BoolButton::step_label(int direction) const
 {
-    if (mIsDisabled) {
-        return mIsDisabled();
-    }
-    return BaseControlledSelectButton::disabled();
-}
-
-Rml::String BoolButton::format_value()
-{
-    return mGetValue() ? "On" : "Off";
+    if (!can_step(direction)) return {};
+    return direction < 0 ? "Off" : "On";
 }
 
 bool BoolButton::handle_nav_command(NavCommand cmd)
 {
-    // In the deck, horizontal input browses cards; A/tap changes a toggle.
-    if ((cmd == NavCommand::Left || cmd == NavCommand::Right) && mRoot->Closest(".card-deck")) return false;
-    if (cmd == NavCommand::Confirm || cmd == NavCommand::Left || cmd == NavCommand::Right) {
-        const bool newValue = cmd == NavCommand::Left ? false : cmd == NavCommand::Right ? true : !mGetValue();
-        if (newValue != static_cast<bool>(mGetValue())) {mSetValue(newValue);audio::play_menu_sound(audio::MenuSound::Confirm);}
-        return true;
+    if (cmd != NavCommand::Confirm && cmd != NavCommand::Left && cmd != NavCommand::Right)
+        return false;
+    const bool current = mGetValue();
+    const bool next = cmd == NavCommand::Confirm ? !current : cmd == NavCommand::Right;
+    if (next != current) {
+        mSetValue(next);
+        audio::play_menu_sound(audio::MenuSound::Confirm);
     }
-    return false;
+    return true;
 }
 
 } // namespace mp6::ui

@@ -81,6 +81,7 @@ class BoardMath(unittest.TestCase):
 
     def test_axis_declarations_match_math_on_both_native_targets(self):
         owner = patched('src/board/math.c')
+        math_header = (Path(build.DECOMP)/'include/game/board/math.h').read_text()
         declarations = []
         callers = {
             'mbMtxScaleRotXDeg': [patched('src/board/coin.c')],
@@ -93,9 +94,12 @@ class BoardMath(unittest.TestCase):
         for name, sources in callers.items():
             definition = portable_function(owner, name).split('\n{', 1)[0]+';'
             declarations.append(definition)
-            for source in sources:
-                declarations.append(re.search(r'^(?:extern )?void '+name+r'\([^;]+;',
-                                              source, re.M).group())
+            # Callers that dropped their local prototype get it from
+            # game/board/math.h, which is checked as one more declaration.
+            found = [m.group() for source in sources + [math_header]
+                     for m in [re.search(r'^(?:extern )?void '+name+r'\([^;]+;', source, re.M)] if m]
+            self.assertTrue(found, name)
+            declarations.extend(found)
         prelude = ('typedef unsigned char u8;\ntypedef float Mtx[3][4];\n'
                    'typedef struct { float x, y, z; } HuVecF;\n')
         with tempfile.TemporaryDirectory(prefix='board-math-api-', dir=ROOT/'build') as temporary:

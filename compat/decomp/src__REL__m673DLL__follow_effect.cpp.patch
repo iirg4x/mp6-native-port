@@ -1,0 +1,13 @@
+--- a/src/REL/m673DLL/follow_effect.cpp
++++ b/src/REL/m673DLL/follow_effect.cpp
+@@ -2,0 +3,2 @@
++#include "mp6_ambient_occlusion.h"
++#include "mp6_widescreen.h"
+@@ -16,0 +19 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -49 +52,2 @@
+-        C_MTXLightPerspective(perspective, camera->fov, camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
++        C_MTXLightPerspective(perspective, mp6_widescreen_camera_draw_fov(0, camera->fov),
++                              camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -96,0 +101 @@
++        GXEnd();

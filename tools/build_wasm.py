@@ -46,7 +46,7 @@ AURORA_SRC = b.AURORA_SOURCE
 AURORA_BUILD = os.path.join(WASM_DIR, "aurora-build")
 AURORA_DEPS = os.path.join(AURORA_BUILD, "_deps")
 # Third-party sources (headers) the Aurora tree was configured against.
-DEPS_SRC = b.aurora_deps_cache()
+DEPS_SRC = os.path.join(WASM_DIR, "deps")
 PORT_FLAGS = ["--use-port=sdl3", "--use-port=emdawnwebgpu"]
 WASM_DEVICE_BASE = "/mp6"
 
@@ -79,23 +79,29 @@ def _guard_musl_math(msl_dir):
             b._write_if_changed(path, text.replace(line, guarded, 1))
 
 
+def player_flags(configuration):
+    if configuration == "debug":
+        return ["-O0", "-g"]
+    return ["-O2", "-g2", "-DNDEBUG", *b.player_source_paths(DEPS_SRC, EMSDK)]
+
+
 def common_flags(tree, configuration):
     files_root = f"{WASM_DEVICE_BASE}/GP6E01/files"
     fst_path = f"{WASM_DEVICE_BASE}/GP6E01/sys/fst.bin"
-    opt = ["-O0", "-g"] if configuration == "debug" else ["-O2", "-g2"]
+    opt = player_flags(configuration)
     # No LTO: decomp TUs disagree about integer widths in ~80 prototypes
     # (s16 vs int, u8 vs s32), which inside one LTO module become trapping
     # "bitcast_invalid" thunks. As separate objects they all lower to i32;
     # the remaining void/int and arity mismatches are adapted after the
     # link by tools/wasm_sigfix.py.
     return opt + [
+        "-DAURORA_PLAYER_BUILD=1",
         "-funsigned-char",
         "-fcommon",
         "-fwrapv",
         "-fno-strict-aliasing",
         "-D_GNU_SOURCE",  # musl hides M_PI etc. without it
         "-DTARGET_PC",
-        "-DMP6_LEAKHUNT_DEBUG",
         "-w",
         "-Wno-error=implicit-function-declaration",
         "-Wno-error=implicit-int",
@@ -105,8 +111,8 @@ def common_flags(tree, configuration):
         "-I", os.path.join(tree, "msl_override"),
         "-I", os.path.join(b.PATCHED_SRC_DIR, "include"),
         "-I", os.path.join(tree, "patched_include"),
+        "-I", b.SDK_INCLUDE,
         "-I", b.DECOMP_INCLUDE,
-        "-I", b.DECOMP_INC_DATA,
         "-I", b.SHIM_INCLUDE,
         "-I", b.HOST_INCLUDE,
         "-include", "dolphin_compat.h",
@@ -120,9 +126,10 @@ def common_flags(tree, configuration):
 def aurora_flags(configuration):
     """Mirror of build.py's AURORA_FLAGS (same include order and defines)
     against the wasm Aurora tree; SDL3 and webgpu headers come from ports."""
-    opt = ["-O0", "-g"] if configuration == "debug" else ["-O2", "-g2"]
+    opt = player_flags(configuration)
     deps_src = os.path.join(AURORA_BUILD, "_deps")
-    return opt + ["-std=gnu11",
+    return opt + [
+                  "-DAURORA_PLAYER_BUILD=1", "-std=gnu11",
                   "-I", b.SHIM_INCLUDE,
                   "-I", b.HOST_INCLUDE,
                   "-I", os.path.join(AURORA_SRC, "include"),
@@ -149,7 +156,7 @@ def aurora_link_items():
         for name in files:
             if name.endswith(".a") and "CMakeFiles" not in root:
                 items.append(os.path.join(root, name).replace("\\", "/"))
-    return sorted(items)
+    return b.player_link_items(sorted(items))
 
 
 def collect_units(headless):
@@ -158,6 +165,10 @@ def collect_units(headless):
         if src.replace("\\", "/").endswith("src/host/host_android.c"):
             src = os.path.join(NATIVE_ROOT, "src", "host", "host_emscripten.c")
             obj = obj.replace("host_android", "host_emscripten")
+        if src.replace("\\", "/").endswith("src/content/content_import.cpp"):
+            units.append((os.path.join(NATIVE_ROOT, "src", "web", "content_import_web.c"),
+                          [], "plat_content_import_web.o", "common"))
+            continue
         units.append((src, flags, obj, flavor))
     units.append((os.path.join(NATIVE_ROOT, "src", "web", "web_content.c"),
                   [], "plat_web_content.o", "common"))
@@ -198,14 +209,17 @@ def compile_unit(unit, obj_dir, flags_for):
     depfile = obj + ".d"
     cmd_record = obj + ".cmd"
     driver = EMXX if src.endswith(".cpp") else EMCC
-    cmd = driver + flags_for(flavor, src) + extra + ["-MD", "-MF", depfile, "-c", src, "-o", obj]
+    plain_cmd = b.transport_long_defines(
+        driver + flags_for(flavor, src) + extra + ["-c", src, "-o", obj], obj
+    )
+    cmd = plain_cmd[:-4] + ["-MD", "-MF", depfile] + plain_cmd[-4:]
     line = subprocess.list2cmdline(cmd)
     if os.path.exists(obj) and os.path.exists(cmd_record):
         with open(cmd_record, "r", encoding="utf-8") as f:
             same = f.read() == line
         if same and not _deps_newer(obj, depfile):
             return src, obj, True, "", True
-    missing_return = b.missing_return_check(driver + flags_for(flavor, src) + extra, src)
+    missing_return = b.missing_return_check(plain_cmd[:-4], src)
     if missing_return:
         return src, obj, False, missing_return, False
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -248,7 +262,11 @@ def link_flags(configuration, headless):
                   "-lidbfs.js",  # saves and settings persist in IndexedDB
                   # Launcher stylesheets and fonts, opened as relative res/...
                   "--preload-file", os.path.join(NATIVE_ROOT, "res").replace("\\", "/") + "@/res",
-                  # (includes res/initial_pipeline_cache.db, the shader seed)
+                  # Keep the shader seed. Skip the developer overlays and
+                  # artwork notes, just like the native player packages.
+                  "--exclude-file", "*/res/rml/console.rcss",
+                  "--exclude-file", "*/res/rml/stats.rcss",
+                  "--exclude-file", "*/res/menu/README.md",
                   ] + [
                   "-sINCOMING_MODULE_JS_API=canvas,arguments,print,printErr,setStatus,"
                   "onRuntimeInitialized,preRun,locateFile"]
@@ -256,17 +274,28 @@ def link_flags(configuration, headless):
         flags += ["-sNODERAWFS=1", "-sEXIT_RUNTIME=1",
                   "--pre-js", os.path.join(NATIVE_ROOT, "packaging", "pwa", "node_env.pre.js")]
     flags += ["-O0", "-g"] if configuration == "debug" else ["-O2", "-g2"]
-    if not headless:
-        # The disc-image importer (content_import.cpp) needs nod, which has
-        # no wasm build yet. Its entry points are only reachable from the
-        # content-setup browse dialogs, which are stubs on the web
-        # (src/web/sdl_dialog_web.c); a call would abort with the name.
-        flags += ["-sERROR_ON_UNDEFINED_SYMBOLS=0"]
+    # The PWA has its own disc provider. Do not let an unresolved native
+    # import become a browser trap the first time a player uses that path.
+    flags += ["-sERROR_ON_UNDEFINED_SYMBOLS=1"]
     return flags
 
 
 AURORA_TARGETS = ["aurora_core", "aurora_gx", "aurora_gd", "aurora_main", "aurora_pad", "aurora_si",
                   "aurora_card", "aurora_mtx", "aurora_vi", "aurora_os", "aurora_ms"]
+
+PROFILER_EXPORTS = {
+    "aurora_frame_timing_capture", "aurora_frame_timing_drain", "aurora_frame_timing_dropped",
+    "aurora_gpu_capture_set_enabled", "aurora_gpu_capture_drain", "aurora_gpu_capture_status",
+}
+
+
+def check_aurora_profiler_exports(archive):
+    # The web player must never ship a renderer with the capture hooks linked in.
+    tool = os.path.join(EMSDK, "upstream", "bin", "llvm-nm.exe" if os.name == "nt" else "llvm-nm")
+    result = subprocess.run([tool, "--extern-only", "--defined-only", "--format=posix", archive],
+                            capture_output=True, text=True, check=True)
+    defined = {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
+    return sorted(PROFILER_EXPORTS & defined)
 
 
 def _rmtree(path):
@@ -300,24 +329,28 @@ def _reset_foreign_cmake_cache(tree, source):
 def configure_aurora(jobs):
     """Configure the vendored Aurora source with Emscripten and build it.
     Dependency sources come from an existing desktop fetch (no downloads);
-    Dear ImGui gets its web-only patch (compat/aurora/deps/) on a copy."""
+    patch private copies so a desktop debug tree cannot enable profiling."""
     import aurora_deps
-    imgui = os.path.join(WASM_DIR, "deps", "imgui-src")
-    if os.path.exists(imgui):
-        _rmtree(imgui)
+    imgui = os.path.join(DEPS_SRC, "imgui-src")
     source_deps = b.aurora_deps_cache()
-    shutil.copytree(os.path.join(source_deps, "imgui-src"), imgui, ignore=shutil.ignore_patterns(".git"))
-    _apply_patch(imgui, os.path.join(aurora_deps.PATCH_DIR, "imgui-emdawnwebgpu.patch"))
-    deps = source_deps.replace("\\", "/")
+    deps = DEPS_SRC.replace("\\", "/")
     cmake = shutil.which("cmake", path=os.path.join(os.environ.get("ProgramFiles", ""), "CMake", "bin")) or "cmake"
     sources = {"ABSEIL-CPP": "abseil-cpp-src", "XXHASH": "xxhash-src", "FMT": "fmt-src", "ZLIB": "zlib-src",
                "PNG": "png-src", "FREETYPE": "freetype-src", "SQLITE3": "sqlite3-src", "ZSTD": "zstd-src",
                "RMLUI": "rmlui-src", "TRACY": "tracy-src"}
+    for name in [*sources.values(), "imgui-src"]:
+        local = os.path.join(DEPS_SRC, name)
+        if os.path.isdir(local):
+            _rmtree(local)
+        shutil.copytree(os.path.join(source_deps, name), local, ignore=shutil.ignore_patterns(".git"))
+    aurora_deps.apply(DEPS_SRC, diagnostics=False)
+    _apply_patch(imgui, os.path.join(aurora_deps.PATCH_DIR, "imgui-emdawnwebgpu.patch"))
     _reset_foreign_cmake_cache(AURORA_BUILD, AURORA_SRC)
+    compile_flags = '-sUSE_ZLIB=1 "-fmacro-prefix-map=' + NATIVE_ROOT.replace("\\", "/") + '=."'
     cfg = [sys.executable, os.path.join(EMSCRIPTEN, "emcmake.py"), cmake, "-S", AURORA_SRC, "-B", AURORA_BUILD,
            "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
-           "-DCMAKE_C_FLAGS=-sUSE_ZLIB=1", "-DCMAKE_CXX_FLAGS=-sUSE_ZLIB=1",
-           "-DAURORA_ENABLE_RMLUI=ON", "-DAURORA_CACHE_USE_ZSTD=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+           f"-DCMAKE_C_FLAGS={compile_flags}", f"-DCMAKE_CXX_FLAGS={compile_flags}",
+           "-DAURORA_PLAYER_BUILD=ON", "-DAURORA_ENABLE_RMLUI=ON", "-DAURORA_CACHE_USE_ZSTD=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
            f"-DFETCHCONTENT_SOURCE_DIR_IMGUI={imgui}"]
     cfg += [f"-DFETCHCONTENT_SOURCE_DIR_{k}={deps}/{v}" for k, v in sources.items()]
     env = dict(os.environ, MSYS2_ARG_CONV_EXCL="*")
@@ -351,6 +384,25 @@ def prepare_wasm_ld_wrapper():
     return wrap_bin
 
 
+def finalize_web_player(tree, stem):
+    """Drop link-time names after signature repair and before the PWA digest."""
+    wasm = os.path.join(tree, stem + ".wasm")
+    tool = os.path.join(EMSDK, "upstream", "bin", "llvm-objcopy" + (".exe" if os.name == "nt" else ""))
+    subprocess.run([tool, "--remove-section=name", "--remove-section=producers", wasm], check=True)
+
+    # Emscripten uses the absolute staging file as a package/dependency key.
+    # The actual browser URL is already relative. Keep the key relative too.
+    js = os.path.join(tree, stem + ".js")
+    with open(js, encoding="utf-8") as f:
+        data = f.read()
+    package = os.path.join(tree, ".staging", stem + ".data")
+    for path in {package, package.replace("\\", "/"), package.replace("\\", "\\\\")}:
+        data = data.replace(path, stem + ".data")
+    data = re.sub(r"(?m)^// (?:end )?include: (?:[A-Za-z]:[\\/]|/).*\n?", "", data)
+    with open(js, "w", encoding="utf-8", newline="\n") as f:
+        f.write(data)
+
+
 def link_stamp(objs, headless):
     """The savestate build fingerprint (src/os/savestate.c refuses a state
     from any other build): a hash of everything the link consumes."""
@@ -381,20 +433,33 @@ def main():
         return 1
     if args.configure_aurora:
         configure_aurora(args.j)
-    if not args.headless and not os.path.exists(os.path.join(AURORA_BUILD, "libaurora_core.a")):
-        print(f"[FATAL] wasm Aurora not built at {AURORA_BUILD}")
-        return 1
+    if not args.headless:
+        archive = os.path.join(AURORA_BUILD, "libaurora_core.a")
+        if not os.path.isfile(archive):
+            print(f"[FATAL] wasm Aurora not built at {AURORA_BUILD}. "
+                  "Run python tools/build_wasm.py --configure-aurora.")
+            return 1
+        try:
+            exposed = check_aurora_profiler_exports(archive)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"[FATAL] could not inspect wasm Aurora profiler exports: {exc}")
+            return 1
+        if exposed:
+            print(f"[FATAL] wasm Aurora archive exposes profiler hooks ({', '.join(exposed)}). "
+                  "Run python tools/build_wasm.py --configure-aurora.")
+            return 1
 
     mode = "headless" if args.headless else "web"
     tree = os.path.join(WASM_DIR, mode)
+    msl_override = os.path.join(tree, "msl_override")
     obj_dir = os.path.join(tree, f"obj-{args.configuration}")
     os.makedirs(obj_dir, exist_ok=True)
 
     b.patch_headers(dst_root=os.path.join(tree, "patched_include"))
-    b.patch_msl_override(dst_dir=os.path.join(tree, "msl_override"),
+    b.patch_msl_override(dst_dir=msl_override,
                          find_real=_emscripten_libc_dir,
                          libc_desc="the Emscripten sysroot/clang-resource headers")
-    _guard_musl_math(os.path.join(tree, "msl_override"))
+    _guard_musl_math(msl_override)
     b.patch_abi_struct_headers(dst_root=os.path.join(tree, "patched_include"),
                                extra_patches=b.ANDROID_HEADER_CONTENT_PATCHES)
     b.apply_patches.apply_all(decomp_root=b.DECOMP)
@@ -411,6 +476,10 @@ def main():
     def flags_for(flavor, src=""):
         if flavor.startswith("aurora"):  # aurora / aurora_cpp_rmlui
             return (a_cxx if src.endswith(".cpp") else a_c) + extra
+        if flavor == "rel_cpp":
+            return b.rel_cpp_flags(base, msl_override=msl_override) + extra
+        if flavor == "headless_math":
+            return b.headless_math_flags(base) + extra
         return base + extra
 
     objs, failures, compiled, skipped = [], [], 0, 0
@@ -455,7 +524,8 @@ def main():
     rsp = os.path.join(obj_dir, "link.rsp")
     with open(rsp, "w", encoding="utf-8") as f:
         f.write("\n".join(o.replace("\\", "/") for o in objs + [stamp_obj]))
-    link_driver = EMCC if args.headless else EMXX
+    has_rel_cpp = any(unit[3] == "rel_cpp" for unit in units)
+    link_driver = EMCC if args.headless and not has_rel_cpp else EMXX
     extra_items = [] if args.headless else aurora_link_items() + PORT_FLAGS
     lflags = link_flags(args.configuration, args.headless)
     link_map = os.path.join(obj_dir, "link.map")
@@ -473,6 +543,9 @@ def main():
     mismatches = proc.stderr.count("function signature mismatch")
     print(proc.stderr[-4000:])
     print(f"Link log: {link_log} ({mismatches} signature mismatch warning(s))")
+    if re.search(r"wasm_sigfix: .*; unresolved:", proc.stderr):
+        print("WebAssembly has unresolved signature adapters")
+        return 1
     if proc.returncode != 0:
         print("LINK FAILED")
         return 1
@@ -497,6 +570,8 @@ def main():
     b.patch_state_ranges(os.path.join(tree, stem + ".wasm"), state_layout)
     print(f"Savestate layout: {len(state_layout)} game data range(s)")
     if not args.headless:
+        if args.configuration == "release":
+            finalize_web_player(tree, stem)
         for name in ("index.html", "manifest.webmanifest", "sw.js"):
             shutil.copy2(os.path.join(NATIVE_ROOT, "packaging", "pwa", name), os.path.join(tree, name))
         shutil.copytree(os.path.join(NATIVE_ROOT, "packaging", "pwa", "icons"), os.path.join(tree, "icons"),

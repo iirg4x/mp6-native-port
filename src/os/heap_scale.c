@@ -29,6 +29,7 @@
  * restorable .data) and the captured arena extent travels in the file
  * header, so the restored world stays self-consistent on its own terms.
  */
+#include "mp6_build.h"
 #include "mp6_heap_scale.h"
 #include "mp6_enhancements.h"
 
@@ -47,20 +48,6 @@ unsigned int mp6_heap_scale_active(void)
 {
     if (g_scale == 0u) {
         g_scale = mp6_heap_scale_clamp((long)mp6_enh_heap_scale());
-        if (g_scale != MP6_HEAP_SCALE_RETAIL) {
-            /* Announced only when the enhancement is ON. Retail stays
-             * silent so the headless boot log the log-diff gate compares
-             * (docs/TESTING.md gate 2) is byte-unchanged with the
-             * enhancement off. */
-            printf("[BOOT] heap scale: x%u -- HuMem fixed capacities %u MB, arena %u MB "
-                   "(retail: x1, %u MB, %u MB)\n",
-                   g_scale,
-                   (MP6_HEAP_RETAIL_FIXED_TOTAL * g_scale) / (1024u * 1024u),
-                   mp6_heap_arena_bytes_for_scale(g_scale) / (1024u * 1024u),
-                   MP6_HEAP_RETAIL_FIXED_TOTAL / (1024u * 1024u),
-                   MP6_ARENA_RETAIL_BYTES / (1024u * 1024u));
-            fflush(stdout);
-        }
     }
     return g_scale;
 }

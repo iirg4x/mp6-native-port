@@ -1,0 +1,11 @@
+--- a/include/REL/m673DLL/fade_overlay.h
++++ b/include/REL/m673DLL/fade_overlay.h
+@@ -4,0 +5 @@
++#include "REL/m673DLL/position_table.h"
+@@ -11,4 +12,2 @@
+-struct FadeOverlay : GameObject {
+-    // Holds the position read by the position table. The constructor leaves it uninitialized.
+-    Vec position;
+-    std::auto_ptr<FollowEffect> followEffect; // Owns the quad used for the fade overlay.
++struct FadeOverlay : ScenePositionSource {
++    std::unique_ptr<FollowEffect> followEffect; // Owns the quad used for the fade overlay.

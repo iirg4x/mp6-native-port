@@ -1,0 +1,4 @@
+--- a/include/REL/m653DLL/steering_work.h
++++ b/include/REL/m653DLL/steering_work.h
+@@ -23,0 +24 @@
++    MP6_REL_ALLOCATORS

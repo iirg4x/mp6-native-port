@@ -72,6 +72,18 @@ void PSMTXRotTrig(Mtx m, char axis, f32 sinA, f32 cosA)
     }
 }
 
+void PSMTXTranspose(const Mtx source, Mtx result)
+{
+    Mtx transposed = {
+        {source[0][0], source[1][0], source[2][0], 0.0f},
+        {source[0][1], source[1][1], source[2][1], 0.0f},
+        {source[0][2], source[1][2], source[2][2], 0.0f}
+    };
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 4; ++column)
+            result[row][column] = transposed[row][column];
+}
+
 void PSQUATMultiply(const Quaternion *p, const Quaternion *q, Quaternion *pq)
 {
     Quaternion out;
@@ -124,54 +136,9 @@ void PSMTXQuat(Mtx m, const Quaternion *q)
 }
 
 #ifdef MP6_HEADLESS_BUILD
-/* These SDK vector operations are supplied by Aurora in graphical builds.
- * Keep the CPU-only backend's results real, including aliased destinations.
- * C_VECReflect follows src/dolphin/mtx/vec.c's normalization sequence. */
-f32 PSVECSquareDistance(const Vec *a, const Vec *b)
-{
-    f32 x = a->x - b->x;
-    f32 y = a->y - b->y;
-    f32 z = a->z - b->z;
-    return x * x + y * y + z * z;
-}
+#include "sdk_math_aliases.inc"
 
-static void sdk_normalize(const Vec *src, Vec *dst)
-{
-    f32 scale = 1.0f / sqrtf(src->x * src->x + src->y * src->y + src->z * src->z);
-    Vec result = {src->x * scale, src->y * scale, src->z * scale};
-    *dst = result;
-}
-
-void C_VECReflect(const Vec *src, const Vec *normal, Vec *dst)
-{
-    Vec a = {-src->x, -src->y, -src->z};
-    Vec b;
-    sdk_normalize(&a, &a);
-    sdk_normalize(normal, &b);
-    f32 dot = a.x * b.x + a.y * b.y + a.z * b.z;
-    Vec result = {b.x * 2.0f * dot - a.x,
-                  b.y * 2.0f * dot - a.y,
-                  b.z * 2.0f * dot - a.z};
-    sdk_normalize(&result, dst);
-}
-
-/* Aurora supplies these three real SDK/FIFO implementations in graphical
- * builds. The null backend has no FIFO, but still needs to consume and
- * report immediate attributes so headless execution can traverse draw code
- * without pretending the calls never happened. */
-void C_QUATRotAxisRad(Quaternion *q, const Vec *axis, f32 rad)
-{
-    f32 len = sqrtf((axis->x * axis->x) + (axis->y * axis->y) +
-                    (axis->z * axis->z));
-    f32 half = rad * 0.5f;
-    f32 scale = sinf(half) / len;
-
-    q->x = axis->x * scale;
-    q->y = axis->y * scale;
-    q->z = axis->z * scale;
-    q->w = cosf(half);
-}
-
+/* The null backend consumes immediate attributes without a GX FIFO. */
 void GXNormal3f32(f32 x, f32 y, f32 z)
 {
     (void)x; (void)y; (void)z;

@@ -1,0 +1,11 @@
+--- a/src/REL/m652DLL/camera_view.cpp
++++ b/src/REL/m652DLL/camera_view.cpp
+@@ -225 +225 @@
+-    frameCount = secondsToFrames<long>(5);
++    frameCount = (60 * static_cast<long>(5));
+@@ -274 +274 @@
+-    std::vector<Sphere *> setup;
++    RelVector<Sphere *> setup;
+@@ -303 +303 @@
+-    frameCount = secondsToFrames<long>(3);
++    frameCount = (60 * static_cast<long>(3));

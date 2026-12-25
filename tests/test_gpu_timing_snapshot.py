@@ -56,7 +56,15 @@ class GpuTimingSnapshot(unittest.TestCase):
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <vector>
 #include <aurora/gpu_timing_snapshot.h>
+namespace aurora::gfx::raytracing {
+struct GpuTiming {
+  double accelerationNs, dispatchNs;
+  uint32_t measuredRays, expectedRays;
+};
+GpuTiming take_gpu_timing(uint64_t) { return {}; }
+}
 namespace aurora::webgpu::gpu_prof {
 constexpr uint32_t MaxPasses=256, QueryCount=MaxPasses*2;
 constexpr uint64_t BufferSize=QueryCount*sizeof(uint64_t);
@@ -76,7 +84,10 @@ struct Slot {
   std::array<std::array<char,64>,MaxPasses> names{};
   uint32_t count=0;
   uint64_t generation=0;
+  uint64_t captureGeneration=0;
+  uint64_t frameSeq=0;
   bool overflow=false;
+  bool capturePasses=false;
 };
 std::array<Slot,RingDepth> slots{};
 Slot* recording=nullptr;
@@ -86,7 +97,8 @@ void (*percentileHook)()=nullptr;
 uint64_t interleavedId=0;
 '''
         harness += source[source.index('struct Sample {'):source.index('std::array<Slot, RingDepth> slots;')]
-        harness += source[source.index('std::atomic<uint64_t> request{0}'):source.index('void reset_history(')]
+        harness += source[source.index('uint64_t frameCaptureRequest'):source.index('void reset_history(')]
+        harness += source[source.index('enum class Measurement'):source.index('Measurement measure(')]
         # Count invocation without changing the extracted percentile algorithm.
         harness += function(source, 'window_percentile').replace(
             'window_percentile(', 'actual_window_percentile(', 1)
@@ -102,7 +114,8 @@ double window_percentile(const std::array<double,HistorySize>& values,uint32_t c
 }
 '''
         for name in ('reset_history', 'row_for', 'emit_window_report', 'named_ao_pass',
-                     'cancel_timing_snapshot', 'publish_timing_snapshot', 'publish', 'consume', 'drain'):
+                     'cancel_timing_snapshot', 'publish_timing_snapshot', 'publish',
+                     'measure', 'capture_timing', 'consume', 'drain'):
             harness += '\n'+function(source, name)
         # Select non-Tracy shutdown explicitly, since the file contains both.
         nontracy = source[source.index('\n#else\n\n#include <algorithm>'):]
@@ -217,6 +230,7 @@ int main() {
   mapFailed=false;
   const auto nullReadback=aurora_gpu_timing_snapshot_request();
   Slot missing;
+  missing.generation=generation;
   missing.count=1;
   consume(missing);
   publish();unavailable(nullReadback);
@@ -276,6 +290,15 @@ int main() {
   assert(aurora_gpu_timing_snapshot_request()==0);
   assert(!aurora_gpu_timing_snapshot_read(10,&out) && out.requestId==0);
   assert(!aurora_gpu_timing_snapshot_read(10,nullptr));
+  AuroraGpuFrameTiming timing{};
+  uint32_t dropped=99;
+  aurora_gpu_capture_set_enabled(true);
+  aurora_gpu_capture_set_pass_intervals(true);
+  assert(aurora_gpu_capture_status()==AURORA_GPU_CAPTURE_UNSUPPORTED);
+  assert(aurora_gpu_capture_drain(&timing,1,&dropped)==0 && dropped==0);
+  AuroraGpuPassTimeline timeline{};
+  dropped=99;
+  assert(!aurora_gpu_capture_drain_frame(&timing,&timeline,&dropped) && dropped==0);
 }
 ''')
 

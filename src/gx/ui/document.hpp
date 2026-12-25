@@ -56,6 +56,9 @@ public:
     {
         return mClosed;
     }
+    // Hidden parents can be restored when their child dialog closes. A
+    // preloaded window that has not been opened is not a return target.
+    virtual bool can_resume() const { return !closed() && !pending_close(); }
 
 protected:
     virtual bool handle_nav_command(Rml::Event &event, NavCommand cmd);

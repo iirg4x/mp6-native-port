@@ -1,0 +1,9 @@
+--- a/include/dolphin/math.h
++++ b/include/dolphin/math.h
+@@ -2,0 +3,4 @@
++
++#ifndef __MWERKS__
++#include <math.h>
++#else
+@@ -89,0 +94 @@
++#endif /* _DOLPHIN_MATH */

@@ -1,0 +1,13 @@
+--- a/src/REL/m660dll/stage_setup.c
++++ b/src/REL/m660dll/stage_setup.c
+@@ -17,0 +18 @@
++#include "mp6_widescreen.h"
+@@ -424,0 +426,8 @@
++    /* Widescreen: a Boo fades in as it crosses the native 4:3 edge instead of
++     * showing early in the margins (view only). Its face and its shadow-casting
++     * copy fade with its body card. */
++    for (entryIndex = 0; entryIndex < 9; entryIndex++) {
++        mp6_widescreen_native_fade(lbl_1_bss_60C[entryIndex + 45].modelId, 1, 0.65f * radii[entryIndex]);
++        mp6_widescreen_native_fade_follow(lbl_1_bss_60C[entryIndex + 54].modelId, lbl_1_bss_60C[entryIndex + 45].modelId);
++        mp6_widescreen_native_fade_follow(lbl_1_bss_60C[entryIndex + 63].modelId, lbl_1_bss_60C[entryIndex + 45].modelId);
++    }

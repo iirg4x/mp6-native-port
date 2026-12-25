@@ -1,0 +1,11 @@
+--- a/src/REL/mikeactdll/model_hook_setup.c
++++ b/src/REL/mikeactdll/model_hook_setup.c
+@@ -57 +57 @@
+-MGACTOR_PARAM lbl_1_data_478 = { 2.0f, 50.0f, 10, 5, fn_1_D974, 0xA0, (int)fn_1_D990, 0 };
++MGACTOR_PARAM lbl_1_data_478 = { 2.0f, 50.0f, 10, 5, fn_1_D974, 0xA0, (intptr_t)fn_1_D990, 0 };
+@@ -71 +71 @@
+-    object->data = HuMemDirectMallocNum(HEAP_HEAP, 0x1C, 0x10000000);
++    object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(MikeActWorldContext), 0x10000000);
+@@ -73 +73 @@
+-    memset(lbl_1_bss_F0, 0, 0x1CU);
++    memset(lbl_1_bss_F0, 0, sizeof(MikeActWorldContext));

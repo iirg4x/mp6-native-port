@@ -17,7 +17,7 @@ def patched(unit):
     decomp = Path(apply_patches.require_pinned_decomp())
     rel = f"src/REL/{MODULE}/{unit}.c"
     source = (decomp / rel).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (rel + ".patch")
+    patch = ROOT / "compat/decomp" / (rel.replace('/', '__') + ".patch")
     if patch.exists():
         source = apply_patches.apply_unified_diff(source, patch.read_text(encoding="utf-8"), rel)
     return apply_patches.with_rel_state(source, rel)
@@ -41,7 +41,7 @@ class M662NativeABI(unittest.TestCase):
         game = patched("game")
         puzzle = patched("puzzle")
         ending = patched("ending")
-        header = (ROOT / "include/mp6_m662_native.h").read_text(encoding="utf-8")
+        header = (self.decomp / "include/REL/m662dll/game.h").read_text(encoding="utf-8")
 
         self.assertIn('#include "mp6_m662_native.h"', main)
         self.assertIn('#include "mp6_m662_native.h"', game)
@@ -61,7 +61,7 @@ class M662NativeABI(unittest.TestCase):
             self.assertEqual(game.count(f"X({name})"), 1, name)
         for name in ("lbl_1_data_448", "lbl_1_data_4E8"):
             self.assertEqual(puzzle.count(f"X({name})"), 1, name)
-        self.assertIn("sizeof(M662ParticleParameters)", main)
+        self.assertIn("sizeof(ParticleParameters)", main)
         self.assertIn("sizeof(*particle->data)", main)
         self.assertRegex(
             header,

@@ -1,0 +1,4 @@
+--- a/include/REL/m672DLL/spinner.h
++++ b/include/REL/m672DLL/spinner.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS

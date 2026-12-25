@@ -1,0 +1,184 @@
+--- a/src/REL/m617dll/sequence.c
++++ b/src/REL/m617dll/sequence.c
+@@ -2,3 +2,1 @@
+-#define HuAudFXPlayVolPan M617UnusedHuAudFXPlayVolPanPrototype
+-#define fn_80060F14 M617UnusedCharModelVoicePanSetPrototype
+-#define fn_80060F40 M617UnusedCharModelVoiceVolSetPrototype
++#include <math.h>
+@@ -6,1 +4,1 @@
+-#include <math.h>
++#include <stdio.h>
+@@ -36,6 +34,1 @@
+-#undef HuAudFXPlayVolPan
+-#undef fn_80060F14
+-#undef fn_80060F40
+-
+-void fn_80060F14();
+-void fn_80060F40();
++
+@@ -84,0 +78,1 @@
++s16 fn_1_A3BC(void);
+@@ -90,0 +85,1 @@
++s16 fn_1_A3FC(void);
+@@ -96,0 +92,1 @@
++int fn_1_5C3C(void);
+@@ -102,0 +99,1 @@
++s32 fn_1_D3CC(void);
+@@ -108,0 +106,1 @@
++s16 fn_1_D424(void);
+@@ -114,0 +113,1 @@
++s32 fn_1_D474(void);
+@@ -120,0 +120,1 @@
++s32 fn_1_D6B0(void);
+@@ -126,0 +127,1 @@
++s32 fn_1_D6D4(void);
+@@ -597,1 +597,0 @@
+-extern int printf();
+@@ -712,138 +712,7 @@
+-/* Model inspection controls use this to change the selected model and show its transform. */
+-void fn_1_30B4(s16 controller, s16 minimum, s16 maximum)
+-{
+-    s16 player;
+-
+-    if (lbl_802BFFEC[controller] > 50) {
+-        if (lbl_802C0008[controller] & PAD_BUTTON_X) {
+-            lbl_1_bss_9C8.selection++;
+-        }
+-        if (lbl_802C0008[controller] & PAD_BUTTON_Y) {
+-            lbl_1_bss_9C8.selection--;
+-        }
+-    }
+-
+-    if (lbl_1_bss_9C8.selection < minimum) {
+-        lbl_1_bss_9C8.selection = maximum;
+-    }
+-    if (lbl_1_bss_9C8.selection > maximum) {
+-        lbl_1_bss_9C8.selection = minimum;
+-    }
+-
+-    for (player = minimum; player <= maximum; player++) {
+-        fn_80026CBC(lbl_1_bss_E88[player].modelId, 1.0f);
+-    }
+-    fn_80026CBC(lbl_1_bss_E88[lbl_1_bss_9C8.selection].modelId, 0.5f);
+-    fn_1_33C0(controller, lbl_1_bss_9C8.selection);
+-
+-    if ((lbl_802C0008[controller] & PAD_BUTTON_X) && (lbl_802C0008[controller] & PAD_BUTTON_Y)) {
+-        for (player = minimum; player <= maximum; player++) {
+-            if (player >= 0 && player <= 1) {
+-                printf("OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f\n", player,
+-                       lbl_1_bss_AB0[player].position.x,
+-                       lbl_1_bss_AB0[player].position.y,
+-                       lbl_1_bss_AB0[player].position.z,
+-                       lbl_1_bss_AB0[player].rotation.y);
+-            } else {
+-                printf("{{%.1ff,%.1ff,%.1ff},{0.0f,%.1ff,0.0f}},\n", player,
+-                       lbl_1_bss_E88[player].position.x,
+-                       lbl_1_bss_E88[player].position.y,
+-                       lbl_1_bss_E88[player].position.z,
+-                        lbl_1_bss_E88[player].rotation.y);
+-            }
+-        }
+-    }
+-}
+-
+-/* fn_1_30B4 calls this to move or rotate the selected participant or scene model. */
+-void fn_1_33C0(s16 padIndex, s16 selectedModelIndex)
+-{
+-    /* Indices 0 and 1 use the participant transform records. */
+-    if (selectedModelIndex >= 0 && selectedModelIndex <= 1) {
+-        if ((lbl_802C0000[padIndex] & PAD_BUTTON_X) != 0) {
+-            if (lbl_802BFFFC[padIndex] > 10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[padIndex] < -10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[padIndex] > 10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[padIndex] < -10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.z += 5.0f;
+-            }
+-        } else if ((lbl_802C0008[padIndex] & PAD_BUTTON_X) != 0) {
+-            if (lbl_802BFFFC[padIndex] > 10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[padIndex] < -10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[padIndex] > 10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[padIndex] < -10) {
+-                lbl_1_bss_AB0[selectedModelIndex].position.z += 5.0f;
+-            }
+-        }
+-        if ((lbl_802C0008[padIndex] & PAD_BUTTON_A) != 0) {
+-            lbl_1_bss_AB0[selectedModelIndex].rotation.y += 90.0f;
+-        }
+-        if ((lbl_802C0008[padIndex] & PAD_BUTTON_B) != 0) {
+-            lbl_1_bss_AB0[selectedModelIndex].rotation.y -= 90.0f;
+-        }
+-        print8(25, 156, 1.5f,
+-            "OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-            selectedModelIndex,
+-            lbl_1_bss_AB0[selectedModelIndex].position.x,
+-            lbl_1_bss_AB0[selectedModelIndex].position.y,
+-            lbl_1_bss_AB0[selectedModelIndex].position.z,
+-            lbl_1_bss_AB0[selectedModelIndex].rotation.y);
+-        return;
+-    }
+-
+-    /* Holding X moves the selected scene model along X and Z. */
+-    if ((lbl_802C0000[padIndex] & PAD_BUTTON_X) != 0) {
+-        if (lbl_802BFFFC[padIndex] > 10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.x += 5.0f;
+-        }
+-        if (lbl_802BFFFC[padIndex] < -10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.x -= 5.0f;
+-        }
+-        if (lbl_802BFFF8[padIndex] > 10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.z -= 5.0f;
+-        }
+-        if (lbl_802BFFF8[padIndex] < -10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.z += 5.0f;
+-        }
+-    } else if ((lbl_802C0008[padIndex] & PAD_BUTTON_X) != 0) {
+-        if (lbl_802BFFFC[padIndex] > 10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.x += 5.0f;
+-        }
+-        if (lbl_802BFFFC[padIndex] < -10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.x -= 5.0f;
+-        }
+-        if (lbl_802BFFF8[padIndex] > 10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.z -= 5.0f;
+-        }
+-        if (lbl_802BFFF8[padIndex] < -10) {
+-            lbl_1_bss_E88[selectedModelIndex].position.z += 5.0f;
+-        }
+-    }
+-    if ((lbl_802C0008[padIndex] & PAD_BUTTON_A) != 0) {
+-        lbl_1_bss_E88[selectedModelIndex].rotation.y += 90.0f;
+-    }
+-    if ((lbl_802C0008[padIndex] & PAD_BUTTON_B) != 0) {
+-        lbl_1_bss_E88[selectedModelIndex].rotation.y -= 90.0f;
+-    }
+-    print8(25, 156, 1.5f,
+-        "    OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-        selectedModelIndex,
+-        lbl_1_bss_E88[selectedModelIndex].position.x,
+-            lbl_1_bss_E88[selectedModelIndex].position.y,
+-        lbl_1_bss_E88[selectedModelIndex].position.z,
+-         lbl_1_bss_E88[selectedModelIndex].rotation.y);
+-}
+-
+-extern int printf(const char *format, s32 modelId, s32 lightId);
++
++#undef PLAYER_STATE
++
++#undef MODEL_STATE
++
++s32 frandmod(s32 maximum);
++
+@@ -881,1 +749,0 @@
+-        printf("ModelIntoLLight False model:%d light:%d\n", (s16) modelId, (s16) lightId);

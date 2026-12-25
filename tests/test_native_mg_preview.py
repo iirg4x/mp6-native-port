@@ -36,7 +36,7 @@ GLOBALS = (
 
 def patched(decomp, relative):
     source = (decomp / relative).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (relative + ".patch")
+    patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
     return apply_patches.apply_unified_diff(source, patch.read_text(encoding="utf-8"), relative)
 
 
@@ -51,7 +51,7 @@ class NativeMinigamePreviews(unittest.TestCase):
         decomp = Path(apply_patches.require_pinned_decomp())
         modules = (
             ("battle", "src/REL/mgmbattledll/preview.c"),
-            ("bingo", "src/REL/mgmbingodll/text_00000.c"),
+            ("bingo", "src/REL/mgmbingodll/movie.c"),
         )
         bodies = []
         for prefix, relative in modules:

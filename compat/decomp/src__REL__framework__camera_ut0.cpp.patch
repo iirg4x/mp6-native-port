@@ -1,0 +1,27 @@
+--- a/src/REL/framework/camera_ut0.cpp
++++ b/src/REL/framework/camera_ut0.cpp
+@@ -34,2 +34,2 @@
+-    std::vector<Vec> centers;  // Accepted sphere centers, rotated into camera axes.
+-    std::vector<f32> radii;    // Radius of each accepted center.
++    RelVector<Vec> centers;  // Accepted sphere centers, rotated into camera axes.
++    RelVector<f32> radii;    // Radius of each accepted center.
+@@ -51,2 +51,2 @@
+-    void fit(CameraFrame *pose, CameraPerspective *perspective, std::vector<Sphere *> *spheres);
+-    s32 collect(CameraFrame *pose, std::vector<Sphere *> *spheres);
++    void fit(CameraFrame *pose, CameraPerspective *perspective, RelVector<Sphere *> *spheres);
++    s32 collect(CameraFrame *pose, RelVector<Sphere *> *spheres);
+@@ -60 +60 @@
+-                       std::vector<Sphere *> *spheres)
++                       RelVector<Sphere *> *spheres)
+@@ -69 +69 @@
+-                       std::vector<Sphere *> *spheres)
++                       RelVector<Sphere *> *spheres)
+@@ -79 +79 @@
+-s32 CameraFitter::collect(CameraFrame *pose, std::vector<Sphere *> *spheres)
++s32 CameraFitter::collect(CameraFrame *pose, RelVector<Sphere *> *spheres)
+@@ -103 +103 @@
+-        PSMTXMultVecArraySR(view, centers.begin(), centers.begin(), sphereCount);
++        PSMTXMultVecArraySR(view, centers.data(), centers.data(), sphereCount);
+@@ -105 +105 @@
+-        PSMTXMultVecSR(view, centers.begin(), centers.begin());
++        PSMTXMultVecSR(view, centers.data(), centers.data());

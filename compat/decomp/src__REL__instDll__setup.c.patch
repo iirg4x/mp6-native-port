@@ -1,0 +1,52 @@
+--- a/src/REL/instDll/setup.c
++++ b/src/REL/instDll/setup.c
+@@ -2,0 +3 @@
++#include "mp6_widescreen.h"
+@@ -577,2 +578,2 @@
+-        HuWinPosSet(ctrlWinId[0], 1000, 0);
+-        HuWinPosSet(instWinId[0], 1000, 0);
++        HuWinPosSet(ctrlWinId[0], 1000+mp6_widescreen_half_width_delta(), 0);
++        HuWinPosSet(instWinId[0], 1000+mp6_widescreen_half_width_delta(), 0);
+@@ -584 +585 @@
+-            HuWinPosSet(ctrlWinId[0], ((1-sin(M_PI*((i/20.0)*90)/180.0))*400)+ctrlPos.x, ctrlPos.y);
++            HuWinPosSet(ctrlWinId[0], ((1-sin(M_PI*((i/20.0)*90)/180.0))*(400+mp6_widescreen_half_width_delta()))+ctrlPos.x, ctrlPos.y);
+@@ -606,2 +607,2 @@
+-                HuWinPosSet(ctrlWinId[1], 1000, 0);
+-                HuWinPosSet(instWinId[1], 1000, 0);
++                HuWinPosSet(ctrlWinId[1], 1000+mp6_widescreen_half_width_delta(), 0);
++                HuWinPosSet(instWinId[1], 1000+mp6_widescreen_half_width_delta(), 0);
+@@ -753 +754 @@
+-        HuWinPosSet(ctrlWinId[0], ((1-cos(M_PI*((i/10.0)*90)/180.0))*400)+ctrlPos.x, ctrlPos.y);
++        HuWinPosSet(ctrlWinId[0], ((1-cos(M_PI*((i/10.0)*90)/180.0))*(400+mp6_widescreen_half_width_delta()))+ctrlPos.x, ctrlPos.y);
+@@ -759,0 +761,21 @@
++}
++
++/* Widescreen: the host that steps aside on a Day/Night switch rests just
++ * past the 4:3 edge. Keep it as far past the widened edge, so the wider
++ * view keeps it off screen too; t eases the push in or out with the swap. */
++static void mp6_inst_host_offstage(HU3D_MODELID model, HuVecF *pos, float t)
++{
++    HuVecF rest = lbl_1_data_70C;
++    float point[3];
++    float offset[3];
++
++    rest.x -= 200.0f;
++    point[0] = rest.x;
++    point[1] = rest.y;
++    point[2] = rest.z;
++    if (!mp6_widescreen_offstage_offset(Hu3DData[model].cameraBit, point, offset)) {
++        return;
++    }
++    pos->x += offset[0] * t;
++    pos->y += offset[1] * t;
++    pos->z += offset[2] * t;
+@@ -776 +798 @@
+-    mode = (s32)process->property;
++    mode = (s32)(intptr_t)process->property;
+@@ -842,0 +865,4 @@
++            /* Widescreen: the host leaving eases out past the widened edge
++             * and the one arriving eases in from there. */
++            mp6_inst_host_offstage(lbl_1_bss_6AA[0], &posA, mode == 0 ? t : 1.0f - t);
++            mp6_inst_host_offstage(lbl_1_bss_6AA[4], &posB, mode == 0 ? 1.0f - t : t);
+@@ -1020,0 +1047 @@
++

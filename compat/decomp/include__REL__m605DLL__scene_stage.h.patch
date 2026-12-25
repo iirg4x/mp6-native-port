@@ -1,0 +1,5 @@
+--- a/include/REL/m605DLL/scene_stage.h
++++ b/include/REL/m605DLL/scene_stage.h
+@@ -22 +22 @@
+-    std::auto_ptr<SceneShadow> shadow;
++    std::unique_ptr<SceneShadow> shadow;

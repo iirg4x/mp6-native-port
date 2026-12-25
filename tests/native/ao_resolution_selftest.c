@@ -1,3 +1,4 @@
+#undef override /* The renderer builds this header without the decomp SDK macro. */
 #include "mp6_ao_resolution.h"
 #include <assert.h>
 int main(void)

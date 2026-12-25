@@ -12,7 +12,7 @@ from tools import apply_patches, build  # noqa: E402
 
 def patched(relative):
     original = (Path(build.DECOMP) / relative).read_text(encoding="utf-8")
-    patch = ROOT / "compat" / "decomp" / (relative + ".patch")
+    patch = ROOT / "compat" / "decomp" / (relative.replace('/', '__') + ".patch")
     if patch.exists():
         original = apply_patches.apply_unified_diff(
             original, patch.read_text(encoding="utf-8"), label=relative
@@ -30,6 +30,8 @@ class AoTitleScopeTests(unittest.TestCase):
         self.assertIn("mp6_ao_camera_exclude(Hu3DCameraNo);", hook)
         self.assertNotIn("Hu3DLayerHookSet", hook)
         self.assertNotIn("Hu3DCameraLayerHookSet", hook)
+        self.assertNotIn("fn_80025918", hook)
+        self.assertNotIn("fn_8002583C", hook)
 
         title_start = source.index("s32 BootTitleExec(s32 firstRun)\n{")
         title_end = source.index("void *NintendoDataDecode", title_start)
@@ -47,7 +49,7 @@ class AoTitleScopeTests(unittest.TestCase):
         wipe = boot.index("WipeCreate(WIPE_MODE_OUT, WIPE_TYPE_NORMAL, 60)")
         reset = boot.index("Hu3DCameraLayerHookReset(1, 0)")
         self.assertGreater(reset, wipe)
-        self.assertLess(reset, boot.index("HuDataGetAsyncStat", reset))
+        self.assertLess(reset, boot.index("fn_80008270", reset))
 
     def test_opening_replaces_title_hook_and_cleans_all_models(self):
         source = patched("src/REL/bootDll/opening.c")
@@ -57,13 +59,13 @@ class AoTitleScopeTests(unittest.TestCase):
             )
         ]
         self.assertIn(
-            "Hu3DCameraLayerHookSet(OPENING_CAMERA_BIT, 0, PreDrawHook);",
+            "fn_8002583C(OPENING_CAMERA_BIT, 0, PreDrawHook);",
             opening,
         )
-        self.assertIn("Hu3DCameraLayerHookReset(OPENING_CAMERA_BIT, 0);", opening)
-        self.assertIn("Hu3DCameraLayerHookReset(OPENING_CAMERA_BIT, 8);", opening)
+        self.assertIn("fn_800258A8(OPENING_CAMERA_BIT, 0);", opening)
+        self.assertIn("fn_800258A8(OPENING_CAMERA_BIT, 8);", opening)
         self.assertIn("for (j = 0; j < 8; j++)", opening)
-        self.assertIn("Hu3DModelAttrSet(OpeningMdlId[j], HU3D_ATTR_DISPOFF);", opening)
+        self.assertIn("fn_800269E8(OpeningMdlId[j], (1 << 0));", opening)
 
 
 if __name__ == "__main__":

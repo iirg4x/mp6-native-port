@@ -1,0 +1,5 @@
+--- a/include/REL/m673DLL/rising_particles.h
++++ b/include/REL/m673DLL/rising_particles.h
+@@ -29 +29 @@
+-    std::vector<EmitterParticle> particles; // Particle records updated and drawn by the group.
++    RelVector<EmitterParticle> particles; // Particle records updated and drawn by the group.

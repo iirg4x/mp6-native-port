@@ -1,0 +1,30 @@
+--- a/src/board/opening.c
++++ b/src/board/opening.c
+@@ -34,0 +35,3 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
++
++#include "mp6_build.h"
+@@ -38,1 +41,1 @@
+-extern s16 mbMasuFind_TypeListGet2(s16 id, s16 type, BOOL hookF, BOOL dispF, s16 *list);
++extern int mbMasuFind_TypeListGet2(s16 id, s16 type, BOOL hookF, BOOL dispF, s16 *list);
+@@ -42,1 +45,1 @@
+-extern MBMODELID mbGuideModelGet(OMOBJ *obj);
++extern int mbGuideModelGet(OMOBJ *obj);
+@@ -169,1 +172,3 @@
+-typedef float (*OPENINGCURVEEVALFUNC)();
++/* Native ABI: preserve float arguments and full-width callback pointers. */
++typedef float (*OPENINGCURVEEVALFUNC)(HuVecF *a, HuVecF *b, HuVecF *c,
++    HuVecF *d, float t);
+@@ -791,1 +796,2 @@
+-                if (!lbl_80265750[playerNo].comF
++                /* [MP6] Quick Party: skip the solo board guide as START would. */
++                if (mp6_quick_play_scene() || (!lbl_80265750[playerNo].comF
+@@ -793,1 +799,1 @@
+-                        & PAD_BUTTON_START)) {
++                        & PAD_BUTTON_START))) {
+@@ -961,1 +967,1 @@
+-            distance = OpeningCurveLength((OPENINGCURVEEVALFUNC)(u32)OpeningCurveEval,
++            distance = OpeningCurveLength(OpeningCurveEval,
+@@ -973,1 +979,1 @@
+-            t = OpeningCurveNewton((OPENINGCURVEEVALFUNC)(u32)OpeningCurveEval,
++            t = OpeningCurveNewton(OpeningCurveEval,

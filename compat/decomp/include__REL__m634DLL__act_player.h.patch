@@ -1,0 +1,10 @@
+--- a/include/REL/m634DLL/act_player.h
++++ b/include/REL/m634DLL/act_player.h
+@@ -147,2 +147,2 @@
+-    std::vector<GXColor> firstColors;
+-    std::vector<GXColor> secondColors;
++    RelVector<GXColor> firstColors;
++    RelVector<GXColor> secondColors;
+@@ -172 +172 @@
+-    std::vector<HU3D_MOTIONID> m_motion_id;
++    RelVector<HU3D_MOTIONID> m_motion_id;

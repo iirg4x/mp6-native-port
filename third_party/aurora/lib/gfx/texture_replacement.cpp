@@ -89,12 +89,20 @@ std::mutex s_registryMutex;
 absl::flat_hash_map<aurora::texture::ReplacementKey, std::vector<ReplacementEntry>, ReplacementKeyHash> s_entriesByKey;
 absl::flat_hash_map<aurora::texture::ReplacementKey, SelectedCache, ReplacementKeyHash> s_cacheByKey;
 absl::flat_hash_set<uint64_t> s_failedIds;
+#ifndef AURORA_PLAYER_BUILD
 absl::flat_hash_set<aurora::texture::TextureSourceKey, SourceKeyHash> s_reportedMisses;
+#endif
 std::list<aurora::texture::ReplacementKey> s_replacementLru;
 uint64_t s_replacementCacheBytes = 0;
 uint64_t s_nextRegistrationId = 1;
 uint64_t s_nextSequence = 1;
 uint32_t s_sourceEntryCount = 0;
+
+#ifdef AURORA_PLAYER_BUILD
+constexpr bool texture_dump_enabled() noexcept { return false; }
+#else
+bool texture_dump_enabled() noexcept { return aurora::g_config.allowTextureDumps; }
+#endif
 
 unsigned char ascii_lower(unsigned char ch) noexcept {
   if (ch >= 'A' && ch <= 'Z') {
@@ -377,6 +385,7 @@ std::string format_replacement_filename(const aurora::texture::TextureSourceKey&
   return fmt::format("tex1_{}x{}_{:016x}_{}.dds", key.width, key.height, key.textureHash, key.format);
 }
 
+#ifndef AURORA_PLAYER_BUILD
 std::string format_source_key_for_log(const aurora::texture::TextureSourceKey& key) {
   const auto textureHash =
       key.textureHash == kReplacementWildcardTextureHash ? std::string{"$"} : fmt::format("{:016x}", key.textureHash);
@@ -388,6 +397,7 @@ std::string format_source_key_for_log(const aurora::texture::TextureSourceKey& k
       key.tlutHash == kReplacementWildcardTlutHash ? std::string{"$"} : fmt::format("{:016x}", key.tlutHash);
   return fmt::format("{}x{} tex={} tlut={} fmt={}", key.width, key.height, textureHash, tlutHash, key.format);
 }
+#endif
 
 std::optional<aurora::gfx::ConvertedTexture> load_texture_file(const std::filesystem::path& path) {
   if (iequals_ascii(fs_path_to_string(path.extension()), ".png")) {
@@ -919,6 +929,7 @@ find_replacement_for_key_locked(const aurora::texture::ReplacementKey& key) noex
   return handle;
 }
 
+#ifndef AURORA_PLAYER_BUILD
 bool dump_editable_texture_dds(const aurora::texture::TextureSourceKey& key, const GXTexObj_& obj) noexcept {
   const aurora::ArrayRef texData{static_cast<const uint8_t*>(obj.data), UINT32_MAX};
   const uint32_t texWidth = obj.width();
@@ -997,12 +1008,15 @@ bool report_missing_key(const aurora::texture::TextureSourceKey& key, const GXTe
   }
   return true;
 }
+#endif
 
 void clear_replacement_runtime_state_locked() noexcept {
   s_entriesByKey.clear();
   s_cacheByKey.clear();
   s_failedIds.clear();
+#ifndef AURORA_PLAYER_BUILD
   s_reportedMisses.clear();
+#endif
   s_replacementLru.clear();
   s_replacementCacheBytes = 0;
   s_sourceEntryCount = 0;
@@ -1177,9 +1191,11 @@ ReplacementGroup load_replacement_directory(const std::filesystem::path& root, R
   }
 
   const auto dumpRoot = std::filesystem::path{reinterpret_cast<const char8_t*>(g_config.cachePath)} / "texture_dumps";
+#ifndef AURORA_PLAYER_BUILD
   if (g_config.allowTextureDumps && !ensure_directory(dumpRoot)) {
     return group;
   }
+#endif
 
   std::vector<ReplacementCandidate> candidates;
   std::error_code ec;
@@ -1258,10 +1274,12 @@ std::optional<TextureHandle> find_source_replacement_locked(const GXTexObj_& obj
                                                             const texture::TextureSourceKey& sourceKey) noexcept {
   const auto replacementKey = find_source_replacement_key_locked(sourceKey);
   if (!replacementKey.has_value()) {
+#ifndef AURORA_PLAYER_BUILD
     const bool alwaysReportMissingKey = false; // Enable for debugging
     if (g_config.allowTextureDumps || alwaysReportMissingKey) {
       report_missing_key(sourceKey, obj);
     }
+#endif
     return std::nullopt;
   }
 
@@ -1272,7 +1290,7 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj) noexcept {
   ZoneScoped;
 
   std::lock_guard lk(s_registryMutex);
-  if (s_entriesByKey.empty() && !g_config.allowTextureDumps) {
+  if (s_entriesByKey.empty() && !texture_dump_enabled()) {
     return std::nullopt;
   }
 
@@ -1283,7 +1301,7 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj) noexcept {
     }
   }
 
-  if (s_sourceEntryCount == 0 && !g_config.allowTextureDumps) {
+  if (s_sourceEntryCount == 0 && !texture_dump_enabled()) {
     return std::nullopt;
   }
 
@@ -1295,7 +1313,7 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj, const GXTlut
   ZoneScoped;
 
   std::lock_guard lk(s_registryMutex);
-  if (s_entriesByKey.empty() && !g_config.allowTextureDumps) {
+  if (s_entriesByKey.empty() && !texture_dump_enabled()) {
     return std::nullopt;
   }
 
@@ -1306,7 +1324,7 @@ std::optional<TextureHandle> find_replacement(const GXTexObj_& obj, const GXTlut
     }
   }
 
-  if (s_sourceEntryCount == 0 && !g_config.allowTextureDumps) {
+  if (s_sourceEntryCount == 0 && !texture_dump_enabled()) {
     return std::nullopt;
   }
 

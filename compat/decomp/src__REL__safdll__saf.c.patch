@@ -1,0 +1,249 @@
+--- a/src/REL/safdll/saf.c
++++ b/src/REL/safdll/saf.c
+@@ -0,0 +1 @@
++#include "mp6_window.h"
+@@ -119 +120,3 @@
+-    HuLoadProcStart(fn_1_6E0);
++    /* The host has no console idle thread. Build the test scene here
++     * before waiting for the wipe, including the cars and shadow map. */
++    fn_1_6E0();
+@@ -128,2 +131,2 @@
+-        HuWinInsertMesSet(window, (u32)hundredText, 0);
+-        HuWinInsertMesSet(window, (u32)oneText, 1);
++        mp6_window_insert_text(window, hundredText, 0);
++        mp6_window_insert_text(window, oneText, 1);
+@@ -392,2 +395 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(0.0f, 0.0f);
+@@ -395,2 +397 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(1.0f, 0.0f);
+@@ -398,2 +399 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(1.0f, 1.0f);
+@@ -401,2 +401,2 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXEnd();
+@@ -416,2 +416 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(0.0f, 0.0f);
+@@ -419,2 +418 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(1.0f, 0.0f);
+@@ -422,2 +420 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(1.0f, 1.0f);
+@@ -425,2 +422,2 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXEnd();
+@@ -440,2 +437 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(0.0f, 0.0f);
+@@ -443,2 +439 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.0f;
++        GXTexCoord2f32(1.0f, 0.0f);
+@@ -446,2 +441 @@
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(1.0f, 1.0f);
+@@ -449,2 +443,2 @@
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXEnd();
+@@ -509,20 +503,9 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 200.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 200.0f;
+-    GXWGFifo.f32 = 150.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 150.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 0.0f);
++    GXPosition3f32(200.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 0.0f);
++    GXPosition3f32(200.0f, 150.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 1.0f);
++    GXPosition3f32(0.0f, 150.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 1.0f);
++    GXEnd();
+@@ -559,40 +542,17 @@
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = (200.0f + vertexOffset);
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = (200.0f + vertexOffset);
+-        GXWGFifo.f32 = (150.0f + vertexOffset);
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = (150.0f + vertexOffset);
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = -vertexOffset;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = (200.0f + vertexOffset);
+-        GXWGFifo.f32 = -vertexOffset;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = (200.0f + vertexOffset);
+-        GXWGFifo.f32 = (150.0f - vertexOffset);
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = 1.0f;
+-        GXWGFifo.f32 = vertexOffset;
+-        GXWGFifo.f32 = (150.0f - vertexOffset);
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = 1.0f;
++        GXPosition3f32(vertexOffset, vertexOffset, 0.0f);
++        GXTexCoord2f32(0.0f, 0.0f);
++        GXPosition3f32((200.0f + vertexOffset), vertexOffset, 0.0f);
++        GXTexCoord2f32(1.0f, 0.0f);
++        GXPosition3f32((200.0f + vertexOffset), (150.0f + vertexOffset), 0.0f);
++        GXTexCoord2f32(1.0f, 1.0f);
++        GXPosition3f32(vertexOffset, (150.0f + vertexOffset), 0.0f);
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXPosition3f32(vertexOffset, -vertexOffset, 0.0f);
++        GXTexCoord2f32(0.0f, 0.0f);
++        GXPosition3f32((200.0f + vertexOffset), -vertexOffset, 0.0f);
++        GXTexCoord2f32(1.0f, 0.0f);
++        GXPosition3f32((200.0f + vertexOffset), (150.0f - vertexOffset), 0.0f);
++        GXTexCoord2f32(1.0f, 1.0f);
++        GXPosition3f32(vertexOffset, (150.0f - vertexOffset), 0.0f);
++        GXTexCoord2f32(0.0f, 1.0f);
++        GXEnd();
+@@ -614,20 +574,9 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 200.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 200.0f;
+-    GXWGFifo.f32 = 150.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 150.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 0.0f);
++    GXPosition3f32(200.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 0.0f);
++    GXPosition3f32(200.0f, 150.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 1.0f);
++    GXPosition3f32(0.0f, 150.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 1.0f);
++    GXEnd();
+@@ -678,20 +627,9 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 640.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 640.0f;
+-    GXWGFifo.f32 = 480.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 480.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 0.0f);
++    GXPosition3f32(640.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 0.0f);
++    GXPosition3f32(640.0f, 480.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 1.0f);
++    GXPosition3f32(0.0f, 480.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 1.0f);
++    GXEnd();
+@@ -775,20 +713,9 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 640.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 640.0f;
+-    GXWGFifo.f32 = 480.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 480.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 0.0f);
++    GXPosition3f32(640.0f, 0.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 0.0f);
++    GXPosition3f32(640.0f, 480.0f, 0.0f);
++    GXTexCoord2f32(1.0f, 1.0f);
++    GXPosition3f32(0.0f, 480.0f, 0.0f);
++    GXTexCoord2f32(0.0f, 1.0f);
++    GXEnd();
+@@ -864 +791 @@
+-        HuMemDirectMallocNum(HEAP_HEAP, topEdgeVertexCount * 4, 0x10000000);
++        HuMemDirectMallocNum(HEAP_HEAP, topEdgeVertexCount * sizeof(*topEdgeVertices), 0x10000000);
+@@ -987,0 +915,2 @@
++
++/* mp6_saf_reset is defined with the overlay state in saf_data.c's rel_state include. */

@@ -1,13 +1,7 @@
-/* MP6 native port -- launcher state bridge.
- *
- * OUR file (not ripped): the interface between the MP6 launcher core
- * (launcher_core.cpp -- config model, mode decision, settings application,
- * disc-asset decode) and the RIPPED partyboard UI framework in this
- * directory (see docs/PARTYBOARD_PROVENANCE.md). The ripped widgets consume
- * plain getter/setter lambdas over this state where partyboard's originals
- * consumed its ConfigVar<T> registry -- our flat mp6_config.json store
- * (unchanged keys) stays the persistence layer.
- */
+/* Launcher state bridge: the interface between launcher_core.cpp (config,
+ * mode decision, settings, disc assets) and the partyboard UI widgets in this
+ * directory (docs/PARTYBOARD_PROVENANCE.md), which take getter/setter lambdas
+ * over this state. mp6_config.json stays the persistence layer. */
 #pragma once
 
 #include <cstddef>
@@ -27,28 +21,23 @@ enum Mp6AaMode {
     MP6_AA_FXAA = 2,
     MP6_AA_SSAA15 = 3,
     MP6_AA_SSAA2X = 4,
+    /* 5..23: upscalers, MP6_ENH_AA_FSR1_QUALITY..MP6_ENH_AA_FSR_ULTRA_PERFORMANCE
+     * (include/mp6_enhancements.h); launcher_core.cpp maps them onto Aurora. */
+    MP6_AA_UPSCALER_FIRST = 5,
+    MP6_AA_UPSCALER_LAST = 23,
 };
 
 struct Mp6LauncherConfig {
     int skipLauncher;       /* launcher.skip */
     int windowMode;         /* video.window_mode */
     float windowScale;      /* video.window_scale: 0 = leave alone; 1/1.5/2/3 = 640x480 * s */
-    int aspectLocked;       /* video.aspect_locked */
     int vsync;              /* video.vsync -- the BOOT state; applies LIVE when toggled */
     char backend[24];       /* video.backend (next launch) */
-    /* video.display: which attached output the window opens on. "auto" (the
-     * default) = the output with the HIGHEST REFRESH RATE; "primary" = the OS
-     * default placement, i.e. exactly the behaviour that predates this key;
-     * anything else = a case-insensitive match against SDL_GetDisplayName,
-     * degrading to "auto" with one printed line when nothing matches.
-     *
-     * This is the ONE key in this struct whose default deliberately does NOT
-     * preserve the previous behaviour. A window that opens on the OS-default
-     * primary is capped by the primary's refresh rate with vsync on, which on
-     * a machine whose primary is a 75 Hz virtual display means presents can
-     * never exceed 75/s no matter what the engine can do. Resolving an absent
-     * key to "primary" would leave every existing config in exactly that
-     * state, which is the state this key exists to fix. */
+    /* video.display: the output the window opens on. "auto" (default) = highest
+         * refresh rate; "primary" = OS placement; anything else matches
+         * SDL_GetDisplayName case-insensitively, falling back to "auto". The default
+         * deliberately changes old behaviour: with vsync a window on a 75 Hz primary
+         * can never present faster than 75/s. */
     char display[64];       /* video.display */
     /* video.window_x / video.window_y: the window's last position, in absolute
      * desktop coordinates. -1 means unset, which preserves the previous
@@ -64,70 +53,72 @@ struct Mp6LauncherConfig {
      * passes (shadow map, freecam depth-peek) are unaffected -- they render
      * at a fixed sampleCount of their own regardless of this value. */
     int aa;                  /* video.aa (Mp6AaMode) */
-    int ambientOcclusion;  /* enhancements.ambient_occlusion: Off/Subtle/Strong, live */
+    int ambientOcclusion;  /* enhancements.ambient_occlusion: Off/Subtle/Strong; RT AO fallback */
+    int bloom;             /* enhancements.bloom: Off/Subtle/Strong, live */
+    int cameraEffects;     /* enhancements.camera_effects: Mp6EnhCameraEffects, live */
+    int hdr;               /* video.hdr: HDR output where the display has it on, live */
     int showFps;            /* video.show_fps */
     int fpsCorner;          /* video.fps_corner: 0 TL, 1 TR, 2 BL, 3 BR */
     double tickHz;          /* game.tick_hz: 60 default; 0 = free-run */
     char contentRoot[1024]; /* game.content_root: "" = auto */
     int masterVolume;       /* audio.master_volume: 0..100 */
+    int musicVolume;        /* audio.music_volume: 0..100, within the master volume */
+    int sfxVolume;          /* audio.sfx_volume: 0..100, within the master volume */
     int menuMotion;         /* interface.menu_motion: decorative menu animation */
-    int unlockAll;          /* game.unlock_all: the Unlock All mod (include/mp6_unlock_all.h);
+    int unlockAll;          /* game.unlock_all: the Unlock All mod (include/mp6_mods.h);
                                default off, published live, never written into saves */
-    int quickPlay;          /* game.quick_play: the Quick Party mod (include/mp6_quick_play.h);
+    int quickPlay;          /* game.quick_play: the Quick Party mod (include/mp6_mods.h);
                                1 = off (default), 2..4 = board speed, published live */
     int microphone;         /* game.microphone: the GameCube Mic in slot B (include/mp6_mic.h);
                                default on, published live */
-    /* video.widescreen, default OFF
-     * (= today's fixed 4:3 pillarboxed behavior, byte-unchanged). ON: the
-     * window unlocks to free-resize (aspectLocked's own 4:3 window-shape
-     * constraint is skipped regardless of aspectLocked's own value -- the
-     * two are independent keys, but "locked to 4:3" and "dynamically
-     * wide" are a contradiction if both were engaged at once), and the GX
-     * render target / 3D camera aspect / 2D HUD placement all track the
-     * LIVE window aspect continuously (src/gx/aurora_bridge.c +
-     * include/mp6_widescreen.h) -- never a fixed 16:9, unlike the
-     * reference ROM hack this generalizes. */
+    /* video.widescreen, default off (4:3 pillarbox). On: the window resizes
+         * freely (ignoring the 4:3 lock) and the render target, camera aspect and
+         * HUD follow the live window aspect (aurora_bridge.c, mp6_widescreen.h). */
     int widescreen;         /* video.widescreen */
-    /* Shadow Quality (Mods tab; include/mp6_shadow_quality.h has the
-     * full contract): the real-time projected shadow map's LINEAR scale,
-     * applied at Hu3DShadowCreate time. 1 = native (byte-identical
-     * off -- the sacred contract); valid non-native values are 2/4/8/16.
-     * The tolerant load-time parser (launcher_core.cpp) maps anything else
-     * back to 1. The EFFECTIVE scale actually applied can be smaller than
-     * this if HEAP_MODEL doesn't have the headroom -- see
-     * mp6_shadow_quality_scale(); this field always stores the user's own
-     * last selection, not the clamped result, so re-selecting it after
-     * freeing memory some other way can pick up the full setting again. */
+    /* Shadow Quality (mp6_shadow_quality.h): 1 = native, or 2/4/8/16; anything
+         * else loads as 1. The applied scale may be lower if HEAP_MODEL is short;
+         * this stores the user's choice, not the clamped result. */
     int shadowQuality;      /* video.shadow_quality */
-    /* Unlocked FPS (Mods tab; include/mp6_unlocked_fps.h has the full
-     * contract): tick-decoupled presentation -- game logic stays 60Hz,
-     * extra display-rate frames replay the retained real-tick GX stream with
-     * identity-paired matrices rewritten during the tick throttle's idle window.
-     * Binary; default OFF (exact no-op: zero extra begin/end-frame pairs,
-     * present-count == tick-count). Applies live -- frame_interp.c reads
-     * the accessor every tick, no restart. MP6_UNLOCKED_FPS env wins over
-     * this when set (automation never reads the config).
-     *
-     * There is no mechanism sub-setting: the retired "FPS Smoothing Mode"
-     * row / video.fi_mode key selected an unsafe Hu3DExec re-run mode. An old config carrying
-     * video.fi_mode is ignored by the tolerant parser (launcher_core.cpp),
-     * exactly like the retired video.aspect_locked. */
+    /* Unlocked FPS (mp6_unlocked_fps.h): logic stays 60 Hz, extra frames replay
+         * the last tick's GX stream with interpolated matrices. Off is an exact
+         * no-op. Applies live; MP6_UNLOCKED_FPS wins when set. The retired
+         * video.fi_mode key is ignored on load. */
     int unlockedFps;        /* video.unlocked_fps */
     /* video.frame_blending: Unlocked FPS smooth mode, default on (include/mp6_unlocked_fps.h,
      * mp6_fi_smooth_hide_tick) -- in-between frames blend the last two ticks
      * instead of predicting ahead, for one tick of extra delay. LIVE. */
     int smoothFrames;
-    /* Extended SFX voices (enhancements.sfx_voices): the mixer's voice table
-     * size -- 16 is retail, 32 is the raise. UI + config only in this lane;
-     * the mixer-side consumer (and the savestate version bump the table-size
-     * change needs) land in the audio lane. Stored as the COUNT, not a
-     * boolean, so a future third rung needs no key change. */
+    /* video.shadow_soft selects soft edges for ray-traced lighting and
+     * filtered edges on 4x+ projected shadow maps. Applies during play. */
+    int shadowSoft;
+    /* The Windows selectors use the existing bool keys to remember each ray
+     * tracing choice and keep its raster mode available as a fallback. */
+    int rtShadows; /* video.rt_shadows: Lighting set to Ray Traced. */
+    int rtGi;      /* video.rt_gi: Global illumination with Ray Traced lighting. */
+    int rtPbr;     /* video.rt_pbr: Metallic-roughness materials with GI. */
+    int rtAo;      /* video.rt_ao: Ambient Occlusion set to Ray Traced. */
+    /* video.per_pixel_lighting: 0 Original (per-vertex, default), 1 Per-pixel.
+     * Also used for raster lighting when Lighting is set to Ray Traced. */
+    int perPixelLighting;
+    /* Texture filtering (aurora_set_texture_filtering), both LIVE and default
+     * off. video.anisotropy: 1 = the game's own filtering, 2/4/8/16 =
+     * anisotropic filtering on 3D draws. video.texture_upscale: 1 = off,
+     * 2..4 = xBR-upscaled copies for textures drawn in 2D. */
+    int anisotropy;
+    int textureUpscale;
+    /* Store the count. GP6E01 uses 32, and 16 remains a supported choice. */
     int sfxVoices;          /* enhancements.sfx_voices: 16 or 32 */
     /* Expanded heaps (enhancements.heap_scale): the multiplier applied to
      * HuMem's capacities over HeapSizeTbl -- 1 is retail, 4 is the raise.
      * UI + config only in this lane; the HuMem-side consumer (and its
      * configured-size audit) land in the memory lane. */
     int heapScale;          /* enhancements.heap_scale: 1 or 4 */
+    /* video.gpu_boost_test: dev builds' GPU Boost Test preset (include/mp6_gpu_boost.h),
+     * 0 Off (default), 1.. = A.. ; ignored by release builds. Live. */
+    int gpuBoost;
+    /* video.bloom_chain_test: dev builds' Bloom Chain Test (0 the platform's own
+     * chain, 1 RGB10A2 four-tap, 2 RGBA16Float nine-tap); release builds ignore it. */
+    int bloomChain;
     Mp6TouchConfig touch;   /* touch.* -- live, host-owned Android overlay */
 };
 
@@ -141,8 +132,8 @@ void cfg_save();            /* persist immediately (their setValue+config::Save(
  * The settings UI never derives or applies a preset itself: the pure table and
  * the derivation live in src/enh/mp6_enhancements.c (which is what the
  * unit test drives), and these two bridge them to the config store. */
-int enh_preset_current();          /* Mp6EnhPreset derived from the six live values */
-void enh_preset_apply(int preset); /* write a tier's six values into cfg(); caller saves/applies */
+int enh_preset_current();          /* Mp6EnhPreset derived from saved settings */
+void enh_preset_apply(int preset); /* write the tier into cfg(); caller saves/applies */
 
 /* --- restart-pending (backend/vsync captured at launch) --- */
 bool restart_pending();
@@ -152,12 +143,9 @@ void apply_display();       /* window mode/size/aspect (validates env levers) */
 void apply_volume();        /* SDL stream master gain */
 
 /* --- content root --- */
-int validate_root(const char *root, char *err, size_t errn); /* 1 ok, 0 empty, -1 bad */
-int auto_root(char *buf, size_t n);                          /* auto-detected files root; 0 if none */
 bool content_ready();       /* configured-or-auto root currently valid (cached) */
 void refresh_content_state();
 bool content_missing_movies(); /* linked content predates the movie/ import */
-const char *active_root_display(); /* for the prelaunch detail line */
 
 /* --- misc display strings --- */
 const char *port_version(); /* "VERSION (VERSION_CODE, commit)" */
@@ -171,7 +159,6 @@ bool quit_requested();
 
 /* --- disc-decoded branding (RmlUi runtime-texture provider "mp6tex") --- */
 bool wordmark_available();  /* provider serves mp6tex://wordmark */
-bool watermark_available(); /* provider serves mp6tex://watermark */
 
 /* --- resource resolution ([MP6]: res/ next to cwd, else next to exe) --- */
 const char *resource_base();                 /* absolute res/ dir, forward slashes */

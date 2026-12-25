@@ -1,83 +1,17 @@
 """Checks that zero-opacity text skips paint only, without losing dirty state."""
 
-import hashlib
 from pathlib import Path
 import subprocess
-import tarfile
 import tempfile
 import unittest
 
-from setup.lib import step_aurora
-from tools import apply_patches, build
+from tools import build
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "compat/aurora/base/0067-rml-transparent-text-paint.patch"
 SELFTEST = ROOT / "tests/native/rml_transparent_text_selftest.cpp"
 RELATIVE = "Source/Core/ElementText.cpp"
 CURRENT = ROOT / "build/aurora-release/_deps/rmlui-src" / RELATIVE
-
-
-def pristine_rml_source() -> str | None:
-    """Read an unpatched pinned RmlUi source from the local build inputs.
-
-    CMake's generated dependency stamp records both the exact archive URL and
-    its SHA-256.  Prefer an unpatched checkout when available, otherwise read
-    the verified local archive without extracting it.  No network access is
-    attempted and a patched generated checkout is never treated as pristine.
-    """
-
-    aurora_root = Path(build.AURORA_ROOT)
-    checkout = aurora_root / "build-rmlui/_deps/rmlui-src" / RELATIVE
-    if checkout.is_file():
-        source = checkout.read_text(encoding="utf-8", errors="surrogateescape")
-        if "if (opacity == 0.f)" not in source:
-            return source
-
-    stamp = aurora_root / (
-        "build-rmlui/_deps/rmlui-subbuild/rmlui-populate-prefix/src/"
-        "rmlui-populate-stamp"
-    )
-    urlinfo = stamp / "rmlui-populate-urlinfo.txt"
-    if not urlinfo.is_file():
-        return None
-    metadata = urlinfo.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
-    url = next(
-        (
-            line.removeprefix("url(s)=")
-            for line in metadata
-            if line.startswith("url(s)=")
-        ),
-        None,
-    )
-    hash_value = next(
-        (line.split("=", 2)[2] for line in metadata if line.startswith("hash=SHA256=")),
-        None,
-    )
-    if not url or not hash_value:
-        return None
-    archive = stamp.parent / url.rsplit("/", 1)[-1]
-    if not archive.is_file():
-        return None
-    actual_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if actual_hash.lower() != hash_value.lower():
-        raise AssertionError(
-            f"local RmlUi archive hash mismatch; refusing unverified pristine source: {archive}"
-        )
-
-    member_name = RELATIVE.replace("\\", "/")
-    with tarfile.open(archive, mode="r:*") as bundle:
-        matches = [
-            member
-            for member in bundle.getmembers()
-            if member.name.endswith("/" + member_name)
-        ]
-        if len(matches) != 1:
-            return None
-        extracted = bundle.extractfile(matches[0])
-        if extracted is None:
-            return None
-        return extracted.read().decode("utf-8", "surrogateescape")
 
 
 def element_text_on_render_body(source: str) -> str:

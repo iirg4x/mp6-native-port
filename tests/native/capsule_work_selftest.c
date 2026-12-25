@@ -5,7 +5,7 @@
 #include "game/object.h"
 #include "game/gamework.h"
 #include "game/memory.h"
-#define CAP_WORK_MAX 64
+#include "game/board/capevent_work.h"
 static size_t allocated;
 void *HuMemDirectMallocNum(HEAPID heap, s32 bytes, u32 number)
 {
@@ -14,10 +14,10 @@ void *HuMemDirectMallocNum(HEAPID heap, s32 bytes, u32 number)
     return malloc(bytes);
 }
 #include "board_subject.inc"
-_Static_assert(sizeof(CAPWORK)==sizeof(OWNER_CAPWORK), "event owner layout differs");
-_Static_assert(offsetof(CAPWORK,processNo)==offsetof(OWNER_CAPWORK,processNo), "event tail moved");
-_Static_assert(offsetof(CAPWORK,capLoseObj)==offsetof(OWNER_CAPWORK,capLoseObj), "last pointer moved");
-_Static_assert(offsetof(CAPWORK,eventData)==offsetof(OWNER_CAPWORK,_unkB6C), "payload moved");
+/* The event payload follows the flags word, and the effect pointers end the
+ * record: a copy sized by anything but sizeof(CAPWORK) would cut them off. */
+_Static_assert(offsetof(CAPWORK,eventData)==offsetof(CAPWORK,flags)+sizeof(CAPWORKFLAG), "payload moved");
+_Static_assert(offsetof(CAPWORK,capLoseObj)+sizeof(OMOBJ *)<=sizeof(CAPWORK), "last pointer outside record");
 #define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
 int main(void)
 {

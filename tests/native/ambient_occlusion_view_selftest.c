@@ -3,31 +3,74 @@
 #include <stdio.h>
 #include "game/hu3d.h"
 #include "game/init.h"
+#include "game/omovl.h"
 #include "mp6_ambient_occlusion.h"
 #include "mp6_enhancements.h"
+#include "mp6_raytracing.h"
+#include "mp6_widescreen.h"
 
 HU3D_CAMERA Hu3DCamera[HU3D_CAM_MAX];
+OMOVL omcurovl = -1;
+static HU3D_MODEL models[HU3D_MODEL_MAX];
+HU3D_MODEL *Hu3DData = models;
 static GXRenderModeObj mode;
 GXRenderModeObj *RenderMode = &mode;
 static int calls;
 static int decalCalls, decalCamera, decalAfter;
 static int foliageCalls, foliageCamera, foliageEnabled;
 static int tanfCalls;
+static int rayTracingActive, shadowCalls;
+#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
+static int materialCalls, materialCamera, materialEnabled, directLightingCalls;
+static int rtRestarts, rtRestartCamera;
+static int copyCamera = -1, copyCalls, copyClearsEfb;
+static int directLighting, copyPrepares;
+static int copyDestination;
+static int rawHookCamera = -1, rawHookStarts;
+#endif
+static float drawFov;
 static Mp6AoView captured;
+static Mp6AoView shadowView;
 /* Keep the production conversion observable: AO-off camera configuration must
  * not pay for projection conversion, while enabled configuration still does. */
 float tanf(float radians) { ++tanfCalls; return (float)tan((double)radians); }
 uint64_t mp6_host_monotonic_ns(void) { return 0; }
-void mp6_ao_apply(const Mp6AoView *view) { ++calls; captured = *view; }
+void mp6_ao_apply(const Mp6AoView *view) {
+    if (mp6_enh_ambient_occlusion()) { ++calls; captured = *view; }
+}
+int mp6_rt_active(void) { return rayTracingActive; }
+void mp6_rt_apply_real(const Mp6AoView *view) {
+#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
+    assert(materialCamera == view->camera && materialEnabled == directLighting);
+    directLightingCalls += directLighting;
+    assert(materialCalls == directLightingCalls);
+#endif
+    ++shadowCalls;
+    shadowView = *view;
+}
+float mp6_widescreen_camera_draw_fov(int camera, float fov) {
+    (void)camera;
+    return drawFov > 0.0f ? drawFov : fov;
+}
+static int cameraPostEffects;
+int mp6_scene_post_active(void) { return cameraPostEffects; }
+int mp6_ao_camera_tracking(void) { return mp6_enh_ambient_occlusion() || mp6_rt_active(); }
+void mp6_scene_post_apply(const Mp6AoView *view, int noteMarker) { (void)view; (void)noteMarker; }
+int mp6_scene_post_reads_depth(const Mp6AoView *view) { (void)view; return 0; }
+void mp6_ao_camera_view(const Mp6AoView *view) { (void)view; }
+void mp6_dof_surface_depth(int camera, int enabled) { (void)camera; (void)enabled; }
 void mp6_ao_capture_decals(int camera, int after) { ++decalCalls; decalCamera = camera; decalAfter = after; }
 void mp6_ao_foliage_render(int camera, int enabled) {
     ++foliageCalls; foliageCamera = camera; foliageEnabled = enabled;
+#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
+    if (rawHookCamera == camera) rawHookCamera = -1;
+#endif
 }
 #ifndef MP6_HEADLESS_BUILD
 static int sceneHasDepth=1;
 static unsigned char mockDepthEpoch[HU3D_CAM_MAX];
 int mp6_ao_camera_has_depth(int camera) {
-    return sceneHasDepth && mp6_enh_ambient_occlusion() && camera>=0 && camera<HU3D_CAM_MAX &&
+    return sceneHasDepth && mp6_ao_camera_tracking() && camera>=0 && camera<HU3D_CAM_MAX &&
            mockDepthEpoch[camera] != 0;
 }
 /* The view self-test links the C adapter in isolation, so provide the narrow
@@ -54,19 +97,80 @@ void mp6_ao_depth_cleared(int camera) {
     mp6_ao_camera_snapshot_reset(camera);
 }
 #endif
-static unsigned targetWidth=1920,targetHeight=1080;
-static int targetActive=1,viewportCalls,scissorCalls;
-static float viewport[6];
-static u32 scissor[4];
-int mp6_ao_foliage_target_size(unsigned *w,unsigned *h) {
-    *w=targetWidth; *h=targetHeight; return targetActive;
+static int coverageCalls;
+static float coverageOffset[2];
+#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
+static int preservedCamera = -1;
+void mp6_rt_scene_preserve_sample_colors(int camera) {
+    assert(mp6_ao_camera_has_depth(camera));
+    preservedCamera = camera;
 }
-void GXSetViewportRender(f32 x,f32 y,f32 w,f32 h,f32 n,f32 f) {
-    ++viewportCalls;
-    viewport[0]=x; viewport[1]=y; viewport[2]=w; viewport[3]=h; viewport[4]=n; viewport[5]=f;
+void mp6_rt_scene_camera_begin(int camera) {
+    ++rtRestarts;
+    rtRestartCamera = camera;
 }
-void GXSetScissorRender(u32 x,u32 y,u32 w,u32 h) {
-    ++scissorCalls; scissor[0]=x; scissor[1]=y; scissor[2]=w; scissor[3]=h;
+int mp6_fi_capture_camera_id(void) { return copyCamera; }
+int mp6_ao_camera_depth_open(int camera) { return mockDepthEpoch[camera] != 0; }
+void mp6_ao_full_efb_depth_cleared(int camera) {
+    mp6_ao_depth_cleared(camera);
+    mp6_ao_foliage_render(camera, 0);
+}
+int mp6_rt_lighting_active(void) { return directLighting; }
+void mp6_rt_flush(void) {}
+void mp6_rt_camera_configured(const Mp6AoView *view) { (void)view; }
+/* The stream-side answers and their check against the renderer are not under test. */
+#include "mp6_frame_thread.h"
+static int recording, scanKnown, rawCopies, restored;
+static Mp6FiScanState scan;
+int mp6_fi_scan_state(Mp6FiScanState *state) { *state = scan; return scanKnown; }
+int mp6_ft_noting(void) { return recording; }
+void GXSetColorUpdate(GXBool enabled) { assert(recording && enabled == scan.colorUpdate); restored |= 1; }
+void GXSetAlphaUpdate(GXBool enabled) { assert(recording && enabled == scan.alphaUpdate); restored |= 2; }
+void mp6_fs_GXSetZMode(GXBool compare, GXCompare function, GXBool update) {
+    assert(recording && compare == scan.zCompare && function == scan.zFunc && update == scan.zUpdate);
+    restored |= 4;
+}
+/* The intercepted call would re-enter mp6_ao_rt_copy_texture_clear recursively. */
+void mp6_fs_GXCopyTex(void *destination, GXBool clear) { (void)destination; (void)clear; abort(); }
+void mp6_fs_record_copy_clear(void *destination) {
+    assert(recording && destination == &copyDestination);
+    ++rawCopies;
+}
+void aurora_gx_drain(void) {}
+int GX2CopyTexAndTestEfbClear(void *destination, void (*beforeCopy)(int), int camera) {
+    assert(destination == &copyDestination);
+    if (beforeCopy) {
+        const int shadowCallsBeforeCopy = shadowCalls;
+        assert(camera == copyCamera);
+        beforeCopy(camera);
+        assert(shadowCalls == shadowCallsBeforeCopy + 1);
+        ++copyPrepares;
+    }
+    ++copyCalls;
+    return copyClearsEfb;
+}
+int mp6_rt_foreground_hook_begin(int camera) {
+    if (!rayTracingActive || camera != 3) return 0;
+    rawHookCamera = camera;
+    ++rawHookStarts;
+    return 1;
+}
+int mp6_rt_foreground_hook_is_open(int camera) { return camera == rawHookCamera; }
+void mp6_rt_material_render(int camera, int enabled) {
+    if (enabled) {
+        assert(foliageCamera == camera && foliageEnabled);
+        ++materialCalls;
+    }
+    materialCamera = camera;
+    materialEnabled = enabled;
+}
+#elif defined(_WIN32)
+int mp6_rt_foreground_hook_begin(int camera) { (void)camera; return 0; }
+#endif
+void GX2SetEfbCoverageViewport(f32 offsetX, f32 offsetY) {
+    ++coverageCalls;
+    coverageOffset[0]=offsetX;
+    coverageOffset[1]=offsetY;
 }
 
 int main(void) {
@@ -75,42 +179,25 @@ int main(void) {
     assert(settings.ambientOcclusion == 0);
     mode.fbWidth = 1280;
     mode.efbHeight = 480;
+    Hu3DData[1].attr = HU3D_ATTR_HOOKFUNC;
+    mp6_ao_model_mark_world_effect(-1);
+    mp6_ao_model_mark_world_effect(HU3D_MODEL_MAX);
+    mp6_ao_model_mark_world_effect(2);
+    assert(Hu3DData[2].attr == 0);
     HU3D_CAMERA *c = &Hu3DCamera[0];
     c->fov = 60; c->aspect = 8.0f/3.0f; c->near = 20; c->far = 10000;
     c->viewportX = 320; c->viewportY = 120; c->viewportW = 640; c->viewportH = 240;
     c->scissorX = 400; c->scissorY = 160; c->scissorW = 400; c->scissorH = 160;
     c->viewportNear = 0.1f; c->viewportFar = 0.9f;
-    mp6_ao_foliage_camera(0);
+    mp6_coverage_camera(0,0,0);
 #ifdef MP6_HEADLESS_BUILD
-    assert(viewportCalls==0 && scissorCalls==0);
+    assert(coverageCalls==0);
 #else
-    assert(viewportCalls==1 && scissorCalls==1);
-    assert(viewport[0]==480 && viewport[1]==270 && viewport[2]==960 && viewport[3]==540);
-    assert(viewport[4]==.1f && viewport[5]==.9f);
-    assert(scissor[0]==600 && scissor[1]==360 && scissor[2]==600 && scissor[3]==360);
-    /* A non-integral render scale must cover both edge pixels, as on the EFB. */
-    c->scissorX=1; c->scissorY=1; c->scissorW=1; c->scissorH=1;
-    mp6_ao_foliage_camera(0);
-    assert(scissor[0]==1 && scissor[1]==2 && scissor[2]==2 && scissor[3]==3);
-    c->scissorX=1200; c->scissorY=400; c->scissorW=400; c->scissorH=200;
-    mp6_ao_foliage_camera(0);
-    assert(scissor[0]==1800 && scissor[1]==900 && scissor[2]==120 && scissor[3]==180);
-    targetWidth=1280; targetHeight=480;
-    mp6_ao_foliage_camera(0);
-    assert(viewport[0]==320 && viewport[1]==120 && viewport[2]==640 && viewport[3]==240);
-    targetWidth=3840; targetHeight=2160;
-    c->viewportX=c->viewportY=c->scissorX=c->scissorY=0;
-    c->viewportW=c->scissorW=1280; c->viewportH=c->scissorH=480;
-    mp6_ao_foliage_camera(0);
-    assert(viewport[2]==3840 && viewport[3]==2160 && scissor[2]==3840 && scissor[3]==2160);
-    c->viewportX=320; c->viewportY=120; c->viewportW=640; c->viewportH=240;
-    int previous=viewportCalls;
-    targetActive=0; mp6_ao_foliage_camera(0); targetActive=1;
-    mp6_ao_foliage_camera(-1); mp6_ao_foliage_camera(HU3D_CAM_MAX);
-    RenderMode=NULL; mp6_ao_foliage_camera(0); RenderMode=&mode;
-    mode.fbWidth=0; mp6_ao_foliage_camera(0); mode.fbWidth=1280;
-    assert(viewportCalls==previous);
-    c->scissorX=400; c->scissorY=160; c->scissorW=400; c->scissorH=160;
+    assert(coverageCalls==1 && coverageOffset[0]==0 && coverageOffset[1]==0);
+    mp6_coverage_camera(0,-MP6_MSAA4_SAMPLE_ZERO_X,-MP6_MSAA4_SAMPLE_ZERO_Y);
+    assert(coverageCalls==2 && coverageOffset[0]==0.125f && coverageOffset[1]==0.375f);
+    mp6_coverage_camera(-1,0,0); mp6_coverage_camera(HU3D_CAM_MAX,0,0);
+    assert(coverageCalls==2);
 #endif
     mp6_ao_camera_end(0);
     assert(calls == 0);
@@ -185,6 +272,54 @@ int main(void) {
     c->near = 10; c->far = 2; mp6_ao_camera_begin(0); mp6_ao_camera_configured(0); mp6_ao_camera_end(0);
     c->far = 5000; c->viewportH = 0; mp6_ao_camera_begin(0); mp6_ao_camera_configured(0); mp6_ao_camera_end(0);
     assert(calls == 3);
+#ifdef _WIN32
+    /* An invalid projection alone does not grant permission to drop a shadow. */
+    assert(!mp6_rt_camera_empty_scissor(0));
+    c->scissorH = 0;
+    mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0) && !mp6_rt_camera_empty_scissor(1));
+    c->viewportH = 400; c->scissorH = 1;
+    assert(mp6_rt_camera_empty_scissor(0)); /* GX still has the old scissor. */
+    mp6_ao_camera_configured(0);
+    assert(!mp6_rt_camera_empty_scissor(0));
+    c->scissorW = 0;
+    mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0));
+    /* Clean Team's result view keeps the other camera's scissor, but
+     * moves that viewport just below the EFB. No job or retry is due. */
+    rayTracingActive = 1;
+    c->scissorX = 322; c->scissorW = 320; c->scissorY = 0; c->scissorH = 480;
+    c->viewportX = 640; c->viewportW = 576; c->viewportY = 480; c->viewportH = 480;
+    mp6_ao_camera_begin(0); mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0));
+    c->viewportY = 479;  /* Do not re-evaluate a mutable camera at camera end. */
+    mp6_ao_camera_end(0);
+    assert(!shadowCalls && calls == 3 && !materialEnabled && !foliageEnabled);
+    mp6_ao_camera_begin(0); mp6_ao_camera_configured(0);
+    assert(!mp6_rt_camera_empty_scissor(0)); /* Two columns, one row. */
+    c->viewportX = 642;
+    mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0));
+    c->viewportX = -254;
+    mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0));
+    c->viewportX += 0.5f;
+    mp6_ao_camera_configured(0);
+    assert(!mp6_rt_camera_empty_scissor(0));
+    c->scissorX = -20; c->scissorW = 19;
+    mp6_ao_camera_configured(0);
+    assert(mp6_rt_camera_empty_scissor(0));
+    c->scissorW = 21;
+    mp6_ao_camera_configured(0);
+    assert(!mp6_rt_camera_empty_scissor(0));
+    c->viewportX = NAN;
+    mp6_ao_camera_configured(0);
+    assert(!mp6_rt_camera_empty_scissor(0));
+    rayTracingActive = 0;
+    mp6_ao_camera_begin(0);
+    assert(!mp6_rt_camera_empty_scissor(0));
+    assert(!mp6_rt_camera_empty_scissor(-1) && !mp6_rt_camera_empty_scissor(HU3D_CAM_MAX));
+#endif
     /* A second real camera follows the same rule, and a clear-only camera
      * cannot admit AO until geometry starts a fresh epoch. */
     c->fov = 72; c->aspect = 1.5f; c->near = 10; c->far = 5000;
@@ -223,9 +358,177 @@ int main(void) {
     const int tanfBeforeDisabledConfigure = tanfCalls;
     mp6_ao_camera_begin(0); mp6_ao_camera_configured(0); mp6_ao_camera_end(0);
     assert(tanfCalls == tanfBeforeDisabledConfigure);
+    /* Ray-traced shadows admit the camera independently of AO and use the
+     * widened field of view that Hu3DCameraSet actually placed in GX. */
+    rayTracingActive = 1;
+#ifdef _WIN32
+    directLighting = 1;
+#endif
+    mp6_rt_shadows_set_enabled(1);
+    drawFov = 90.0f;
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3); mp6_ao_camera_end(3);
+    assert(shadowCalls == 1 && shadowView.camera == 3 && foliageEnabled);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == 1);
+#ifdef _WIN32
+    assert(materialCalls == 1 && !materialEnabled);
+    assert(mp6_ao_model_hook(3, 1, &drawFov) == 1);
+    mp6_ao_overlay_draw();
+    assert(mp6_ao_model_hook(-1, 0, NULL) == 0);
+    /* On a later frame the same depth-disabled hook can precede world
+     * geometry. Capturing its coverage must leave the camera open. */
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    assert(mp6_ao_model_hook(3, 1, &drawFov) == 1);
+    assert(mp6_ao_camera_has_depth(3) && shadowCalls == 1);
+    mp6_ao_model_hook(-1, 0, NULL);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == 2 && materialCalls == 2);
+    /* Camera effects read the displayed color and must precede the overlay
+     * when enabled. The camera end still runs exactly once. */
+    cameraPostEffects = 1;
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    assert(mp6_ao_model_hook(3, 1, &drawFov) == 0);
+    assert(!mp6_ao_camera_has_depth(3) && shadowCalls == 3);
+    mp6_ao_model_hook(-1, 0, NULL);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == 3 && materialCalls == 3);
+    cameraPostEffects = 0;
+
+    /* A camera model can move during its first layer. Finish that layer in
+     * its installed scope and let the next view use the same camera ID. */
+    mp6_ao_camera_begin(0); mp6_ao_camera_configured(0);
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    const int tanfBeforeViewCheck = tanfCalls;
+    omcurovl = DLL_m658dll;
+    assert(!mp6_rt_camera_before_install(3));
+    assert(preservedCamera == -1);
+    assert(shadowCalls == 3 && rtRestarts == 0);
+    Hu3DCamera[3].pos.z += 30.0f;
+    Hu3DCamera[3].near = 50;
+    assert(mp6_rt_camera_before_install(3));
+    assert(shadowCalls == 4 && materialCalls == 4 && rtRestarts == 1 && rtRestartCamera == 3);
+    assert(preservedCamera == 3);
+    preservedCamera = -1;
+    assert(tanfCalls == tanfBeforeViewCheck);
+    assert(shadowView.projection[2] == 10 && shadowView.camera == 3);
+    assert(Hu3DCamera[3].pos.z == 30.0f && Hu3DCamera[3].near == 50);
+    assert(mp6_ao_camera_has_depth(0));
+    mp6_ao_camera_configured(3);
+    assert(!mp6_rt_camera_before_install(3));
+    assert(shadowCalls == 4 && rtRestarts == 1);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == 5 && materialCalls == 5 && shadowView.projection[2] == 50);
+
+    /* A new empty scope does not composite or clear the existing depth. */
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    sceneHasDepth = 0;
+    Hu3DCamera[3].pos.z += 30.0f;
+    assert(mp6_rt_camera_before_install(3));
+    assert(shadowCalls == 5 && materialCalls == 5 && rtRestarts == 2);
+    assert(preservedCamera == -1);
+    omcurovl = -1;
+    sceneHasDepth = 1;
+
+    /* A copy with write masks or an offscreen target keeps the original epoch;
+     * a full EFB clear starts clean without replacing the installed view. */
+    directLighting = 0; /* Direct lighting unavailable while ray-traced AO still runs. */
+    assert(!mp6_ao_rt_copy_texture_clear(&copyDestination, 0) && copyCalls == 0);
+    copyCamera = 3;
+    mp6_ao_camera_configured(3);
+    assert(mp6_rt_foreground_hook_begin(3));
+    const int initialRawHookStarts = rawHookStarts;
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 1) && copyCalls == 1);
+    assert(copyPrepares == 0); /* ambient ray tracing alone uses a plain copy */
+    assert(shadowCalls == 5 && rtRestarts == 2 && mp6_ao_camera_has_depth(3));
+    assert(rawHookStarts == initialRawHookStarts && mp6_rt_foreground_hook_is_open(3));
+    copyClearsEfb = 1;
+    Hu3DCamera[3].near = 70;
+    sceneHasDepth = 0;
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 0) && copyCalls == 2);
+    assert(shadowCalls == 5 && rtRestarts == 3 && rtRestartCamera == 3);
+    assert(rawHookStarts == initialRawHookStarts + 1 && mp6_rt_foreground_hook_is_open(3));
+    assert(!mp6_ao_camera_has_depth(3));
+    sceneHasDepth = 1;
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == 6 && shadowView.projection[2] == 50);
+    assert(!materialEnabled && materialCalls == 5);
+    assert(!mp6_ao_rt_copy_texture_clear(&copyDestination, 0) && copyCalls == 2);
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    mp6_ao_camera_exclude(3);
+    assert(!mp6_ao_rt_copy_texture_clear(&copyDestination, 0) && copyCalls == 2);
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    rayTracingActive = 0;
+    assert(!mp6_ao_rt_copy_texture_clear(&copyDestination, 0) && copyCalls == 2);
+    rayTracingActive = 1;
+
+    /* Projected effects sample shaded color. Restart depth tracking only when
+     * the copy clears, so a masked copy cannot create a false camera scope. */
+    directLighting = 1;
+    mp6_ao_camera_configured(3);
+    assert(mp6_rt_foreground_hook_begin(3));
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 1) && copyCalls == 3);
+    assert(copyPrepares == 1 && shadowCalls == 7 && rtRestarts == 4);
+    assert(mp6_rt_foreground_hook_is_open(3) && mp6_ao_camera_depth_open(3));
+    copyClearsEfb = 0;
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 1) && copyCalls == 4);
+    assert(copyPrepares == 2 && shadowCalls == 8 && rtRestarts == 4);
+    assert(!mp6_ao_camera_depth_open(3));
+
+    /* The frame thread records a single copy even when the write masks
+     * are unknown. A full projected copy shades before restoring them. */
+    recording = 1;
+    mp6_ao_camera_begin(3); mp6_ao_camera_configured(3);
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 1));
+    assert(rawCopies == 1 && !restored && rtRestarts == 4 && shadowCalls == 8);
+    scanKnown = 1;
+    scan = (Mp6FiScanState){.zCompare=1, .zFunc=GX_LEQUAL, .zUpdate=1, .colorUpdate=1, .offscreen=1};
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 0));
+    assert(rawCopies == 2 && !restored && rtRestarts == 4 && shadowCalls == 8);
+    scan.offscreen = 0;
+    assert(mp6_ao_rt_copy_texture_clear(&copyDestination, 1));
+    assert(rawCopies == 3 && restored == 7 && rtRestarts == 5 && shadowCalls == 9);
+    assert(copyCalls == 4 && mp6_ao_camera_depth_open(3));
+    recording = 0;
+
+    /* The same previously recognized depth-disabled hook stays in the
+     * scene when its owner explicitly identifies it as a world effect. */
+    const int shadowsBeforeWorldEffect = shadowCalls;
+    cameraPostEffects = 1;
+    mp6_ao_model_mark_world_effect(1);
+    mp6_ao_camera_begin(3);
+    mp6_ao_camera_configured(3);
+    assert(mp6_ao_model_hook(3, 1, &drawFov) == 1);
+    mp6_ao_overlay_draw();
+    assert(mp6_ao_camera_has_depth(3) && shadowCalls == shadowsBeforeWorldEffect);
+    mp6_ao_model_hook(-1, 0, NULL);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == shadowsBeforeWorldEffect + 1);
+
+    /* Hook creation resets the model's attributes on reuse. Without an
+     * explicit world role, a learned overlay needs the pre-hook boundary. */
+    Hu3DData[1].attr = HU3D_ATTR_HOOKFUNC;
+    mp6_ao_camera_begin(3);
+    mp6_ao_camera_configured(3);
+    assert(mp6_ao_model_hook(3, 1, &drawFov) == 0);
+    assert(!mp6_ao_camera_has_depth(3) && shadowCalls == shadowsBeforeWorldEffect + 2);
+    mp6_ao_model_hook(-1, 0, NULL);
+    mp6_ao_camera_end(3);
+    assert(shadowCalls == shadowsBeforeWorldEffect + 2);
+    cameraPostEffects = 0;
+#endif
+    mp6_rt_shadows_set_enabled(0);
+    assert(fabsf(shadowView.projection[0] - 1.0f) < 1e-6f);
+    mp6_ao_decals(3, 0);
+    assert(decalCalls == 3 && decalCamera == 3);
+#else
+    mp6_ao_model_mark_world_effect(1);
+    assert(mp6_ao_model_hook(0, 1, &drawFov) == 0);
+    mp6_ao_overlay_draw();
+    mp6_ao_model_hook(-1, 0, NULL);
+    assert(shadowCalls == 0);
 #endif
     assert(calls == disabledCalls); /* disabled AO performs no scene work */
-    for (int preset = 1; preset <= 3; ++preset) {
+    for (int preset = 1; preset <= MP6_ENH_PRESET_MODERN_PLUS; ++preset) {
         mp6_enh_preset_values(preset, &settings);
         assert(settings.ambientOcclusion == 0);
     }

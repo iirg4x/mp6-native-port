@@ -1,0 +1,17 @@
+--- a/src/REL/m671DLL/animation_owner.cpp
++++ b/src/REL/m671DLL/animation_owner.cpp
+@@ -58 +58,3 @@
+-float lbl_1_bss_34 = lbl_1_data_1A8 + lbl_1_data_1AC;
++/* PC: lbl_1_data_1A8 + lbl_1_data_1AC's initial values written out, so this is
++ * constant-initialized (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++float lbl_1_bss_34 = 400.0f + 310.0f;
+@@ -175,4 +177,2 @@
+-    registerEventCallback(&this->callbacks, std::bind1st(
+-        std::mem_fun(&AnimationOwner::fn_1_62E8), this), 4);
+-    registerEventCallback(&this->callbacks, std::bind1st(
+-        std::mem_fun(&AnimationOwner::fn_1_634C), this), 5);
++    registerEventCallback(&this->callbacks, [this](const EventPacket &event) { fn_1_62E8(event); }, 4);
++    registerEventCallback(&this->callbacks, [this](const EventPacket &event) { fn_1_634C(event); }, 5);
+@@ -324 +324 @@
+-    static float limit = 500.0f;
++    static const float limit = 500.0f; /* PC: const; never written. */

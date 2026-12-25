@@ -1,0 +1,7 @@
+--- a/include/REL/m648DLL/flying_object.h
++++ b/include/REL/m648DLL/flying_object.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS
+@@ -42 +43 @@
+-extern "C" ListRoot<FlyingObject> lbl_1_bss_18;
++extern "C" ListRoot<FlyingObject> &lbl_1_bss_18;

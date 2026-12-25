@@ -3,6 +3,7 @@
 #include "menu_sfx.hpp"
 #include "menu_sfx_bank.hpp"
 #include <SDL3/SDL.h>
+#include "mp6_build.h"
 #include "mp6_audio_out.h"
 #include <cstdio>
 #include <string>
@@ -18,9 +19,11 @@ struct MenuMusic::Impl {
     std::vector<MusicTrack> tracks;
     MusicShuffle shuffle{uint32_t(SDL_GetTicksNS()) ^ uint32_t(SDL_GetPerformanceCounter())};
     MusicDecoder decoder;
-    uint64_t queued = 0;
     float gain = -1;
+#ifdef MP6_SETTINGS_QA
+    uint64_t queued = 0;
     int trackId = -1;
+#endif
     ~Impl() { close(); }
     void close() {
         if (stream)
@@ -31,7 +34,9 @@ struct MenuMusic::Impl {
             SDL_CloseIO(file);
         file = nullptr;
         tracks.clear();
+#ifdef MP6_SETTINGS_QA
         trackId = -1;
+#endif
     }
     bool read(uint32_t offset, void *dst, size_t bytes) {
         return file && SDL_SeekIO(file, offset, SDL_IO_SEEK_SET) == offset &&
@@ -43,12 +48,12 @@ struct MenuMusic::Impl {
     bool next() {
         const auto &track = tracks[shuffle.next()];
         decoder.start(track);
+#ifdef MP6_SETTINGS_QA
         trackId = int(track.id);
+#endif
         const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, int(track.rate)};
         if (!SDL_SetAudioStreamFormat(stream, &spec, nullptr))
             return false;
-        printf("[MENU-MUSIC] stream %u, %u Hz, %.1fs\n", track.id, track.rate,
-               double(decoder.length()) / track.rate);
         return true;
     }
     void open() {
@@ -83,7 +88,6 @@ struct MenuMusic::Impl {
         shuffle.reset(tracks.size());
         gain = -1;
         resumed = false;
-        printf("[MENU-MUSIC] linked disc: %zu idle tracks\n", tracks.size());
         if (!next()) {
             close();
             return;
@@ -107,8 +111,12 @@ struct MenuMusic::Impl {
                 close();
                 return;
             }
-            if (pending >= int(decoder.track().rate * 4 / 2))
-                break; // half a second of stereo S16
+            // Start with 100 ms of stereo S16. Build the remaining half-second
+            // queue one block per display frame while that cushion holds.
+            const int bytesPerSecond = int(decoder.track().rate * 4);
+            if (pending >= bytesPerSecond / 2 ||
+                (batch > 0 && pending >= bytesPerSecond / 10))
+                break;
             if (decoder.position() == decoder.length() && !next()) {
                 close();
                 return;
@@ -133,7 +141,9 @@ struct MenuMusic::Impl {
                 close();
                 return;
             }
+#ifdef MP6_SETTINGS_QA
             queued += frames;
+#endif
         }
         if (!resumed) {
             if (!SDL_ResumeAudioStreamDevice(stream)) {
@@ -156,9 +166,11 @@ void MenuMusic::update(const char *root, float gain) {
     m->pump(gain);
 }
 bool MenuMusic::playing() const { return m->stream != nullptr; }
+#ifdef MP6_SETTINGS_QA
 size_t MenuMusic::track_count() const { return m->tracks.size(); }
 int MenuMusic::current_track() const { return m->trackId; }
 uint64_t MenuMusic::queued_frames() const { return m->queued; }
+#endif
 
 namespace {
 
@@ -166,7 +178,9 @@ struct MenuSounds {
     std::string root;
     std::array<MenuCue, 4> cues;
     std::array<SDL_AudioStream *, 4> streams{};
+#ifdef MP6_SETTINGS_QA
     uint64_t played = 0;
+#endif
     float gain = -1;
     ~MenuSounds() { close(); }
     void close() {
@@ -213,7 +227,6 @@ struct MenuSounds {
         }
         // The newly opened streams have not received the cached configuration.
         gain = -1;
-        printf("[MENU-SFX] preloaded four linked-disc UI cues\n");
     }
 };
 std::unique_ptr<MenuSounds> menuSounds;
@@ -255,13 +268,18 @@ void play_menu_sound(MenuSound cue) {
         return;
     // One bounded voice per cue. Rapid cursor repeats restart, never queue a backlog.
     SDL_ClearAudioStream(stream);
-    if (SDL_PutAudioStreamData(stream, s.cues[i].pcm.data(),
-                               int(s.cues[i].pcm.size() * sizeof(int16_t))) &&
-        SDL_FlushAudioStream(stream) && SDL_ResumeAudioStreamDevice(stream))
-        ++s.played;
+    if (!SDL_PutAudioStreamData(stream, s.cues[i].pcm.data(),
+                                int(s.cues[i].pcm.size() * sizeof(int16_t))) ||
+        !SDL_FlushAudioStream(stream) || !SDL_ResumeAudioStreamDevice(stream))
+        return;
+#ifdef MP6_SETTINGS_QA
+    ++s.played;
+#endif
 }
 void shutdown_menu_sounds() { menuSounds.reset(); }
+#ifdef MP6_SETTINGS_QA
 bool menu_sounds_ready() { return menuSounds && menuSounds->streams[0]; }
 uint64_t menu_sounds_played() { return menuSounds ? menuSounds->played : 0; }
+#endif
 
 } // namespace mp6::audio

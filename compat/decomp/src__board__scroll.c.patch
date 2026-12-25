@@ -1,0 +1,16 @@
+--- a/src/board/scroll.c
++++ b/src/board/scroll.c
+@@ -2,0 +3 @@
++#include "mp6_widescreen.h"
+@@ -18,0 +20 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -326,0 +329,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        mp6_quick_play_hold("map view");
+@@ -772,0 +777,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        mp6_quick_play_hold("board map");
+@@ -1296 +1302,2 @@
+-    C_MTXOrtho(projection, 0.0f, 480.0f, 0.0f, 576.0f, 0.0f, 100.0f);
++    C_MTXOrtho(projection, 0.0f, 480.0f, -mp6_widescreen_half_width_delta(),
++        576.0f + mp6_widescreen_half_width_delta(), 0.0f, 100.0f);

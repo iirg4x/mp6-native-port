@@ -1,0 +1,21 @@
+--- a/src/REL/m677DLL/trail_burst.cpp
++++ b/src/REL/m677DLL/trail_burst.cpp
+@@ -110,6 +110,5 @@
+-    std::list<Trail>::iterator trail = trails.begin();
+-    std::list<Trail>::iterator end = trails.end();
+-    // The loop increments trail after erase invalidates it on the expired path.
+-    for (; trail != end; ++trail) {
+-        if (!(*trail).update()) {
+-            trails.erase(trail);
++    for (auto trail = trails.begin(); trail != trails.end();) {
++        if (trail->update()) {
++            ++trail;
++        } else {
++            trail = trails.erase(trail);
+@@ -159,2 +158,2 @@
+-    std::list<Trail>::iterator trail = trails.begin();
+-    std::list<Trail>::iterator end = trails.end();
++    RelList<Trail>::iterator trail = trails.begin();
++    RelList<Trail>::iterator end = trails.end();
+@@ -164,0 +164 @@
++    GXEnd();

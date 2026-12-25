@@ -1,0 +1,7 @@
+--- a/include/REL/m654DLL/model_animation_owner.h
++++ b/include/REL/m654DLL/model_animation_owner.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS
+@@ -19 +20 @@
+-    std::vector<RegisteredValue> spheres;
++    RelVector<RegisteredValue> spheres;

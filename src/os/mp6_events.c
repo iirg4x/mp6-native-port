@@ -8,12 +8,14 @@
  * transcript is most useful, and the OSReport tap that feeds it lives in
  * shims_manual.c, which is also in both.
  */
-#include "mp6_load_trace.h"
+#include "mp6_diag.h"
+#include "mp6_perf.h"
 #include "mp6_events.h"
 #include "mp6_boot.h" /* mp6_tick_count -- the shared VI tick */
 #include "mp6_diag_probe.h" /* the chronological tail ring -- see mp6_event_post */
 #include "mp6_dvd_files.h" /* mp6_dvd_scene_hint: overlay changes drive disc prefetch */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,15 @@ static const char *const kOvlNames[] = {
 #include "game/gamework.h"
 #include "game/mgdata.h"
 #include "game/omovl.h" /* DLL_NONE */
+extern void aurora_prewarm_pipeline_scene(uint32_t scene);
+
+void mp6_scene_next(long ovlNo)
+{
+    if (mp6_event_ovl_name(ovlNo) == NULL) return;
+    /* Pipeline scenes are overlay numbers (dll_bridge.c's OSLink). */
+    aurora_prewarm_pipeline_scene((uint32_t)ovlNo);
+}
+
 static void mp6_event_prefetch_next(const char *started)
 {
     unsigned mg = (unsigned)GwSystem.mgNo, i;
@@ -46,6 +57,7 @@ static void mp6_event_prefetch_next(const char *started)
         if (MgDataTbl[i].ovl == (u16)DLL_NONE) return; /* past the table's end */
     }
     mp6_dvd_scene_prefetch(mp6_event_ovl_name((long)MgDataTbl[mg].ovl));
+    mp6_scene_next((long)MgDataTbl[mg].ovl);
 }
 
 const char *mp6_event_ovl_name(long ovlNo)
@@ -55,6 +67,20 @@ const char *mp6_event_ovl_name(long ovlNo)
     }
     return kOvlNames[ovlNo];
 }
+
+void mp6_scene_requested(long ovlNo)
+{
+    mp6_dvd_scene_hint(mp6_event_ovl_name(ovlNo));
+}
+
+void mp6_scene_started(long ovlNo)
+{
+    const char *name = mp6_event_ovl_name(ovlNo);
+    mp6_dvd_scene_hint(name);
+    mp6_event_prefetch_next(name);
+}
+
+#if MP6_INPUT_SCRIPTS
 
 typedef struct {
     char key[MP6_EVENT_KEY_MAX];
@@ -68,17 +94,6 @@ static MP6EventSlot s_slots[MP6_EVENT_SLOT_MAX];
 static int s_slotCount;
 static unsigned long s_seq;
 
-/* CHRONOLOGICAL TAIL. The slot table above is keyed by event NAME and keeps
- * only each key's latest value -- deliberately, because that is what
- * automation waits on. It cannot answer "what just happened, in order", which
- * is the first question anyone asks when a board stops responding. The ring
- * below is filled from the same place the [EVENT] line is printed, formatted
- * from the same fields, so the tail and the log can never disagree. Fixed
- * storage, one snprintf per event, no allocation. */
-#define EV_TAIL_LINE 120
-static char s_tail[MP6_DIAG_EVENT_TAIL][EV_TAIL_LINE];
-static int  s_tailHead;
-static int  s_tailCount;
 
 unsigned long mp6_event_seq(void)
 {
@@ -137,39 +152,6 @@ void mp6_event_post(const char *key, long nval, const char *sval)
         slot->count++;
     }
 
-    printf("[EVENT] %s=%s num=%ld tick=%ld seq=%lu\n",
-           key,
-           (sval != NULL && sval[0] != '\0') ? sval : "-",
-           nval,
-           mp6_tick_count,
-           s_seq);
-    fflush(stdout);
-
-    /* Same fields, same order, into the chronological tail (see its
-     * declaration). Appended here rather than in a wrapper so no future call
-     * path can post an event that the tail misses. */
-    snprintf(s_tail[s_tailHead], EV_TAIL_LINE, "%s=%s num=%ld tick=%ld seq=%lu",
-             key,
-             (sval != NULL && sval[0] != '\0') ? sval : "-",
-             nval,
-             mp6_tick_count,
-             s_seq);
-    s_tailHead = (s_tailHead + 1) % MP6_DIAG_EVENT_TAIL;
-    if (s_tailCount < MP6_DIAG_EVENT_TAIL) s_tailCount++;
-
-    /* MP6_FRAME_DUMP_TRIGGER (include/mp6_frame_dump.h): let a frame
-     * capture arm on an observed game state instead of a guessed tick --
-     * the same "attach to what the game reported" rule this whole bus
-     * exists for. Standing no-op unless MP6_FRAME_DUMP is set (and in the
-     * headless/Android builds, where the lever compiles out entirely).
-     * Matched against the same "key=value" text the line above prints. */
-    {
-        extern void mp6_frame_dump_trigger(const char *text);
-        char triggerText[160];
-        snprintf(triggerText, sizeof(triggerText), "%s=%s", key,
-                 (sval != NULL && sval[0] != '\0') ? sval : "-");
-        mp6_frame_dump_trigger(triggerText);
-    }
 }
 
 unsigned long mp6_event_last_seq(const char *key)
@@ -198,46 +180,6 @@ int mp6_event_matches(const char *key, const char *want)
     return strcmp(numBuf, want) == 0;
 }
 
-/* ---------------------------------------------------------------------
- * Pull-side readers (include/mp6_diag_probe.h).
- *
- * mp6_event_seq/_last_seq/_matches above answer "has THIS key fired yet",
- * which is what a scripted wait needs. These answer the two questions a human
- * looking at a stuck screen has instead: what happened most recently, and
- * which keys have ever fired at all. Read-only; neither advances the sequence
- * nor consumes anything.
- * --------------------------------------------------------------------- */
-
-int mp6_diag_event_tail_count(void)
-{
-    return s_tailCount;
-}
-
-const char *mp6_diag_event_tail(int back)
-{
-    int idx;
-    if (back < 0 || back >= s_tailCount) return NULL;
-    idx = s_tailHead - 1 - back;
-    while (idx < 0) idx += MP6_DIAG_EVENT_TAIL;
-    return s_tail[idx];
-}
-
-int mp6_diag_event_slot_count(void)
-{
-    return s_slotCount;
-}
-
-int mp6_diag_event_slot(int index, const char **key, const char **sval,
-                        long *nval, unsigned long *count, unsigned long *seq)
-{
-    if (index < 0 || index >= s_slotCount) return 0;
-    if (key != NULL) *key = s_slots[index].key;
-    if (sval != NULL) *sval = s_slots[index].sval;
-    if (nval != NULL) *nval = s_slots[index].nval;
-    if (count != NULL) *count = s_slots[index].count;
-    if (seq != NULL) *seq = s_slots[index].seq;
-    return 1;
-}
 
 /* ---------------------------------------------------------------------
  * OSReport tap.
@@ -296,8 +238,8 @@ void mp6_event_scan_line(const char *line)
         long ovl = strtol(rest, NULL, 10);
         const char *name = mp6_event_ovl_name(ovl);
         mp6_event_post("ovl.start", ovl, name);
-        mp6_dvd_scene_hint(name);
-        mp6_event_prefetch_next(name);
+        mp6_perf_scene(name);
+        mp6_scene_started(ovl);
         mp6_mem_trace(name ? name : "ovl.start", mp6_tick_count);
         return;
     }
@@ -308,7 +250,7 @@ void mp6_event_scan_line(const char *line)
     if (starts_with(line, "objman>Call New Ovl ", &rest)) {
         long ovl = strtol(rest, NULL, 10);
         mp6_event_post("ovl.call", ovl, mp6_event_ovl_name(ovl));
-        mp6_dvd_scene_hint(mp6_event_ovl_name(ovl));
+        mp6_scene_requested(ovl);
         return;
     }
     if (starts_with(line, "objman>Ovl Return ", &rest)) {
@@ -341,13 +283,6 @@ void mp6_event_scan_line(const char *line)
     if (starts_with(line, "objdll>End DLL:dll/", &rest)) {
         token_until(tok, sizeof(tok), rest, ".");
         mp6_event_post("dll.end", 0, tok);
-        return;
-    }
-    /* src/os/dll_bridge.c's own "[BOOT] OSLink: bound w01Dll prolog/
-     * epilog" -- the proof the module's entry points really resolved. */
-    if (starts_with(line, "[BOOT] OSLink: bound ", &rest)) {
-        token_until(tok, sizeof(tok), rest, " ");
-        mp6_event_post("dll.bound", 0, tok);
         return;
     }
 
@@ -394,3 +329,4 @@ void mp6_event_scan_line(const char *line)
         return;
     }
 }
+#endif /* MP6_INPUT_SCRIPTS */

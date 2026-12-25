@@ -11,6 +11,9 @@
 
 HU3D_CAMERA Hu3DCamera[HU3D_CAM_MAX];
 u16 Hu3DCameraExistF;
+/* The shared camera TU also contains model fading, outside this harness. */
+HU3D_MODEL *Hu3DData;
+void fn_80022E38(Mtx mtx, float x, float y, float z) { __builtin_trap(); }
 static GXRenderModeObj mode;
 GXRenderModeObj *RenderMode = &mode;
 float CZoomM[HU3D_CAM_MAX];
@@ -65,7 +68,7 @@ u32 frand(void) { return 3; }
 void *HuDataSelHeapReadNum(s32 data, s32 tag, HEAPID heap) { return &lbl_1_data_4[data-10]; }
 HU3D_MOTIONID Hu3DMotionCreate(void *data) { return data == &lbl_1_data_4[0] ? 10 : 11; }
 static int detached, positioned, animated;
-void Hu3DModelHookObjReset(HU3D_MODELID model, char *name) { ++detached; }
+void fn_800275B4(HU3D_MODELID model, char *name) { ++detached; }
 void Hu3DModelPosSetV(HU3D_MODELID model, HuVecF *pos) { ++positioned; }
 void Hu3DMotionSpeedSet(HU3D_MODELID model, float speed) { assert(speed == 1); ++animated; }
 void Hu3DModelLayerSet(HU3D_MODELID model, s16 layer) { assert(layer == 7); }

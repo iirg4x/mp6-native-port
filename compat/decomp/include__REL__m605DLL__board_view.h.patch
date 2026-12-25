@@ -1,0 +1,4 @@
+--- a/include/REL/m605DLL/board_view.h
++++ b/include/REL/m605DLL/board_view.h
+@@ -14,0 +15 @@
++    MP6_REL_ALLOCATORS

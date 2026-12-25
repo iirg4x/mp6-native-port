@@ -141,10 +141,11 @@ static uint32_t fi_build_replay_reference(const FiStream *cur, const FiStream *p
                         FiTrs ta, tb, to;
                         fi_read_mtx(pa, &A);
                         fi_read_mtx(pb, &B);
-                        if (!fi_decompose(&A, &ta) || !fi_decompose(&B, &tb)) {
-                            /* Mirrored/degenerate basis: this pair is presented
-                             * verbatim. Counted, not swallowed -- see
-                             * s_dbgSnapDecompose. */
+                        if (!fi_decompose(&A, &ta) || !fi_decompose(&B, &tb) ||
+                            ta.mirror != tb.mirror) {
+                            /* Degenerate basis or a handedness flip: this pair
+                             * is presented verbatim. Counted, not swallowed --
+                             * see s_dbgSnapDecompose. */
                             s_dbgSnapDecompose++;
                         } else {
                             double dx = tb.t[0] - ta.t[0], dy = tb.t[1] - ta.t[1], dz = tb.t[2] - ta.t[2];

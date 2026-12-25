@@ -37,7 +37,7 @@ def patched(module, unit):
     decomp = Path(apply_patches.require_pinned_decomp())
     rel = f'src/REL/{module}/{unit}.c'
     source = (decomp / rel).read_text(encoding='utf-8')
-    patch = ROOT / 'compat' / 'decomp' / (rel + '.patch')
+    patch = ROOT / 'compat' / 'decomp' / (rel.replace('/', '__') + '.patch')
     return apply_patches.apply_unified_diff(
         source, patch.read_text(encoding='utf-8'), rel)
 

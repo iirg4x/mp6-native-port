@@ -5,15 +5,20 @@ recovered game code, Aurora, SDL3 and Dawn/WebGPU. No emulator is involved.
 Starlit Party is an unofficial fan project, not affiliated with or endorsed by
 Nintendo or Hudson Soft.
 
-All six Party Mode boards, Solo Mode, Mini-Game Mode, Mic Mode, the Star Bank,
-the Option menu, and the opening, ending and credits run natively, with
-widescreen support. 49 of the game's 81 minigames are playable; boards skip the
-rest with an on-screen notice. See the [0.5.0 release notes](docs/releases/0.5.0.md).
+All six Party Mode boards, Solo Mode, Mini-Game Mode, Mic Mode, the Option
+menu, and the opening, ending and credits run natively, with
+widescreen support. All 82 numbered minigames in the US game's minigame table
+have native modules, including Dark ’n Crispy and Seer Terror. The
+[decomp pin](docs/DECOMP_DEPENDENCY.md) identifies the upstream source revision.
+See [what’s new in v0.6.0](docs/releases/0.6.0.md).
 
 ## Build and play
 
 You need your own Mario Party 6 (USA) disc image or extracted disc folder.
-This repository and its engine packages contain no game assets.
+[Download the latest release](https://github.com/iirg4x/mp6-native-port/releases/latest)
+or [play in a WebGPU browser](https://iirg4x.github.io/mp6-native-port/play/).
+If you’re updating from v0.5.0, make an in-game save and link your disc again
+if the launcher asks. Keep your existing saves and settings in place.
 
 For a configured Windows checkout, use the optimized gameplay build:
 
@@ -24,11 +29,13 @@ build\release\mp6native.exe
 ```
 
 VSync off + Unlocked FPS uncaps rendering while keeping game logic at 60 Hz.
-**F10:** settings. **F9:** console. **F5/F8:** quick save/load.
+Press **F10** for settings, **F5** to quick-save and **F8** to quick-load.
 Save states require the same linked build; memory-card GCIs are durable saves.
 
-Android includes a full GameCube touch controller. Open the gear > Touch Controls
-to resize, fade, hide or move controls. See [Touch controls](docs/SETTINGS.md#android-touch-controller).
+Android includes a full GameCube touch controller. Tap the gear and choose
+**Controls** to resize, fade, hide or move controls. See [Touch controls](docs/SETTINGS.md#android-touch-controller).
+For a single FPS number, enable **Picture > Motion > Show FPS Counter**.
+It starts off on a fresh install.
 
 First-time setup: `setup.bat --disc "path\to\Mario Party 6 (USA).iso"`.
 See [Building](docs/BUILDING.md) for prerequisites, Port-local asset overrides,
@@ -60,22 +67,23 @@ extracted game files or the resulting content folder. See [Releasing](docs/RELEA
 
 ## Legal
 
-This repository contains no game assets. Assets (models, textures, audio,
-save data, and so on) are extracted from the user's own legally owned disc
-at build time (or picked on-device for Android) and are never checked into
-this repository. Decompiled game source is consumed, read-only, from the
-sibling matching (decompilation) repository -- see
-[docs/DECOMP_DEPENDENCY.md](docs/DECOMP_DEPENDENCY.md) -- and is not
-vendored, copied, or redistributed here.
+The player reads models, graphics, movies and audio from the player’s own
+disc. Windows and Android imports keep a small local file with the additional
+graphics the game needs at startup. The browser reads those ranges directly
+from the disc image. Keep copied game content private.
+
+The source tree uses a [pinned decompilation dependency](docs/DECOMP_DEPENDENCY.md).
+Its source remains in the separate checkout. The player links the recovered
+game logic as native code or WebAssembly.
 
 The pre-boot launcher UI (`src/gx/ui/`, `res/rml/`) is adapted from the
 unlicensed `mariopartyrd/partyboard` project; see
 [docs/PARTYBOARD_PROVENANCE.md](docs/PARTYBOARD_PROVENANCE.md) for the full
 provenance ledger, including exactly which files were copied, from which
 commit, and their licensing status. On 2026-09-12, the maintainer confirmed
-permission to redistribute both the adapted launcher UI and N64 Party font
-with this port. This confirmation does not constitute a public upstream
-license; the original credits and provenance notice are retained.
+permission to redistribute the adapted launcher UI with this port. This
+confirmation does not constitute a public upstream license; the original
+credits and provenance notice are retained.
 
 ## Credits
 
@@ -92,13 +100,18 @@ This port stands on the work of a lot of other people:
   Mario Party 4 PC port this port's launcher/settings UI was adapted from --
   see [docs/PARTYBOARD_PROVENANCE.md](docs/PARTYBOARD_PROVENANCE.md) for the
   full ledger, including the original per-file credit lines.
-- [ImWhoreHay](https://x.com/ImWhoreHay), for the "N64 Party" display font
-  used in the launcher.
 - justcamtro, for the launcher's UI visual design.
-- The open fonts bundled under `res/fonts/`: **Inter** and **Alegreya SC**
-  (SIL Open Font License), and **Material Symbols** (Apache-2.0). Inter is
-  the UI body font, replacing a commercial face the upstream UI used. See
+- The open fonts bundled under `res/fonts/`: **Titan One**, **Bree Serif**
+  and **Inter** (SIL Open Font License), and **Material Symbols**
+  (Apache-2.0). Titan One and Bree Serif draw the storybook menus; Inter is
+  the body font, replacing a commercial face the upstream UI used. See
   [res/fonts/LICENSES.txt](res/fonts/LICENSES.txt).
+- The upscalers: **NVIDIA DLSS** (NVIDIA RTX SDK licence), **Intel XeSS**
+  (Intel Simplified Software License) and **AMD FidelityFX Super Resolution**
+  (MIT). Their runtime DLLs ship with the Windows build together with their
+  licence texts in `licenses/upscalers/`; FSR 1's two passes are ported to
+  WGSL in Aurora. NVIDIA, DLSS, Intel, XeSS, AMD and FidelityFX are
+  trademarks of their owners. Building them: `tools/fetch_upscaler_sdks.py`.
 - This port's direct dependencies: [RmlUi](https://github.com/mikke89/RmlUi)
   (mikke89), [nod](https://github.com/encounter/nod) (encounter), SDL3, and
   Dawn/WebGPU.

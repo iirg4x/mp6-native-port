@@ -18,7 +18,8 @@ struct PipelineConfig;
 constexpr u32 UberConfigWords = 344;
 constexpr u32 UberUniformSize = 3856 + UberConfigWords * 4;
 
-std::string build_uber_shader_source(u8 lineMode) noexcept;
+std::string build_uber_shader_source(u8 lineMode, bool motionVectors = false,
+                                     bool materialTarget = false) noexcept;
 // Fixed-function key for an uber pipeline: the config with its shader config
 // cleared except for the line mode (which selects the module).
 PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept;

@@ -1,0 +1,6 @@
+--- a/include/REL/m628DLL/scene_thread.h
++++ b/include/REL/m628DLL/scene_thread.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS
+@@ -22,0 +24 @@
++    MP6_REL_ALLOCATORS

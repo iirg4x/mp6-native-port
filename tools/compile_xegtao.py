@@ -74,11 +74,7 @@ STAGES = (
     "CSDenoiseLastPass",
 )
 
-DEPTH_STORAGE_FORMATS = ("r32float", "r16float")
-DEFAULT_R16_OUTPUT_DIR = ROOT / "build" / "ao-upstream-toolchain" / "xegtao-r16"
-R16_STORAGE_DEFINE = "MP6_XEGTAO_R16_STORAGE"
 R32_DEPTH_BIAS = 0.99999
-R16_DEPTH_BIAS = 0.99920
 PREFILTER_DEPTH_OUTPUTS = tuple(f"g_outWorkingDepthMIP{i}" for i in range(5))
 PREFILTER_DEPTH_BINDINGS = tuple(range(1, 6))
 MAIN_DEPTH_STAGES = tuple(f"CSGTAO{name}" for name in ("Low", "Medium", "High", "Ultra"))
@@ -222,15 +218,6 @@ def download_slang(tool_dir: Path, timeout: float) -> Path:
     return verify_slangc_version(slangc.resolve())
 
 
-def validate_depth_storage(depth_storage: str) -> str:
-    """Validate the accepted working-depth storage format selector."""
-
-    if depth_storage not in DEPTH_STORAGE_FORMATS:
-        choices = ", ".join(DEPTH_STORAGE_FORMATS)
-        raise ToolchainError(f"depth storage must be one of {choices}; got {depth_storage!r}")
-    return depth_storage
-
-
 def _storage_declarations(source: str) -> list[dict[str, Any]]:
     declarations: list[dict[str, Any]] = []
     for match in _STORAGE_DECL_RE.finditer(source):
@@ -308,48 +295,6 @@ def _prefilter_depth_contract(source: str, expected_format: str) -> dict[str, An
     }
 
 
-def adapt_prefilter_depth_storage(source: str) -> tuple[str, dict[str, Any]]:
-    """Convert exactly the five prefilter depth UAVs from R32 to R16."""
-
-    contract = _prefilter_depth_contract(source, "r32float")
-    target_names = {item["name"] for item in contract["declarations"]}
-
-    def replace(match: re.Match[str]) -> str:
-        if match.group("name") not in target_names:
-            return match.group(0)
-        return match.group(0).replace(match.group("format"), "r16float", 1)
-
-    transformed, _ = _STORAGE_DECL_RE.subn(replace, source)
-    changed = [
-        item
-        for item in _storage_declarations(transformed)
-        if item["baseName"] in PREFILTER_DEPTH_OUTPUTS and item["format"] == "r16float"
-    ]
-    if len(changed) != 5:
-        raise ToolchainError(f"expected exactly five R16 prefilter declarations, found {len(changed)}")
-    _prefilter_depth_contract(transformed, "r16float")
-    if any(
-        item["baseName"] not in PREFILTER_DEPTH_OUTPUTS and item["format"] == "r16float"
-        for item in _storage_declarations(transformed)
-    ):
-        raise ToolchainError("R16 storage adaptation escaped the five prefilter depth UAVs")
-    contract["baselineFormat"] = "r32float"
-    contract["format"] = "r16float"
-    contract["declarations"] = [
-        {
-            "name": item["name"],
-            "group": item["group"],
-            "binding": item["binding"],
-            "baselineFormat": "r32float",
-            "format": "r16float",
-            "access": item["access"],
-            "proof": "textureStore-only output; declaration-only format adaptation",
-        }
-        for item in changed
-    ]
-    return transformed, contract
-
-
 def verify_depth_bias(output_dir: Path, expected: float) -> None:
     """Require the upstream format-specific center-depth bias in all main stages."""
 
@@ -369,16 +314,13 @@ def run_compiler(
     stage: str,
     output_dir: Path,
     timeout: float,
-    depth_storage: str = "r32float",
 ) -> tuple[Path, Path, str]:
-    depth_storage = validate_depth_storage(depth_storage)
     raw_wgsl = output_dir / f"{stage}.raw.wgsl"
     reflection = output_dir / f"{stage}.reflection.json"
     log_path = output_dir / f"{stage}.log"
     command = [
         str(slangc),
         str(BRIDGE),
-        *([f"-D{R16_STORAGE_DEFINE}=1"] if depth_storage == "r16float" else []),
         "-target",
         "wgsl",
         "-entry",
@@ -558,14 +500,13 @@ def compile_all(
     slangc: Path,
     output_dir: Path,
     timeout: float,
-    depth_storage: str = "r32float",
 ) -> dict[str, Any]:
-    depth_storage = validate_depth_storage(depth_storage)
+    depth_storage = "r32float"
     output_dir.mkdir(parents=True, exist_ok=True)
     entries: list[dict[str, Any]] = []
     for stage in STAGES:
         raw_wgsl, reflection_path, command = run_compiler(
-            slangc, stage, output_dir, timeout, depth_storage
+            slangc, stage, output_dir, timeout
         )
         reflection = json.loads(reflection_path.read_text(encoding="utf-8"))
         source = raw_wgsl.read_text(encoding="utf-8")
@@ -573,10 +514,7 @@ def compile_all(
         source, scalar_clamp = clamp_scalar_outputs(source, stage)
         prefilter_storage = None
         if stage == "CSPrefilterDepths16x16":
-            if depth_storage == "r16float":
-                source, prefilter_storage = adapt_prefilter_depth_storage(source)
-            else:
-                prefilter_storage = _prefilter_depth_contract(source, "r32float")
+            prefilter_storage = _prefilter_depth_contract(source, "r32float")
         wgsl_path = output_dir / f"{stage}.wgsl"
         wgsl_path.write_text(
             "// Generated from pinned XeGTAO HLSL via Slang; do not edit.\n" + source,
@@ -606,7 +544,7 @@ def compile_all(
             }
         )
 
-    expected_bias = R16_DEPTH_BIAS if depth_storage == "r16float" else R32_DEPTH_BIAS
+    expected_bias = R32_DEPTH_BIAS
     verify_depth_bias(output_dir, expected_bias)
     prefilter_entry = next(
         entry for entry in entries if entry["name"] == "CSPrefilterDepths16x16"
@@ -651,10 +589,7 @@ def compile_all(
             "format": depth_storage,
             "arithmetic": "FP32",
             "arithmeticDefine": "#define XE_GTAO_USE_HALF_FLOAT_PRECISION 0",
-            "compileDefine": f"{R16_STORAGE_DEFINE}=1" if depth_storage == "r16float" else None,
             "depthBias": expected_bias,
-            "baselineBias": R32_DEPTH_BIAS,
-            "r16Bias": R16_DEPTH_BIAS,
             "prefilter": prefilter_storage,
             "canonicalRawDepthFormat": "r32float",
             "normalSourceFormat": "r32float",
@@ -739,15 +674,9 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
         "--output-dir",
         type=Path,
         default=None,
-        help="artifact directory (defaults to xegtao or xegtao-r16 by storage mode)",
+        help="artifact directory (default: build/ao-upstream-toolchain/xegtao)",
     )
     parser.add_argument("--slangc", type=Path, default=None)
-    parser.add_argument(
-        "--depth-storage",
-        choices=DEPTH_STORAGE_FORMATS,
-        default="r32float",
-        help="working-depth storage format; r32float preserves the baseline",
-    )
     parser.add_argument(
         "--download-slang",
         action="store_true",
@@ -771,15 +700,10 @@ def parse_args(argv: Iterable[str]) -> argparse.Namespace:
 def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        depth_storage = validate_depth_storage(args.depth_storage)
         if args.timeout <= 0 or args.timeout > 30.0:
             raise ToolchainError("--timeout must be in (0, 30] seconds")
         verify_upstream()
-        output_dir = (
-            args.output_dir
-            if args.output_dir is not None
-            else (DEFAULT_R16_OUTPUT_DIR if depth_storage == "r16float" else DEFAULT_OUTPUT_DIR)
-        ).resolve()
+        output_dir = (args.output_dir if args.output_dir is not None else DEFAULT_OUTPUT_DIR).resolve()
         tool_dir = output_dir.parent
         if args.download_slang:
             slangc = download_slang(tool_dir, args.timeout)
@@ -793,16 +717,11 @@ def main(argv: Iterable[str] | None = None) -> int:
                 # reuse the pinned offline compiler installed beside the
                 # canonical toolchain rather than searching the artifact tree.
                 slangc = find_slangc(None, DEFAULT_TOOL_DIR)
-        manifest = compile_all(slangc, output_dir, args.timeout, depth_storage)
+        manifest = compile_all(slangc, output_dir, args.timeout)
         header_path = args.header
-        namespace = "mp6::xegtao::shaders"
-        if depth_storage == "r16float":
-            namespace = "mp6::xegtao::r16_shaders"
-            if header_path is None:
-                header_path = ROOT / "src" / "gx" / "xegtao" / "generated_r16_shaders.hpp"
         if header_path is not None:
             header_path = header_path.resolve()
-            emit_header(output_dir, header_path, manifest, namespace)
+            emit_header(output_dir, header_path, manifest)
     except (OSError, ValueError, json.JSONDecodeError, ToolchainError) as error:
         print(f"compile_xegtao: error: {error}", file=sys.stderr)
         return 1

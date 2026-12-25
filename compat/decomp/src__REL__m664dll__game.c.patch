@@ -1,0 +1,29 @@
+--- a/src/REL/m664dll/game.c
++++ b/src/REL/m664dll/game.c
+@@ -0,0 +1,2 @@
++#include "mp6_widescreen.h"
++#include <stdio.h>
+@@ -1423,0 +1426,2 @@
++    mp6_widescreen_extend_rapids(lbl_1_bss_8A0[0], lbl_1_bss_8A0[1], lbl_1_bss_8A0[2],
++                                 lbl_1_bss_870[1], lbl_1_bss_858);
+@@ -2673,3 +2677 @@
+-                /* The polygon query treats this single word's address as a full output record; only
+-                 * its success flag is used. */
+-                s32 hitPolygon;
++                MGACTOR_COLMAP_POLY hitPolygon;
+@@ -2681 +2683 @@
+-                                         -1U, (MGACTOR_COLMAP_POLY *)&hitPolygon) != 0) {
++                                         -1U, &hitPolygon) != 0) {
+@@ -2947 +2949 @@
+-        } else if (lbl_1_bss_18[playerIndex].sessionState[2] != -1) {
++        } else if ((u32)lbl_1_bss_18[playerIndex].sessionState[2] < 4) {
+@@ -2999 +3001 @@
+-    } else if (lbl_1_bss_18[playerIndex].sessionState[2] != -1) {
++    } else if ((u32)lbl_1_bss_18[playerIndex].sessionState[2] < 4) {
+@@ -3032,3 +3034,3 @@
+-    /* Read opponent status before validating the index, including -1 when no opponent is
+-     * selected. */
+-    if (lbl_1_bss_C8[lbl_1_bss_18[playerIndex].sessionState[2]].sequenceCount != 0) {
++    /* Invalid targets are sentinels, never player-array indices. */
++    if ((u32)lbl_1_bss_18[playerIndex].sessionState[2] >= 4 ||
++        lbl_1_bss_C8[lbl_1_bss_18[playerIndex].sessionState[2]].sequenceCount != 0) {

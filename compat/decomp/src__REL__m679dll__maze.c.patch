@@ -1,0 +1,26 @@
+--- a/src/REL/m679dll/maze.c
++++ b/src/REL/m679dll/maze.c
+@@ -52,0 +53 @@
++#include "mp6_window.h"
+@@ -491 +492,2 @@
+-        return;
++        /* An invalid queue has no popped value. */
++        return 0;
+@@ -825 +827 @@
+-        HuWinInsertMesSet(lbl_1_bss_686C.window, (u32)lbl_1_bss_9E, 0);
++        mp6_window_insert_text(lbl_1_bss_686C.window, lbl_1_bss_9E, 0);
+@@ -855 +857 @@
+-        HuWinInsertMesSet(lbl_1_bss_686C.window, (u32)lbl_1_bss_9E, 0);
++        mp6_window_insert_text(lbl_1_bss_686C.window, lbl_1_bss_9E, 0);
+@@ -858 +860 @@
+-        HuWinInsertMesSet(lbl_1_bss_686C.window, (u32)lbl_1_bss_5E, 1);
++        mp6_window_insert_text(lbl_1_bss_686C.window, lbl_1_bss_5E, 1);
+@@ -912 +914 @@
+-            HuWinInsertMesSet(lbl_1_bss_686C.window, (u32)lbl_1_bss_9E, 1);
++            mp6_window_insert_text(lbl_1_bss_686C.window, lbl_1_bss_9E, 1);
+@@ -1065,0 +1068 @@
++    return 0; /* The maze-generation caller uses only the side effects. */
+@@ -1395,0 +1399 @@
++    (void)value;
+@@ -3080,0 +3085 @@
++    return 0; /* The movement caller does not consume this result. */

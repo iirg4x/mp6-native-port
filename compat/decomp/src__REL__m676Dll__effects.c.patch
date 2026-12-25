@@ -1,0 +1,35 @@
+--- a/src/REL/m676Dll/effects.c
++++ b/src/REL/m676Dll/effects.c
+@@ -0,0 +1 @@
++#include "mp6_raytracing.h"
+@@ -13,0 +15,3 @@
++#include "mp6_widescreen.h"
++#include "mp6_gxarray_registry.h"
++#include "mp6_water.h"
+@@ -78 +82 @@
+-    effectWork = HuMemDirectMallocNum(HEAP_HEAP, 248, 0x10000000);
++    effectWork = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M676EffectWork), 0x10000000);
+@@ -80 +84 @@
+-    memset(effectWork, 0, 248);
++    memset(effectWork, 0, sizeof(M676EffectWork));
+@@ -199,0 +204 @@
++    if (mp6_rt_replace_authored_shadow()) return;
+@@ -236,0 +242 @@
++            GXEnd();
+@@ -374 +380 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -389 +395 @@
+-    C_MTXLightPerspective(perspectiveMatrix, fov, 1.2f,
++    C_MTXLightPerspective(perspectiveMatrix, fov, 1.2f * mp6_widescreen_scale_factor(),
+@@ -517,0 +524 @@
++    const int water = mp6_water_projected(positionMatrix, MP6_WATER_PIER, 0);
+@@ -518,0 +526 @@
++    if (water) mp6_water_end();
+@@ -567,3 +575,3 @@
+-    GXSetArray(GX_VA_POS, (void *)lbl_1_rodata_800, 6U);
+-    GXSetArray(GX_VA_CLR0, (void *)lbl_1_rodata_6E0, 2U);
+-    GXSetArray(GX_VA_TEX0, (void *)lbl_1_rodata_8C0, 4U);
++    mp6_gxarray_bind_span(GX_VA_POS, lbl_1_rodata_800, sizeof(lbl_1_rodata_800), 6);
++    mp6_gxarray_bind_span(GX_VA_CLR0, lbl_1_rodata_6E0, sizeof(lbl_1_rodata_6E0), 2);
++    mp6_gxarray_bind_span(GX_VA_TEX0, lbl_1_rodata_8C0, sizeof(lbl_1_rodata_8C0), 4);

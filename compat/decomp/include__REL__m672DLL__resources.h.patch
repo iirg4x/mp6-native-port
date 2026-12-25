@@ -1,0 +1,7 @@
+--- a/include/REL/m672DLL/resources.h
++++ b/include/REL/m672DLL/resources.h
+@@ -21,2 +21,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> models;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> models;

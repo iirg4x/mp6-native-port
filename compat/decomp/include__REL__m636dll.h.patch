@@ -1,0 +1,21 @@
+--- a/include/REL/m636dll.h
++++ b/include/REL/m636dll.h
+@@ -54 +54 @@
+-void fn_1_2F10(MGACTOR *actor, int playerSlot);
++void fn_1_2F10(MGACTOR *actor, intptr_t playerSlot);
+@@ -64,0 +65 @@
++void fn_1_3BA0(void);
+@@ -83 +84,2 @@
+-/* State shared by the scene, round sequence and CPU player routines. */
++/* Native state is shared by all six owners. Pointers and arrays follow
++ * their host types; original REL byte offsets must never be used here. */
+@@ -87 +88,0 @@
+-    u8 sequenceGap[2];
+@@ -94 +94,0 @@
+-    u8 cameraAndTimerState[36]; /* Remaining camera and timing values. */
+@@ -109 +108,0 @@
+-    u8 referenceModelPrefix[2]; /* Storage immediately before the reference display model. */
+@@ -111 +109,0 @@
+-    u8 pictureModelPrefix[2]; /* Storage immediately before the picture model arrays. */
+@@ -126 +123,0 @@
+-    u8 patternState[14];

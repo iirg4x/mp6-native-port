@@ -1,0 +1,7 @@
+--- a/include/REL/m681DLL/game_constants.h
++++ b/include/REL/m681DLL/game_constants.h
+@@ -7,2 +7,2 @@
+-static s32 timeLimit = minutesToFrames(60L);
+-static f32 gravity = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++static s32 timeLimit = (60 * (60L * 60));
++static f32 gravity = 0.016666666666666666 * (0.016666666666666666 * (980.665f));

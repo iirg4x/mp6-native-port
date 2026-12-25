@@ -6,15 +6,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def added(rel):
-    patch = (ROOT / 'compat/decomp' / rel).read_text(encoding='utf-8')
+    patch = (ROOT / 'compat/decomp' / rel.replace('/', '__')).read_text(encoding='utf-8')
     return '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+'))
 
 
 class Batch2Widescreen(unittest.TestCase):
     def test_water_reflections_copy_and_project_the_live_width(self):
-        for rel, copies in (('src/REL/m674Dll/effects.c.patch', 1), ('src/REL/m676Dll/effects.c.patch', 2)):
+        for rel in ('src/REL/m674Dll/effects.c.patch', 'src/REL/m676Dll/effects.c.patch'):
             text = added(rel)
-            self.assertEqual(text.count('GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);'), copies, rel)
+            self.assertEqual(text.count('GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);'), 1, rel)
             self.assertIn('C_MTXLightPerspective(perspectiveMatrix, fov, 1.2f * mp6_widescreen_scale_factor(),', text)
 
     def test_water_disc_arrays_upload_their_real_spans(self):

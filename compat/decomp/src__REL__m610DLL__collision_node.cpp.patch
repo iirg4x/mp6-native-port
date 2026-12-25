@@ -1,0 +1,5 @@
+--- a/src/REL/m610DLL/collision_node.cpp
++++ b/src/REL/m610DLL/collision_node.cpp
+@@ -33 +33 @@
+-    std::vector<CollisionNode *> matches;
++    RelVector<CollisionNode *> matches;

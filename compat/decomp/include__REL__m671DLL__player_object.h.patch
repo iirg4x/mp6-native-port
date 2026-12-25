@@ -1,0 +1,16 @@
+--- a/include/REL/m671DLL/player_object.h
++++ b/include/REL/m671DLL/player_object.h
+@@ -42,3 +42,3 @@
+-    void fn_1_DD14(unsigned long dataNum);
+-    void fn_1_DD88(unsigned long motion, unsigned char loop);
+-    void fn_1_DE4C(unsigned long motion, unsigned char enabled);
++    void fn_1_DD14(u32 dataNum);
++    void fn_1_DD88(u32 motion, unsigned char loop);
++    void fn_1_DE4C(u32 motion, unsigned char enabled);
+@@ -77,3 +77,3 @@
+-    unsigned long motionResource;
+-    std::vector<short> motionIds;
+-    unsigned long effectMotion;
++    u32 motionResource;
++    RelVector<short> motionIds;
++    u32 effectMotion;

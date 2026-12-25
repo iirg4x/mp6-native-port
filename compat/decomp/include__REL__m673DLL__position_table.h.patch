@@ -1,0 +1,16 @@
+--- a/include/REL/m673DLL/position_table.h
++++ b/include/REL/m673DLL/position_table.h
+@@ -11,0 +12,7 @@
++// Category 3 objects contribute their world position to the scene table.
++struct ScenePositionSource : GameObject {
++    Vec position;
++
++    explicit ScenePositionSource(const Vec &position) : GameObject(3), position(position) {}
++};
++
+@@ -14 +21 @@
+-    std::vector<PlayerActor *> players; // Players in slot order.
++    RelVector<PlayerActor *> players; // Players in slot order.
+@@ -17 +24 @@
+-    std::vector<Vec> category3Positions;
++    RelVector<Vec> category3Positions;

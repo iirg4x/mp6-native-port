@@ -26,7 +26,9 @@ class EnginePass(unittest.TestCase):
         worker=(SOURCE/'lib/gfx/render_worker.cpp').read_text()
         header=(SOURCE/'lib/gfx/render_worker.hpp').read_text()
         common=(SOURCE/'lib/gfx/common.cpp').read_text()
-        probe=function(common,'bool wait_for_replay_resources(')
+        probe='\n'.join(function(common,head) for head in (
+            'static size_t allowed_frame_slots(','static size_t mapped_staging_buffers(',
+            'bool wait_for_replay_resources('))
         with tempfile.TemporaryDirectory(prefix='resource-progress-',dir=ROOT/'build') as tmp:
             folder=Path(tmp)
             (folder/'render_worker.hpp').write_text(header)
@@ -40,12 +42,18 @@ class EnginePass(unittest.TestCase):
 #include <cassert>
 using namespace aurora::gfx;
 using namespace std::chrono_literals;
-render_worker::FrameSlotPool g_frameSlots{2},g_stagingSlots{2};
+constexpr size_t FrameSlotCount=2,StagingBufferCount=2;
+render_worker::FrameSlotPool g_frameSlots{FrameSlotCount},g_stagingSlots{StagingBufferCount};
+std::atomic<size_t> g_framesAhead{2};
+// Both of this fixture's frame slots may be used (the default limit).
+static bool frame_slot_allowed() { return g_frameSlots.free_count()!=0; }
 void* g_recordingFrame=nullptr;
 std::optional<size_t> g_reservedFrameSlot,g_reservedStagingSlot;
 enum class BufferMapState {Unmapped,Mapped};
 std::array<std::atomic<BufferMapState>,2> s_mappingStates;
 void enqueue_process_events() {}
+static std::atomic<uint32_t> g_replayRefusals[3]; // what a refusal was waiting for
+bool wait_for_replay_resources(std::chrono::nanoseconds timeout, size_t keep = 0); // as common.hpp declares it
 """+probe+"""
 int main() {
   using namespace render_worker;
@@ -75,6 +83,12 @@ int main() {
   assert(wait_for_replay_resources(0ns));
   g_recordingFrame=&f0;assert(!wait_for_replay_resources(0ns));g_recordingFrame=nullptr;
   g_reservedFrameSlot=0;assert(!wait_for_replay_resources(0ns));g_reservedFrameSlot.reset();
+  // A frame that keeps room for the next: refused while taking it would leave
+  // fewer mapped upload buffers than asked for; frame slots are not kept.
+  assert(wait_for_replay_resources(0ns,1));
+  {auto s=g_stagingSlots.acquire();assert(!wait_for_replay_resources(0ns,1));assert(wait_for_replay_resources(0ns));g_stagingSlots.release(s);}
+  {auto f=g_frameSlots.acquire();assert(wait_for_replay_resources(0ns,1));g_frameSlots.release(f);}
+  s_mappingStates[1]=BufferMapState::Unmapped;assert(!wait_for_replay_resources(0ns,1));s_mappingStates[1]=BufferMapState::Mapped;
   // A signal between failed probing and waiting must not be lost.
   for(int i=0;i<500;++i) {
     auto version=progress_version();notify_progress();
@@ -86,7 +100,8 @@ int main() {
   assert(queue.has_space());
   assert(queue.try_push({}));assert(!queue.has_space());
   auto version=progress_version();bool closed=false;
-  assert(queue.pop_for(0ms,closed));assert(progress_version()!=version);
+  assert(queue.pop(closed));assert(!closed && queue.has_space());
+  assert(progress_version()!=version);
   version=progress_version();queue.close();assert(progress_version()!=version);
   queue.reset();assert(queue.has_space());
   auto start=std::chrono::steady_clock::now();
@@ -108,13 +123,14 @@ int main() {
     def test_replay_preflight_precedes_rebuild_and_retains_deadline(self):
         code=(ROOT/'src/gx/frame_interp.c').read_text()
         idle=function(code,'int mp6_fi_idle_present(')
-        preflight=idle.index('aurora_wait_replay_ready(')
-        self.assertLess(preflight,idle.index('len = fi_build_replay('))
+        preflight=idle.index('int ready = aurora_wait_replay_ready_keep(')
+        self.assertLess(preflight,idle.index('fi_build_replay_endpoint('))
+        self.assertLess(preflight,idle.index('fi_build_replay('))
         self.assertLess(preflight,idle.index('SDL_PumpEvents();'))
-        after=idle[preflight:idle.index('prev = (s_prev')]
-        self.assertIn('deadlineNs - t0 - margin - s_replayBudgetNs',after)
+        after=idle[preflight:idle.index('int64_t phaseNs = t0;')]
+        self.assertIn('deadlineNs - t0 - margin - *cost',after)
         self.assertIn('t0 = (int64_t)mp6_host_monotonic_ns();',after)
-        self.assertIn('mp6_fi_deadline_fits(deadlineNs, t0, margin, s_replayBudgetNs)',after)
+        self.assertIn('mp6_fi_deadline_fits(deadlineNs, t0, margin, *cost)',after)
         self.assertIn('return (ready < 0 || paced) ? 0 : -1;',after)
 
 

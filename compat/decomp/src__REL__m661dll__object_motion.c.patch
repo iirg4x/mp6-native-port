@@ -1,0 +1,57 @@
+--- a/src/REL/m661dll/object_motion.c
++++ b/src/REL/m661dll/object_motion.c
+@@ -54,0 +55,2 @@
++#include "REL/m661dll/system_state.h"
++#include "REL/m661dll.h"
+@@ -68,5 +69,0 @@
+-typedef struct MotionManagerState {
+-    u8 beforeMode[0x7C];
+-    s16 mode;
+-} MotionManagerState;
+-
+@@ -76,2 +72,0 @@
+-
+-extern MotionManagerState lbl_1_bss_196C;
+@@ -109 +104 @@
+-                if (lbl_1_bss_196C.mode == 0) {
++                if (lbl_1_bss_196C.finished == 0) {
+@@ -309,11 +303,0 @@
+-typedef struct PlayerState {
+-    u8 beforeRecordIndex[4];
+-    s32 recordIndex;
+-} PlayerState;
+-
+-typedef struct RequestState {
+-    u8 beforeRecordIndex[4];
+-    s32 recordIndex;
+-    s32 mode;
+-} RequestState;
+-
+@@ -338 +322 @@
+-s32 fn_1_68A8(PlayerState *first, RequestState *second)
++int fn_1_68A8(COL_NARROW_PARAM *first, COL_NARROW_PARAM *second)
+@@ -340 +324 @@
+-    switch (second->mode) {
++    switch (second->type) {
+@@ -342,3 +326,3 @@
+-        lbl_1_bss_1C04[first->recordIndex].pairedIndex = (s16)second->recordIndex;
+-        lbl_1_bss_1C04[second->recordIndex].pairedIndex = (s16)first->recordIndex;
+-        lbl_1_bss_1C04[first->recordIndex].updateCount += 1;
++        lbl_1_bss_1C04[first->paramB].pairedIndex = (s16)second->paramB;
++        lbl_1_bss_1C04[second->paramB].pairedIndex = (s16)first->paramB;
++        lbl_1_bss_1C04[first->paramB].updateCount += 1;
+@@ -357,8 +341 @@
+-typedef struct RecordOwner {
+-    u8 beforeRecordIndex[0x0C];
+-    s32 recordIndex;
+-    u8 beforeValue[0x64];
+-    u16 value;
+-} RecordOwner;
+-
+-void fn_1_6928(RecordOwner *owner)
++void fn_1_6928(MGACTOR *actor, intptr_t param)
+@@ -366,2 +343,2 @@
+-    s32 recordIndex = owner->recordIndex;
+-    lbl_1_bss_1C04[recordIndex].value = owner->value;
++    s32 recordIndex = actor->param;
++    lbl_1_bss_1C04[recordIndex].value = actor->colMesh;

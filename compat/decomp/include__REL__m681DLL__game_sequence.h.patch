@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/game_sequence.h
++++ b/include/REL/m681DLL/game_sequence.h
+@@ -14,0 +15 @@
++    MP6_REL_ALLOCATORS

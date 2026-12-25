@@ -1,0 +1,18 @@
+--- a/include/REL/framework/tri_colli.h
++++ b/include/REL/framework/tri_colli.h
+@@ -18 +18 @@
+-// The root of the search; a loaded tree always has one.
++// A tree whose archived geometry failed validation has no root.
+@@ -21 +20,0 @@
+-    ASSERT(nodes != 0);
+@@ -43 +42 @@
+-typedef std::vector<PlaneRecord> PlaneList;
++using PlaneList = RelVector<PlaneRecord>;
+@@ -45 +44 @@
+-typedef std::set<Vector3 *> VertexSet;
++using VertexSet = RelSet<Vector3 *>;
+@@ -64,2 +62,0 @@
+-bool comparePlanes(const PlaneRecord &first, const PlaneRecord &second);
+-
+@@ -67,0 +65 @@
++    MP6_REL_ALLOCATORS

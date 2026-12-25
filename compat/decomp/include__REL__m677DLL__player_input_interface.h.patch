@@ -1,0 +1,4 @@
+--- a/include/REL/m677DLL/player_input_interface.h
++++ b/include/REL/m677DLL/player_input_interface.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS

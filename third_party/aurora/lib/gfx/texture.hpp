@@ -1,6 +1,7 @@
 #pragma once
 #include <dolphin/gx.h>
 
+#include <atomic>
 #include <utility>
 #include <vector>
 
@@ -12,6 +13,7 @@ struct TextureUpload {
   wgpu::TexelCopyTextureInfo tex;
   wgpu::Extent3D size;
   wgpu::Buffer buffer;
+  ByteBuffer packed; // optional single-level conversion, owned until the worker publishes it
 
   TextureUpload(wgpu::TexelCopyBufferLayout layout, wgpu::TexelCopyTextureInfo tex, wgpu::Extent3D size) noexcept
   : layout(layout), tex(std::move(tex)), size(size) {}
@@ -52,6 +54,24 @@ struct TextureRef {
   bool generatedMips = false;
   // Worker-owned views of immutable mip subresources, retired with the texture.
   mutable std::vector<wgpu::TextureView> generatedMipViews;
+  // [MP6] Texture filtering (gfx/tex_upscale.hpp). autoMips: the game gave
+  // one level and conversion generated the rest for anisotropic filtering;
+  // only 3D draws with the setting on sample past level 0. staticImage: a
+  // converted game image (new_static_texture_2d), the kind 2D draws may
+  // sample from an upscaled copy, which is made by the recording thread on
+  // first use and lives as long as this texture.
+  bool autoMips = false;
+  // A 2D draw only needed the original level. A later perspective bind
+  // must request the complete chain before it uses anisotropic filtering.
+  bool deferredMips = false;
+  bool staticImage = false;
+  // True only for an immutable RGBA8 upload with alpha 255 in every mip.
+  bool opaqueAlpha = false;
+  mutable std::shared_ptr<TextureRef> upscaled;
+  mutable u32 upscaledKey = 0;
+  mutable u32 upscaleQueuedFrame = 0;
+  // Set on the destination by the render worker once it encodes the pass.
+  std::atomic<bool> upscaleEncoded{false};
 
   TextureRef(wgpu::Texture texture, wgpu::TextureView sampleTextureView, wgpu::TextureView attachmentTextureView,
              wgpu::Extent3D size, wgpu::TextureFormat format, uint32_t mipCount, u32 gxFormat)
@@ -72,11 +92,13 @@ struct TextureRef {
 void destroy_retired_textures() noexcept;
 
 TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 gxFormat,
-                                    ArrayRef<uint8_t> data, bool tlut, const char* label) noexcept;
+                                    ArrayRef<uint8_t> data, bool tlut, const char* label, bool flat2D = false) noexcept;
 TextureHandle new_dynamic_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 gxFormat,
                                      const char* label) noexcept;
 TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label,
                                  uint32_t mips = 1) noexcept;
+// [MP6] Whether a copy in this format is stored as R8 (see new_conv_texture).
+bool single_value_copy_r8(u32 gxFormat) noexcept;
 TextureHandle new_conv_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label,
                                uint32_t mips = 1) noexcept;
 void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept;
@@ -188,7 +210,9 @@ struct TextureBind {
   TextureBind(const GXTexObj_& obj, TextureHandle handle, const GXTlutObj_* tlut = nullptr) noexcept
   : ref(std::move(handle)), texObj(obj), sourceData(TextureDataKey::from(obj)), paletteData(PaletteDataKey::from(tlut)) {}
   void reset() noexcept { ref.reset(); }
-  [[nodiscard]] wgpu::SamplerDescriptor get_descriptor() const noexcept;
+  // flat2D: the draw is orthographic, which never takes the anisotropic
+  // filtering setting (tex_upscale::anisotropy).
+  [[nodiscard]] wgpu::SamplerDescriptor get_descriptor(bool flat2D = false) const noexcept;
   operator bool() const noexcept { return ref.operator bool(); }
 };
 } // namespace aurora::gfx

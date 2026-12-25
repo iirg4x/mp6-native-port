@@ -1,0 +1,62 @@
+--- a/src/REL/m655DLL/rope.cpp
++++ b/src/REL/m655DLL/rope.cpp
+@@ -28 +28,5 @@
+-void collectGameObjects(int category, std::vector<GameObject *> *list);
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++#include "mp6_rt_scene.h"
++#endif
++static const u8 ropeShadowAlpha = 0x66;
++void collectGameObjects(int category, RelVector<GameObject *> *list); /* PC: framework signature */
+@@ -67,4 +71,4 @@
+-    static RopeStart starts[3] = {
+-        {{cmToWorld(-250.0f), cmToWorld(449.0f), cmToWorld(-579.0f)}, DATANUM(0x720000, 10)},
+-        {{cmToWorld(0.0f), cmToWorld(449.0f), cmToWorld(-579.0f)}, DATANUM(0x720000, 11)},
+-        {{cmToWorld(250.0f), cmToWorld(449.0f), cmToWorld(-579.0f)}, DATANUM(0x720000, 12)}};
++    RopeStart starts[3] = { /* PC: automatic, only read (no mutable static) */
++        {{-250.0f, 449.0f, -579.0f}, DATANUM(0x720000, 10)},
++        {{0.0f, 449.0f, -579.0f}, DATANUM(0x720000, 11)},
++        {{250.0f, 449.0f, -579.0f}, DATANUM(0x720000, 12)}};
+@@ -92 +96 @@
+-    std::vector<GameObject *> result;
++    RelVector<GameObject *> result;
+@@ -174 +178 @@
+-    startingRecords = rope->points.begin();
++    startingRecords = rope->points.data(); /* PC: pointer, not iterator */
+@@ -197,2 +201,2 @@
+-    RopePoint *first = points.begin() + 1;
+-    RopePoint *last = points.end() - (pinned ? 1 : 0);
++    RopePoint *first = points.data() + 1; /* PC: pointers, not iterators */
++    RopePoint *last = points.data() + points.size() - (pinned ? 1 : 0);
+@@ -226,2 +230,2 @@
+-        std::vector<RopePoint>::iterator point = rope->points.begin();
+-        std::vector<RopePoint>::iterator end = rope->points.end() - (rope->pinned ? 2 : 1);
++        RelVector<RopePoint>::iterator point = rope->points.begin();
++        RelVector<RopePoint>::iterator end = rope->points.end() - (rope->pinned ? 2 : 1);
+@@ -242,2 +246,2 @@
+-            std::vector<RopePoint>::reverse_iterator point = rope->points.rbegin();
+-            std::vector<RopePoint>::reverse_iterator end = rope->points.rend() - 2;
++            RelVector<RopePoint>::reverse_iterator point = rope->points.rbegin();
++            RelVector<RopePoint>::reverse_iterator end = rope->points.rend() - 2;
+@@ -335 +339 @@
+-    GXColor tevColor = {0, 0, 0, 0x66};
++    GXColor tevColor = {0, 0, 0, ropeShadowAlpha};
+@@ -420 +424 @@
+-    std::vector<Vec> centerLine(pointCount + 2);
++    RelVector<Vec> centerLine(pointCount + 2);
+@@ -435 +439 @@
+-    std::vector<Vec> ringPoints(pointCount * 7);
++    RelVector<Vec> ringPoints(pointCount * 7);
+@@ -438,0 +443,7 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++    /* The shadow hook generates its own view of the deformed rope. */
++    if (lbl_802C01B0) {
++        mp6_rt_scene_capture_shadow_grid(rope->ends, matrix, ringPoints.data(),
++                                         pointCount, 7, ropeShadowAlpha, "m655_rope");
++    }
++#endif
+@@ -453,2 +464,3 @@
+-    }
+-}
++        GXEnd(); /* PC: Aurora needs each strip closed */
++    }
++}

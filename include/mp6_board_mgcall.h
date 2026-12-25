@@ -36,7 +36,7 @@ void mbPos2Dto3D(HuVecF *screenPos, HuVecF *worldPos);
 s32 mbLanguageGet(void);
 void mbCoinAddAllExec(int player0Change, int player1Change, int player2Change,
                       int player3Change);
-int HuMCProbe(u32 channel);
+s32 HuMCProbe(s32 channel);
 s32 HuMCMicGet(void);
 
 #endif

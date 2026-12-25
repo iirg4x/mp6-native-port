@@ -1,0 +1,141 @@
+--- a/src/REL/w05Dll/board.c
++++ b/src/REL/w05Dll/board.c
+@@ -0,0 +1,5 @@
++#include "stdio.h"
++#include "mp6_board_compat.h"
++#include "mp6_board.h"
++#include "mp6_water.h"
++#include "mp6_widescreen.h"
+@@ -149,0 +155,3 @@
++    HuVecF *drawPositions;
++    MP6BayFrame bay;
++    void *coast;
+@@ -150,0 +159 @@
++static W05_DRAW_WORK *lbl_1_bss_surface;
+@@ -469,0 +479 @@
++    mp6_widescreen_extend_bay_horizon(mbObjModelIDGet(lbl_1_bss_18));
+@@ -635,0 +646,10 @@
++    if (lbl_1_bss_surface != NULL) {
++        if (lbl_1_bss_surface->surfaceHookModel >= 0) {
++            Hu3DModelKill(lbl_1_bss_surface->surfaceHookModel);
++        }
++        if (lbl_1_bss_surface->effectHookModel >= 0) {
++            Hu3DModelKill(lbl_1_bss_surface->effectHookModel);
++        }
++        HuMemDirectFree(lbl_1_bss_surface);
++        lbl_1_bss_surface = NULL;
++    }
+@@ -2526,0 +2547,15 @@
++    if (currentSpace == MASU_NULL) {
++        return;
++    }
++    firstLinkedSpace = mbMasuAttrFindLink(currentSpace, (1 << 13));
++    if (firstLinkedSpace == MASU_NULL) {
++        return;
++    }
++    secondLinkedSpace = mbMasuAttrFindLink(firstLinkedSpace, (1 << 13));
++    if (secondLinkedSpace == MASU_NULL) {
++        return;
++    }
++    destinationSpace = mbMasuFind_MAttrIdGet(MASU_NULL, 0x40);
++    if (destinationSpace == MASU_NULL) {
++        return;
++    }
+@@ -2528 +2562,0 @@
+-firstLinkedSpace = mbMasuAttrFindLink(currentSpace, (1 << 13));
+@@ -2530 +2563,0 @@
+-secondLinkedSpace = mbMasuAttrFindLink(firstLinkedSpace, (1 << 13));
+@@ -2534,6 +2566,0 @@
+-    for (frame = 1; frame < mbMasuNumGet(); frame++) {
+-        if (mbMasuMAttrGet(frame) & 0x40) {
+-            destinationSpace = frame;
+-            break;
+-        }
+-    }
+@@ -3212,6 +3239,4 @@
+-    for (step = 1; step < mbMasuNumGet(); step++) {
+-        if (spaceAttribute & mbMasuMAttrGet(step)) {
+-            break;
+-        }
+-    }
+-    destinationSpace = step;
++    destinationSpace = mbMasuFind_MAttrIdGet(MASU_NULL, spaceAttribute);
++    if (destinationSpace == MASU_NULL) {
++        return;
++    }
+@@ -4094,0 +4120 @@
++            nextPosition = motion->currentPoint;
+@@ -4721 +4747 @@
+-                mbWinTopInsertMesSet((u32) coinMessage, 0);
++                mp6_board_window_top_insert_text(coinMessage, 0);
+@@ -5492,0 +5519 @@
++    W05_BOARD_WORK *state;
+@@ -5526,2 +5553,9 @@
+-    board = lbl_1_bss_8;
+-    board->modelId = modelId = mbObjCreate(W05BoardDataNumGet(DATANUM(0xdf0000, 4)), NULL, FALSE);
++    state = lbl_1_bss_8;
++    board = lbl_1_bss_surface = OpeningAlloc(sizeof(W05_DRAW_WORK));
++    if (board == NULL) {
++        return;
++    }
++    memset(board, 0, sizeof(W05_DRAW_WORK));
++    board->surfaceHookModel = -1;
++    board->effectHookModel = -1;
++    state->seaModel = modelId = mbObjCreate(W05BoardDataNumGet(DATANUM(0xdf0000, 4)), NULL, FALSE);
+@@ -5639,0 +5674,8 @@
++    state->seaTexCoordsAlt = (W05_TEX_COORD *)board->textureCoords;
++    state->seaTexCoordBase = (W05_TEX_COORD *)board->baseWarpCoords;
++    state->seaTexCoords = (W05_TEX_COORD *)board->warpCoords;
++    state->seaVertices = board->positions;
++    state->seaVertexCount = vertexCount;
++    state->seaWaves = (W05_SEA_WAVE *)board->surfaceVertices;
++    state->particleBoundsStart = board->boundsStart;
++    state->particleBoundsSize = board->boundsSize;
+@@ -5682,0 +5725 @@
++    GXEnd();
+@@ -5705 +5748,4 @@
+-    board = lbl_1_bss_8;
++    board = lbl_1_bss_surface;
++    if (board == NULL) {
++        return;
++    }
+@@ -5755 +5801,22 @@
+-    GXSetArray(GX_VA_POS, board->positions, sizeof(HuVecF));
++    /* Scale only the draw copy. Effects, random phases, simulation and
++     * texture animation use the unmodified sea arrays. */
++    HuVecF *positions = board->positions;
++#ifndef MP6_HEADLESS_BUILD
++    if (!board->drawPositions)
++        board->drawPositions = HuMemDirectMallocNum(2, sizeof(HuVecF) * board->vertexCount, model->mallocNo);
++    if (board->drawPositions) {
++        const float extra = mp6_widescreen_scale_factor() - 1.f;
++        positions = board->drawPositions;
++        for (int i = 0; i < board->vertexCount; ++i) {
++            const HuVecF rest = board->surfaceVertices[i].position;
++            const HuVecF wave = board->positions[i];
++            const float x = rest.x + .35f * (wave.x - rest.x);
++            positions[i].x = x;
++            positions[i].y = mp6_bay_height(rest.y, wave.y, rest.z);
++            positions[i].z = rest.z + .35f * (wave.z - rest.z);
++            if (extra > 0.f && x > 4000.f) positions[i].x += (x - 4000.f) * (4.f * extra);
++            if (extra > 0.f && x < -4000.f) positions[i].x += (x + 4000.f) * (4.f * extra);
++        }
++    }
++#endif
++    GXSetArray(GX_VA_POS, positions, sizeof(HuVecF));
+@@ -5764,0 +5832,10 @@
++    const W05_BOARD_WORK *stage = lbl_1_bss_8;
++    board->bay.docks[0] = board->bay.docks[1] = -1;
++    if (stage) {
++        board->bay.docks[0] = mbObjModelIDGet(stage->hookModels[0]);
++        board->bay.docks[1] = mbObjModelIDGet(stage->hookModels[1]);
++        mp6_bay_flow(&board->bay, stage->seaFlowOffsetS, stage->seaFlowOffsetT,
++                     board->boundsSize.x, board->boundsSize.z);
++    }
++    int water = mp6_water_bay(*matrix, !MBTimeDayGet(), mbObjModelIDGet(lbl_1_bss_18),
++                              model->mallocNo, &board->coast, &board->bay);
+@@ -5765,0 +5843 @@
++    if (water) mp6_water_end();
+@@ -6962,0 +7041,2 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */

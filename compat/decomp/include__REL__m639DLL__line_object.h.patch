@@ -1,0 +1,5 @@
+--- a/include/REL/m639DLL/line_object.h
++++ b/include/REL/m639DLL/line_object.h
+@@ -29 +29 @@
+-    std::list<Line> lines;
++    std::list<Line, RelAllocator<Line> > lines;

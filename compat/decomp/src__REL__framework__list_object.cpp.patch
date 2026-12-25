@@ -1,0 +1,5 @@
+--- a/src/REL/framework/list_object.cpp
++++ b/src/REL/framework/list_object.cpp
+@@ -4 +4 @@
+-ListRoot<RequestObject> requestObjects;
++MP6_REL_OBJECT(ListRoot<RequestObject>, requestObjects);

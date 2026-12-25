@@ -1,0 +1,5 @@
+--- a/src/REL/m634DLL/camera.cpp
++++ b/src/REL/m634DLL/camera.cpp
+@@ -138 +138 @@
+-        &this->registration, std::bind1st(std::mem_fun(&CameraSceneWork::fn_1_11064), this), 4);
++        &this->registration, [this](const EventPacket &event) { this->fn_1_11064(event); }, 4);

@@ -1,0 +1,116 @@
+--- a/src/board/gate.c
++++ b/src/board/gate.c
+@@ -53,0 +54 @@
++    gateBattanNum = 0;
+@@ -72 +73 @@
+-    GATEBATTAN_WORK *temp;
++    int no;
+@@ -86,4 +87,10 @@
+-    temp = HuMemDirectMallocNum(HEAP_HEAP, sizeof(GATEBATTAN_WORK), 0x10000000);
+-    work = temp;
+-    gateBattanDataP[gateBattanNum] = work;
+-    memset(work, 0, sizeof(GATEBATTAN_WORK));
++    for (no = 0; no < GATE_MAX && gateBattanDataP[no]; ++no) {
++    }
++    if (no == GATE_MAX || mbMasuLinkTblGet(masuId, path) < 1) {
++        return;
++    }
++    work = HuMemDirectMallocNum(HEAP_HEAP, sizeof(*work), 0x10000000);
++    if (!work) {
++        return;
++    }
++    memset(work, 0, sizeof(*work));
+@@ -93,0 +101,4 @@
++    if (work->modelId == MB_MODEL_NONE) {
++        HuMemDirectFree(work);
++        return;
++    }
+@@ -95 +106 @@
+-    work->no = gateBattanNum;
++    work->no = no;
+@@ -98 +108,0 @@
+-    mbMasuLinkTblGet(masuId, path);
+@@ -107,2 +117,11 @@
+-    work->obj->work[0] = (u32)work;
+-    gateBattanNum++;
++    if (!work->obj) {
++        mbObjKill(work->modelId);
++        HuMemDirectFree(work);
++        return;
++    }
++    /* The object may receive one last update after the gate has gone away. */
++    work->obj->work[0] = no;
++    gateBattanDataP[no] = work;
++    if (gateBattanNum <= no) {
++        gateBattanNum = no + 1;
++    }
+@@ -113 +132,6 @@
+-    GATEBATTAN_WORK *work = gateBattanDataP[no];
++    GATEBATTAN_WORK *work;
++    if ((unsigned)no >= GATE_MAX || !gateBattanDataP[no]) {
++        return;
++    }
++    work = gateBattanDataP[no];
++    gateBattanDataP[no] = NULL;
+@@ -116 +139,0 @@
+-    gateBattanDataP[no] = NULL;
+@@ -123,7 +146 @@
+-    int no;
+-    void *work;
+-
+-    if(mbMasuAttrGet(masuId) & MASU_FLAG_BATTAN) {
+-        mbMasuLinkTblGet(masuId, path);
+-        no = mbev_GateBattanMasuFind(masuId);
+-        work = gateBattanDataP[no];
++    if ((mbMasuAttrGet(masuId) & MASU_FLAG_BATTAN) && mbMasuLinkTblGet(masuId, path) >= 2) {
+@@ -142 +159 @@
+-        if(work->masuId == masuId) {
++        if(work && work->obj && work->masuId == masuId) {
+@@ -152 +169 @@
+-static void GateBattanMoveStart(GATEBATTAN_WORK *work, int playerNo);
++static void GateBattanMoveStart(GATEBATTAN_WORK *work, int playerNo, const s16 *path);
+@@ -166,2 +183,5 @@
+-
+-    mbMoveNumDispSet(playerNo, FALSE);
++    s16 path[MASU_LINK_MAX];
++
++    if ((unsigned)playerNo >= 4) {
++        return TRUE;
++    }
+@@ -169,0 +190,3 @@
++    if (no < 0 || mbMasuLinkTblGet(masuId, path) < 2) {
++        return TRUE;
++    }
+@@ -170,0 +194 @@
++    mbMoveNumDispSet(playerNo, FALSE);
+@@ -201 +225 @@
+-        } else {
++        } else if (gateBattanDataP[no] == work && work->obj && !mbExitCheck()) {
+@@ -206,2 +230,4 @@
+-            GateBattanMoveStart(work, playerNo);
+-            while(!GateBattanMoveCheck(work)) {
++            if (gateBattanDataP[no] == work && work->obj) {
++                GateBattanMoveStart(work, playerNo, path);
++            }
++            while (gateBattanDataP[no] == work && work->obj && !GateBattanMoveCheck(work)) {
+@@ -220 +246,2 @@
+-    GATEBATTAN_WORK *work = (GATEBATTAN_WORK *)obj->work[0];
++    unsigned no = obj->work[0];
++    GATEBATTAN_WORK *work = no < GATE_MAX ? gateBattanDataP[no] : NULL;
+@@ -223 +250,4 @@
+-    if(mbExitCheck()) {
++    if (!work || work->obj != obj || mbExitCheck()) {
++        if (work && work->obj == obj) {
++            work->obj = NULL;
++        }
+@@ -286,3 +316,2 @@
+-static void GateBattanMoveStart(GATEBATTAN_WORK *work, int playerNo)
+-{
+-    s16 path[MASU_LINK_MAX];
++static void GateBattanMoveStart(GATEBATTAN_WORK *work, int playerNo, const s16 *path)
++{
+@@ -293 +321,0 @@
+-    s16 masuId;
+@@ -303,2 +330,0 @@
+-    masuId = work->masuId;
+-    mbMasuLinkTblGet(masuId, path);

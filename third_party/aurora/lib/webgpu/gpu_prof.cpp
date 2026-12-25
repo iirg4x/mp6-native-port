@@ -1,5 +1,6 @@
 #include "gpu_prof.hpp"
 
+#ifndef AURORA_PLAYER_BUILD
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 // Safari (WebKit) advertises timestamp-query, but a frame that resolves pass
@@ -13,6 +14,7 @@ EM_JS(int, aurora_web_timestamps_blocked, (), {
 });
 #endif
 
+#include "../gfx/raytracing.hpp"
 #include "../internal.hpp"
 #include "gpu.hpp"
 #include <aurora/aurora.h>
@@ -304,6 +306,8 @@ uint32_t alloc_zone() {
 }
 } // namespace
 
+bool capture_frame_active() { return false; }
+
 void initialize() {
   g_enabled = g_device.HasFeature(wgpu::FeatureName::TimestampQuery);
   if (!g_enabled) {
@@ -376,7 +380,7 @@ void frame_begin(const wgpu::CommandEncoder& encoder) {
   }
 }
 
-void frame_end(const wgpu::CommandEncoder& encoder) {
+void frame_end(const wgpu::CommandEncoder& encoder, uint64_t) {
   if (!g_enabled || !g_frameActive) {
     return;
   }
@@ -482,15 +486,20 @@ Zone::~Zone() {
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <vector>
 #include <aurora/aurora.h>
 
 namespace aurora::webgpu::gpu_prof {
 namespace {
 // All GPU objects/recording state belong to the render worker. Only requests
 // and the published value snapshot cross threads. Never wait for readback.
-constexpr uint32_t MaxPasses = 256, QueryCount = MaxPasses * 2;
+constexpr uint32_t MaxPasses = AURORA_GPU_CAPTURE_PASSES, QueryCount = MaxPasses * 2;
 constexpr uint64_t BufferSize = QueryCount * sizeof(uint64_t);
-constexpr size_t RingDepth = 4, HistorySize = 120;
+// Readback slots in flight. A mobile driver can hold a map callback for several
+// frames, and an unlocked-FPS run submits 130+ frames a second; with 4 slots
+// a frame could find none free and lose its timing. Each slot is two 4 KiB
+// buffers and a query set, so 8 is cheap.
+constexpr size_t RingDepth = 8, HistorySize = 120;
 enum State { Pending, Mapped, Failed };
 struct Completion { std::atomic<int> state{Pending}; };
 struct Slot {
@@ -500,7 +509,10 @@ struct Slot {
   std::array<std::array<char, 64>, MaxPasses> names{};
   uint32_t count = 0;
   uint64_t generation = 0;
+  uint64_t captureGeneration = 0;
+  uint64_t frameSeq = 0;
   bool overflow = false;
+  bool capturePasses = false;
 };
 struct Sample {
   double span = 0, between = 0;
@@ -509,6 +521,7 @@ struct Sample {
 std::array<Slot, RingDepth> slots;
 Slot* recording = nullptr;
 Slot* submitted = nullptr;
+uint64_t frameCaptureRequest = 0;
 std::atomic<uint64_t> request{0}; // bit 0 = enabled, upper bits = generation
 uint64_t generation = 0;
 std::atomic<bool> supported{false};
@@ -527,6 +540,42 @@ std::array<Sample, HistorySize> history{};
 std::array<std::array<char,64>, AURORA_GPU_STAT_ROWS> names{};
 uint32_t samples = 0, cursor = 0, nameCount = 0, dropped = 0;
 bool mapFailed = false;
+
+// The per-frame stream shares the queries with the live history but has its
+// own lifetime and backpressure. Only settled readbacks enter this queue.
+// Settled frames wait here until the game thread drains them (once a tick). 512
+// covers a ~4 s stall at 130 frames a second; memory stays bounded (a frame is
+// a ~2.5 KiB summary plus its pass list when pass intervals are on).
+constexpr size_t CaptureCapacity = 512;
+std::atomic<uint64_t> captureRequest{0}; // bit 0 = enabled, upper bits = generation
+std::atomic<bool> capturePasses{false};
+std::mutex captureMutex;
+struct CaptureFrame {
+  AuroraGpuFrameTiming summary;
+  uint64_t firstGpuNs = 0;
+  std::vector<AuroraGpuPassInterval> passes;
+};
+std::array<CaptureFrame, CaptureCapacity> captureFrames;
+size_t captureHead = 0, captureCount = 0;
+uint32_t captureDropped = 0;
+AuroraGpuCaptureStatus captureState = AURORA_GPU_CAPTURE_COLLECTING;
+
+void reset_capture() {
+  captureHead = captureCount = captureDropped = 0;
+  captureState = AURORA_GPU_CAPTURE_COLLECTING;
+}
+
+bool same_capture(uint64_t token) {
+  return (token & 1) && token == captureRequest.load(std::memory_order_acquire);
+}
+
+void drop_capture(uint64_t token, bool failed = false) {
+  if (!same_capture(token)) return;
+  std::lock_guard lock(captureMutex);
+  if (!same_capture(token)) return;
+  ++captureDropped;
+  if (failed) captureState = AURORA_GPU_CAPTURE_FAILED;
+}
 
 void reset_history(uint64_t current) {
   generation = current;
@@ -686,33 +735,115 @@ void publish() {
   published=out;
   publishedGeneration=generation;
 }
-void consume(Slot& slot) {
-  const auto* timestamps=static_cast<const uint64_t*>(slot.readback.GetConstMappedRange(0,BufferSize));
-  if (!timestamps) { ++dropped; cancel_timing_snapshot(); return; }
-  if (!slot.count || slot.overflow) { ++dropped; return; }
-  struct Interval { uint64_t begin,end; };
-  std::array<Interval,MaxPasses> intervals{};
-  // Reject incomplete/reset/invalid query results as a frame, never as zero ms.
-  for (uint32_t i=0;i<slot.count;++i) {
-    uint64_t a=timestamps[2*i], b=timestamps[2*i+1];
-    if (!a || b<a || b-a>5'000'000'000ULL) { ++dropped; return; }
-    intervals[i]={a,b};
+enum class Measurement { Valid, Unmapped, Incomplete, Invalid };
+
+struct Timing {
+  double spanMs = 0, betweenMs = 0;
+  std::array<double, MaxPasses> passMs;
+  const uint64_t* timestamps = nullptr;
+  uint64_t firstGpuNs = 0;
+};
+
+Measurement measure(Slot& slot, Timing& timing) {
+  const auto* timestamps = static_cast<const uint64_t*>(slot.readback.GetConstMappedRange(0, BufferSize));
+  if (!timestamps) return Measurement::Unmapped;
+  if (!slot.count || slot.overflow) return Measurement::Incomplete;
+  struct Interval { uint64_t begin, end; };
+  std::array<Interval, MaxPasses> intervals;
+  constexpr uint64_t MaxSpanNs = 5'000'000'000ULL;
+  for (uint32_t i = 0; i < slot.count; ++i) {
+    const uint64_t begin = timestamps[i * 2], end = timestamps[i * 2 + 1];
+    if (!begin || end < begin || end - begin > MaxSpanNs) return Measurement::Invalid;
+    intervals[i] = {begin, end};
+    timing.passMs[i] = (end - begin) * 1e-6;
   }
-  Sample sample;
-  for (uint32_t i=0;i<slot.count;++i)
-    sample.rows[row_for(slot.names[i].data())] += (intervals[i].end-intervals[i].begin)*1e-6;
-  std::sort(intervals.begin(),intervals.begin()+slot.count,[](auto a,auto b){return a.begin<b.begin;});
-  uint64_t first=intervals[0].begin, end=first, covered=0;
-  for (uint32_t i=0;i<slot.count;++i) {
-    auto interval=intervals[i];
-    if (interval.end>end) {
-      covered += interval.end-std::max(end,interval.begin);
-      end=interval.end;
+  std::sort(intervals.begin(), intervals.begin() + slot.count, [](auto a, auto b) { return a.begin < b.begin; });
+  const uint64_t first = intervals[0].begin;
+  uint64_t end = first, covered = 0;
+  for (uint32_t i = 0; i < slot.count; ++i) {
+    const auto interval = intervals[i];
+    if (interval.end > end) {
+      covered += interval.end - std::max(end, interval.begin);
+      end = interval.end;
     }
   }
-  if (end-first>5'000'000'000ULL) { ++dropped; return; }
-  sample.span=(end-first)*1e-6;
-  sample.between=(end-first-covered)*1e-6;
+  if (end - first > MaxSpanNs) return Measurement::Invalid;
+  timing.spanMs = (end - first) * 1e-6;
+  timing.betweenMs = (end - first - covered) * 1e-6;
+  timing.timestamps = timestamps;
+  timing.firstGpuNs = first;
+  return Measurement::Valid;
+}
+
+void capture_timing(const Slot& slot, const Timing& timing) {
+  AuroraGpuFrameTiming frame{.frameSeq = slot.frameSeq, .spanMs = timing.spanMs, .betweenMs = timing.betweenMs};
+  const auto dxr = gfx::raytracing::take_gpu_timing(slot.frameSeq);
+  frame.dxrMeasured = dxr.measuredRays;
+  frame.dxrExpected = dxr.expectedRays;
+  if (dxr.measuredRays && dxr.measuredRays == dxr.expectedRays) {
+    frame.dxrAccelerationMs = dxr.accelerationNs * 1e-6;
+    frame.dxrDispatchMs = dxr.dispatchNs * 1e-6;
+  }
+  for (uint32_t i = 0; i < slot.count; ++i) {
+    if (timing.passMs[i] == 0) continue;
+    const char* label = slot.names[i].data();
+    auto* end = frame.rows + frame.rowCount;
+    auto* row = std::find_if(frame.rows, end, [label](const auto& entry) {
+      return std::strcmp(entry.name, label) == 0;
+    });
+    if (row == end) {
+      if (frame.rowCount == AURORA_GPU_CAPTURE_ROWS) {
+        drop_capture(slot.captureGeneration);
+        return;
+      }
+      std::memcpy(row->name, label, sizeof row->name);
+      ++frame.rowCount;
+    }
+    row->ms += timing.passMs[i];
+  }
+  std::lock_guard lock(captureMutex);
+  if (!same_capture(slot.captureGeneration)) return;
+  if (captureCount == CaptureCapacity) {
+    ++captureDropped;
+    return;
+  }
+  auto& captured = captureFrames[(captureHead + captureCount) % CaptureCapacity];
+  captured.summary = frame;
+  captured.firstGpuNs = slot.capturePasses ? timing.firstGpuNs : 0;
+  captured.passes.resize(slot.capturePasses ? slot.count : 0);
+  for (uint32_t i = 0; i < captured.passes.size(); ++i) {
+    const uint64_t begin = timing.timestamps[i * 2], end = timing.timestamps[i * 2 + 1];
+    auto& pass = captured.passes[i];
+    std::memcpy(pass.name, slot.names[i].data(), sizeof pass.name);
+    pass.offsetNs = begin - timing.firstGpuNs;
+    pass.durationNs = end - begin;
+  }
+  ++captureCount;
+  if (captureState == AURORA_GPU_CAPTURE_COLLECTING) captureState = AURORA_GPU_CAPTURE_READY;
+}
+
+void consume(Slot& slot) {
+  const bool live = slot.generation == generation && (generation & 1);
+  const bool capture = slot.frameSeq && same_capture(slot.captureGeneration);
+  if (!live && !capture) return;
+  Timing timing;
+  const auto result = measure(slot, timing);
+  if (result != Measurement::Valid) {
+    if (capture) drop_capture(slot.captureGeneration, result != Measurement::Incomplete);
+    if (live) {
+      ++dropped;
+      if (result == Measurement::Unmapped) cancel_timing_snapshot();
+    }
+    return;
+  }
+  if (capture) capture_timing(slot, timing);
+  if (!live) return;
+  Sample sample;
+  for (uint32_t i = 0; i < slot.count; ++i) {
+    sample.rows[row_for(slot.names[i].data())] += timing.passMs[i];
+  }
+  sample.span = timing.spanMs;
+  sample.between = timing.betweenMs;
   history[cursor]=sample;
   cursor=(cursor+1)%HistorySize;
   samples=std::min<uint32_t>(samples+1,HistorySize);
@@ -731,12 +862,15 @@ void drain() {
     const int state=slot.completion->state.load(std::memory_order_acquire);
     if (state==Pending) continue;
     if (state==Mapped) {
-      if (slot.generation==generation && (generation&1)) consume(slot);
+      consume(slot);
       slot.readback.Unmap();
-    } else if (slot.generation==generation) {
-      ++dropped;
-      mapFailed=true;
-      cancel_timing_snapshot();
+    } else {
+      if (slot.frameSeq) drop_capture(slot.captureGeneration, true);
+      if (slot.generation == generation && (generation & 1)) {
+        ++dropped;
+        mapFailed = true;
+        cancel_timing_snapshot();
+      }
     }
     slot.completion.reset();
   }
@@ -753,6 +887,8 @@ void allocate(Slot& slot) {
   slot.readback=g_device.CreateBuffer(&read);
 }
 } // namespace
+
+bool capture_frame_active() { return recording && same_capture(frameCaptureRequest); }
 
 void initialize() {
   supported.store(g_device.HasFeature(wgpu::FeatureName::TimestampQuery)
@@ -772,6 +908,13 @@ void initialize() {
 void shutdown() {
   supported.store(false);
   recording=submitted=nullptr;
+  frameCaptureRequest = 0;
+  {
+    std::lock_guard lock(captureMutex);
+    captureRequest.store((captureRequest.load() + 2) & ~1ULL, std::memory_order_release);
+    capturePasses.store(false);
+    reset_capture();
+  }
   for (auto& slot:slots) {
     // Callbacks retain only Completion, never a recycled Slot or GPU handle.
     if (slot.readback) slot.readback.Destroy();
@@ -784,27 +927,41 @@ void shutdown() {
 }
 void frame_begin(const wgpu::CommandEncoder&) {
   recording=nullptr;
+  frameCaptureRequest = captureRequest.load(std::memory_order_acquire);
   const uint64_t current=request.load(std::memory_order_acquire);
   if (current!=generation) reset_history(current);
   drain();
-  if (!(current&1) || !supported.load()) return;
+  const bool live = current & 1;
+  if ((!live && !(frameCaptureRequest & 1)) || !supported.load()) return;
   for (auto& slot:slots) {
     if (slot.completion) continue;
     allocate(slot);
     slot.count=0;
     slot.overflow=false;
     slot.generation=current;
+    slot.capturePasses = (frameCaptureRequest & 1) && capturePasses.load(std::memory_order_relaxed);
     recording=&slot;
     break;
   }
-  if (!recording) ++dropped;
-  publish();
+  if (live) {
+    if (!recording) ++dropped;
+    publish();
+  }
 }
-void frame_end(const wgpu::CommandEncoder& encoder) {
-  if (!recording) return;
+void frame_end(const wgpu::CommandEncoder& encoder, uint64_t frameSeq) {
+  if (!recording || !recording->count) {
+    // A frame that recorded no timed pass (hidden frames, replays that skipped
+    // every pass) has nothing to measure: that is not a lost result. Only a
+    // frame that found every readback slot busy loses its timing.
+    const bool noSlot = !recording;
+    recording = nullptr;
+    if (noSlot && frameSeq && (frameCaptureRequest & 1) && supported.load()) drop_capture(frameCaptureRequest);
+    return;
+  }
   auto& slot=*recording;
   recording=nullptr;
-  if (!slot.count) return;
+  slot.frameSeq = frameSeq;
+  slot.captureGeneration = frameCaptureRequest;
   encoder.ResolveQuerySet(slot.queries,0,slot.count*2,slot.resolve,0);
   encoder.CopyBufferToBuffer(slot.resolve,0,slot.readback,0,BufferSize);
   submitted=&slot;
@@ -878,13 +1035,66 @@ extern "C" bool aurora_gpu_timing_snapshot_read(uint64_t requestId, AuroraGpuTim
   return true;
 }
 
+extern "C" void aurora_gpu_capture_set_enabled(bool enabled) {
+  using namespace aurora::webgpu::gpu_prof;
+  std::lock_guard lock(captureMutex);
+  const uint64_t current = captureRequest.load();
+  if (bool(current & 1) == enabled) return;
+  reset_capture();
+  captureRequest.store(((current + 2) & ~1ULL) | uint64_t(enabled), std::memory_order_release);
+}
+
+extern "C" void aurora_gpu_capture_set_pass_intervals(bool enabled) {
+  aurora::webgpu::gpu_prof::capturePasses.store(enabled, std::memory_order_relaxed);
+}
+
+extern "C" AuroraGpuCaptureStatus aurora_gpu_capture_status(void) {
+  using namespace aurora::webgpu::gpu_prof;
+  std::lock_guard lock(captureMutex);
+  if (!supported.load()) return AURORA_GPU_CAPTURE_UNSUPPORTED;
+  return captureRequest.load() & 1 ? captureState : AURORA_GPU_CAPTURE_DISABLED;
+}
+
+static size_t drain_gpu_capture(AuroraGpuFrameTiming* out, size_t capacity, uint32_t* dropped,
+                                AuroraGpuPassTimeline* timeline) {
+  using namespace aurora::webgpu::gpu_prof;
+  std::lock_guard lock(captureMutex);
+  if (dropped) *dropped = captureDropped;
+  if (!out) return 0;
+  const size_t count = std::min(capacity, captureCount);
+  if (count && timeline) {
+    const auto& first = captureFrames[captureHead];
+    timeline->firstGpuNs = first.firstGpuNs;
+    timeline->passCount = static_cast<uint32_t>(first.passes.size());
+    std::copy(first.passes.begin(), first.passes.end(), timeline->passes);
+  }
+  for (size_t i = 0; i < count; ++i) {
+    out[i] = captureFrames[captureHead].summary;
+    captureHead = (captureHead + 1) % CaptureCapacity;
+  }
+  captureCount -= count;
+  return count;
+}
+
+extern "C" size_t aurora_gpu_capture_drain(AuroraGpuFrameTiming* out, size_t capacity, uint32_t* dropped) {
+  return drain_gpu_capture(out, capacity, dropped, nullptr);
+}
+
+extern "C" bool aurora_gpu_capture_drain_frame(AuroraGpuFrameTiming* out, AuroraGpuPassTimeline* timeline,
+                                                uint32_t* dropped) {
+  return drain_gpu_capture(out, 1, dropped, timeline) != 0;
+}
+
+#endif
 #endif
 
+#ifndef AURORA_PLAYER_BUILD
 namespace aurora::gfx {
 const wgpu::PassTimestampWrites* gpu_pass_timestamps(const char* label) noexcept {
   return webgpu::gpu_prof::pass_writes(label);
 }
 }
+#endif
 
 #ifdef TRACY_ENABLE
 extern "C" void aurora_gpu_stats_set_enabled(bool) {}
@@ -892,6 +1102,17 @@ extern "C" void aurora_gpu_stats_read(AuroraGpuStats* out) { if (out) *out={}; }
 extern "C" uint64_t aurora_gpu_timing_snapshot_request(void) { return 0; }
 extern "C" bool aurora_gpu_timing_snapshot_read(uint64_t, AuroraGpuTimingSnapshot* out) {
   if (out) *out = {};
+  return false;
+}
+extern "C" void aurora_gpu_capture_set_enabled(bool) {}
+extern "C" void aurora_gpu_capture_set_pass_intervals(bool) {}
+extern "C" AuroraGpuCaptureStatus aurora_gpu_capture_status(void) { return AURORA_GPU_CAPTURE_UNSUPPORTED; }
+extern "C" size_t aurora_gpu_capture_drain(AuroraGpuFrameTiming*, size_t, uint32_t* dropped) {
+  if (dropped) *dropped = 0;
+  return 0;
+}
+extern "C" bool aurora_gpu_capture_drain_frame(AuroraGpuFrameTiming*, AuroraGpuPassTimeline*, uint32_t* dropped) {
+  if (dropped) *dropped = 0;
   return false;
 }
 #endif

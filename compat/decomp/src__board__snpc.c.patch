@@ -1,0 +1,22 @@
+--- a/src/board/snpc.c
++++ b/src/board/snpc.c
+@@ -4,0 +5,2 @@
++#include "game/board/branch.h"
++#include "mp6_shadow_quality.h"
+@@ -1010 +1012,3 @@
+-        return;
++        /* Native builds have always returned FALSE here: the hook stays armed and only
++         * the last player's end of turn runs the event. */
++        return FALSE;
+@@ -3799,2 +3803 @@
+-        if (lbl_802C01B4 && lbl_802C01BA
+-            && (shadowData->attr & (1 << 3))) {
++        if (mp6_shadow_draw_raster(shadowData)) {
+@@ -3885,2 +3888 @@
+-        if (lbl_802C01B4 && lbl_802C01BA
+-            && (shadowData->attr & (1 << 3))) {
++        if (mp6_shadow_draw_raster(shadowData)) {
+@@ -3965,2 +3967 @@
+-    if (lbl_802C01B4 && lbl_802C01BA
+-        && (shadowData->attr & (1 << 3))) {
++    if (mp6_shadow_draw_raster(shadowData)) {

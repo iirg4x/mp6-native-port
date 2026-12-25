@@ -24,9 +24,11 @@ class XeGTAOResourceReuse(unittest.TestCase):
         encode = source.split("void encode(", 1)[1].split("void composite(", 1)[0]
         previous = encode.index("const bool previousUpstream = job.upstreamSignal;")
         retire = encode.index("if (!upstream && previousUpstream) job.upstream = {};")
-        legacy = encode.index("if (!upstream && (!job.ao[0]")
+        tile = encode.index("const bool tiled = !upstream && g_tileSchedule.use(")
+        legacy = encode.index("g_signalScratch.acquire(job.signal,")
         self.assertLess(previous, retire)
-        self.assertLess(retire, legacy)
+        self.assertLess(retire, tile)
+        self.assertLess(tile, legacy)
         # A normal XeGTAO frame keeps its textures and per-buffer upload cache.
         self.assertEqual(encode.count("job.upstream = {};"), 1)
 
@@ -62,12 +64,13 @@ class XeGTAOResourceReuse(unittest.TestCase):
         self.assertNotIn("wgpu::BindGroup main", resources)
         self.assertNotIn("wgpu::TextureView", resources)
         dispatch = source.split("    void dispatch(", 1)[1].split("    bool initialization_failed", 1)[0]
-        self.assertIn("const Scratch &scratch", dispatch)
+        self.assertIn("DispatchRegion work", dispatch)
         self.assertIn("pass.SetBindGroup(0, r.common);", dispatch)
-        self.assertIn("scratch.width", dispatch)
-        self.assertIn("scratch.height", dispatch)
+        self.assertIn("work.width", dispatch)
+        self.assertIn("work.height", dispatch)
         encode = source.split("    void encode(", 1)[1]
         self.assertIn("r.scratch = acquire_scratch(device, width, height);", encode)
+        self.assertIn("r.scratch->width == width && r.scratch->height == height", encode)
         self.assertIn("const Scratch &s = *r.scratch;", encode)
 
     def test_hilbert_lut_is_pipeline_owned_and_uploaded_once_outside_allocate(self):

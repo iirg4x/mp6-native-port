@@ -1,0 +1,25 @@
+--- a/include/REL/framework/registered_value.h
++++ b/include/REL/framework/registered_value.h
+@@ -10,2 +10,3 @@
+-    long priority : 30;            // The scene category the sphere is gathered under.
+-    unsigned long : 2;
++    MP6_REL_ALLOCATORS
++    s32 priority : 30;            // The scene category the sphere is gathered under.
++    u32 : 2;
+@@ -17 +18 @@
+-    RegisteredValue(long category = 0);
++    RegisteredValue(s32 category = 0);
+@@ -19,2 +20,2 @@
+-    RegisteredValue(const Sphere &sphere, long category = 0);
+-    RegisteredValue(const Point3d &point, long category = 0);
++    RegisteredValue(const Sphere &sphere, s32 category = 0);
++    RegisteredValue(const Point3d &point, s32 category = 0);
+@@ -28 +29 @@
+-    void setPriority(unsigned long category);
++    void setPriority(u32 category);
+@@ -36 +37 @@
+-void collectCategoryValues(std::vector<Sphere *> *out, long category);
++void collectCategoryValues(RelVector<Sphere *> *out, s32 category);
+@@ -38 +39 @@
+-void collectCategorySpheres(std::vector<Sphere *> *out, long category);
++void collectCategorySpheres(RelVector<Sphere *> *out, s32 category);

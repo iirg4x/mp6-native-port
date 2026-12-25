@@ -1,0 +1,29 @@
+--- a/src/REL/m607DLL/minigame.c
++++ b/src/REL/m607DLL/minigame.c
+@@ -5,0 +6,5 @@
++
++typedef struct M607ObjectManagerWork {
++    OMOBJ *object;
++    s32 frameCount;
++} M607ObjectManagerWork;
+@@ -113 +118 @@
+-#include "include/game/gamework.h"
++#include "game/gamework.h"
+@@ -270 +275 @@
+-    fn_1_2BC(0xA, 8, fn_1_1180);
++    fn_1_2BC(0xA, sizeof(M607ObjectManagerWork), fn_1_1180);
+@@ -273 +278 @@
+-        lbl_1_bss_4C[setupPlayer] = fn_1_2BC(0x14, 0x54, fn_1_6318);
++        lbl_1_bss_4C[setupPlayer] = fn_1_2BC(0x14, sizeof(M607PlayerWork), fn_1_6318);
+@@ -277 +282 @@
+-    lbl_1_bss_20 = fn_1_2BC(0x14, 0x4C, fn_1_90E0);
++    lbl_1_bss_20 = fn_1_2BC(0x14, sizeof(M607RootWork), fn_1_90E0);
+@@ -369,5 +373,0 @@
+-
+-typedef struct M607ObjectManagerWork {
+-    OMOBJ *object;
+-    s32 frameCount;
+-} M607ObjectManagerWork;
+@@ -2649 +2649 @@
+-        lbl_1_bss_24[outerIndex] = fn_1_2BC(0x14, 0x3C, fn_1_D83C);
++        lbl_1_bss_24[outerIndex] = fn_1_2BC(0x14, sizeof(M607ItemWork), fn_1_D83C);

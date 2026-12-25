@@ -1,0 +1,7 @@
+--- a/src/REL/framework/pad_control.cpp
++++ b/src/REL/framework/pad_control.cpp
+@@ -114,3 +114,3 @@
+     halfAngle = this->range.distanceTo(angle) / 2.0f;
+-    absoluteAngle = __fabsf(halfAngle);
++    absoluteAngle = fabsf(halfAngle);
+     absoluteAngleDouble = absoluteAngle;

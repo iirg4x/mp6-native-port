@@ -2,8 +2,8 @@
 
 These are active build inputs, not historical patch proposals.
 
-- `decomp/`: one unified diff per recovered source file, mirrored by source
-  path. `tools/apply_patches.py` verifies removed lines against the pinned
+- `decomp/`: one unified diff per recovered source file, named by its decomp
+  path with `/` as `__` (`src__game__frand.c.patch`). `tools/apply_patches.py` verifies removed lines against the pinned
   source and writes only to `build/patched-src/`. Zero-context diffs keep
   unchanged recovered game code out of this repository.
 - `aurora/deps/`: the only Aurora-side patches left. They adapt third-party

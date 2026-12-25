@@ -1,0 +1,10 @@
+--- a/include/REL/m673DLL/scene_billboard.h
++++ b/include/REL/m673DLL/scene_billboard.h
+@@ -4,0 +5 @@
++#include "REL/m673DLL/position_table.h"
+@@ -11,3 +12,2 @@
+-struct SceneBillboard : GameObject {
+-    Vec position; // Anchors the effect and supplies a position to the scene table.
+-    std::auto_ptr<FollowEffect> followEffect; // Owns the textured quad drawn at the billboard
++struct SceneBillboard : ScenePositionSource {
++    std::unique_ptr<FollowEffect> followEffect; // Owns the textured quad drawn at the billboard

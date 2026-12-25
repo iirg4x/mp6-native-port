@@ -6,7 +6,7 @@
 // Output layout mirrors mp6-native's own first-run importer exactly
 // (src/content/content_import.cpp): engine files land at the output
 // root (mp6native.exe, its DLLs, res/...) and disc content lands under
-// content/GP6E01/{sys/boot.bin, sys/fst.bin, files/...}. The write order
+// content/GP6E01/{sys/, files/...}. The write order
 // -- every wanted file, then sys/boot.bin, then sys/fst.bin dead last --
 // reproduces content_import.cpp's "torn-import safety" contract (its
 // comment: fst.bin is the single load-bearing probe file every content
@@ -17,6 +17,8 @@
 // non-bootable.
 
 import { readZipEntry } from "./zip-reader.js";
+
+import { VISUALS_PATH } from "./disc-visuals.js";
 
 export const STATE = {
     IDLE: "idle",
@@ -66,6 +68,11 @@ export function buildOutputItems(discSource, engineZip) {
             open: () => discSource.readWantedFile(entry),
         });
     }
+    items.push({
+        path: CONTENT_ROOT + "/" + VISUALS_PATH,
+        size: discSource.visuals.length,
+        open: () => oneShotChunks(discSource.visuals),
+    });
     if (discSource.bootBytes) {
         items.push({
             path: `${CONTENT_ROOT}/sys/boot.bin`,

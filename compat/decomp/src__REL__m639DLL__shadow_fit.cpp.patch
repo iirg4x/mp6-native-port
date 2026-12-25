@@ -1,0 +1,11 @@
+--- a/src/REL/m639DLL/shadow_fit.cpp
++++ b/src/REL/m639DLL/shadow_fit.cpp
+@@ -33 +33 @@
+-    std::vector<Sphere> actorPositions;
++    RelVector<Sphere> actorPositions;
+@@ -36 +36 @@
+-    std::vector<Sphere> selectedPositions;
++    RelVector<Sphere> selectedPositions;
+@@ -40 +40 @@
+-    std::vector<Sphere *> positions;
++    ShadowSpheres positions;

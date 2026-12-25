@@ -1,0 +1,64 @@
+--- a/src/REL/m669DLL/game.c
++++ b/src/REL/m669DLL/game.c
+@@ -11 +11 @@
+-#include "include/dolphin/types.h"
++#include "dolphin/types.h"
+@@ -16,0 +17 @@
++#include "mp6_widescreen.h"
+@@ -45,6 +46,6 @@
+-#include "include/game/audio.h"
+-#include "include/game/data.h"
+-#include "include/game/memory.h"
+-#include "include/datadir_enum.h"
+-#include "include/game/frand.h"
+-#include "include/string.h"
++#include "game/audio.h"
++#include "game/data.h"
++#include "game/memory.h"
++#include "datadir_enum.h"
++#include "game/frand.h"
++#include "string.h"
+@@ -52,2 +53,2 @@
+-#include "include/game/gamework.h"
+-#include "include/game/gamemes.h"
++#include "game/gamework.h"
++#include "game/gamemes.h"
+@@ -183,0 +185,6 @@
++typedef struct M669SceneSetupWork {
++    OMOBJ *scene;
++    s32 soundHandle;
++    s32 frameCount;
++} M669SceneSetupWork;
++
+@@ -385 +392 @@
+-    fn_1_1A8(10, 12, fn_1_59F4);
++    fn_1_1A8(10, sizeof(M669SceneSetupWork), fn_1_59F4);
+@@ -387 +394 @@
+-    lbl_1_bss_CC = fn_1_1A8(10, 64, fn_1_5FA8);
++    lbl_1_bss_CC = fn_1_1A8(10, sizeof(M669HerdWork), fn_1_5FA8);
+@@ -393 +400 @@
+-            lbl_1_bss_28 = fn_1_1A8(10, 20, fn_1_EA4C);
++            lbl_1_bss_28 = fn_1_1A8(10, sizeof(M669PlayerSetupWork), fn_1_EA4C);
+@@ -399 +406 @@
+-                fn_1_1A8(10, 36, fn_1_7308);
++                fn_1_1A8(10, sizeof(M669ImpactWork), fn_1_7308);
+@@ -436 +442,0 @@
+-    s32 managerData;
+@@ -438 +443,0 @@
+-    managerData = (s32)object->data;
+@@ -571,6 +575,0 @@
+-typedef struct M669SceneSetupWork {
+-    OMOBJ *scene;
+-    s32 soundHandle;
+-    s32 frameCount;
+-} M669SceneSetupWork;
+-
+@@ -606,0 +606,2 @@
++    /* Widescreen: the meadow stops just outside the 4:3 frame. */
++    mp6_widescreen_extend_terrain_sides(work->scene->mdlId[0], "jimen", 0.0f, 0);
+@@ -3414 +3415 @@
+-        lbl_1_bss_1C[index] = fn_1_1A8(10, 52, fn_1_11134);
++        lbl_1_bss_1C[index] = fn_1_1A8(10, sizeof(M669MotionWork), fn_1_11134);
+@@ -3615 +3616 @@
+-        work->secondaryWork = fn_1_1A8(10, 92, fn_1_130C8);
++        work->secondaryWork = fn_1_1A8(10, sizeof(M669FollowingEffectWork), fn_1_130C8);

@@ -12,85 +12,62 @@
 
 namespace mp6::ui {
 
-using SelectButtonCallback = std::function<void()>;
+class SettingDetails;
 
+// The control owns its live value and input semantics. Rml supplies focus and
+// accessible labels. All visible text, arrows and toggles are drawn by the book.
 class SelectButton : public FluentComponent<SelectButton> {
 public:
-    struct Props {
-        Rml::String key;
-        Rml::String value;
-        Rml::String icon;
-        bool modified = false;
-        bool submit = true;
-    };
-
-    SelectButton(Rml::Element *parent, Props props);
-
-    virtual bool modified() const;
-    void set_modified(bool value);
-    void set_value_label(const Rml::String &value);
-    SelectButton &on_pressed(SelectButtonCallback callback);
-    void on_step(std::function<bool(int)> callback) { mStep = std::move(callback); }
-    void step_availability(std::function<bool(int)> callback) { mCanStep = std::move(callback); }
-    virtual bool can_step(int direction) const { return !disabled() && (!mCanStep || mCanStep(direction)); }
+    SelectButton(Rml::Element *parent, Rml::String key);
     void update() override;
+    const Rml::String &key_label() const { return mKey; }
+    const Rml::String &value_label() const { return mValue; }
+    void step(int direction);
+
+    virtual bool modified() const = 0;
+    virtual bool can_step(int direction) const = 0;
+    virtual bool reset() = 0;
+    virtual Rml::String step_label(int direction) const = 0;
 
 protected:
-    void update_props(Props props);
-    virtual bool handle_nav_command(NavCommand cmd);
+    virtual Rml::String format_value() const = 0;
+    virtual bool handle_nav_command(NavCommand cmd) = 0;
 
-    Props mProps;
-    std::function<bool(int)> mStep;
-    std::function<bool(int)> mCanStep;
-    Rml::Element *mKeyElem = nullptr;
-    Rml::Element *mIconElem = nullptr;
-    Rml::Element *mValueElem = nullptr;
+private:
+    Rml::String mKey, mValue;
+    Rml::Element *mValueElement;
 };
 
-class BaseControlledSelectButton : public SelectButton {
-public:
-    BaseControlledSelectButton(Rml::Element *parent, Props props)
-        : SelectButton(parent, std::move(props))
-    {
-    }
-
-    void update() override;
-
-protected:
-    virtual Rml::String format_value() = 0;
-};
-
-class ControlledSelectButton : public BaseControlledSelectButton {
+class ControlledSelectButton final : public SelectButton {
 public:
     struct Props {
         Rml::String key;
         std::function<Rml::String()> getValue;
         std::function<bool()> isDisabled;
         std::function<bool()> isModified;
-        bool submit = true;
     };
 
-    ControlledSelectButton(Rml::Element *parent, Props props)
-        : BaseControlledSelectButton(parent,
-              {
-                  .key = std::move(props.key),
-                  .submit = props.submit,
-              })
-        , mGetValue(std::move(props.getValue))
-        , mIsDisabled(std::move(props.isDisabled))
-        , mIsModified(std::move(props.isModified))
-    {
-    }
-
+    ControlledSelectButton(Rml::Element *parent, Props props);
     bool modified() const override;
     bool disabled() const override;
+    bool can_step(int direction) const override;
+    bool reset() override;
+    Rml::String step_label(int direction) const override;
+
+    // The pane lends its current options only to the focused control.
+    void bind(const SettingDetails *details) { mDetails = details; }
+    void step_availability(std::function<bool(int)> callback) { mCanStep = std::move(callback); }
+    void on_reset(std::function<bool()> callback) { mReset = std::move(callback); }
 
 protected:
-    Rml::String format_value() override;
+    Rml::String format_value() const override;
+    bool handle_nav_command(NavCommand cmd) override;
 
+private:
+    const SettingDetails *mDetails = nullptr;
     std::function<Rml::String()> mGetValue;
-    std::function<bool()> mIsDisabled;
-    std::function<bool()> mIsModified;
+    std::function<bool()> mIsDisabled, mIsModified, mReset;
+    std::function<bool(int)> mCanStep;
 };
 
 } // namespace mp6::ui

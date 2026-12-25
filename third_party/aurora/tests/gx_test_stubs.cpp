@@ -53,6 +53,7 @@ GraphicsConfig g_graphicsConfig{};
 // --- GXState (the real instance -- tests validate this) ---
 namespace aurora::gx {
 GXState g_gxState{};
+void invalidate_vertex_fetch_layout(u32) noexcept {}
 } // namespace aurora::gx
 
 namespace aurora::vi {

@@ -1,0 +1,43 @@
+--- a/src/REL/m611DLL/texture_motion.cpp
++++ b/src/REL/m611DLL/texture_motion.cpp
+@@ -9,0 +10,3 @@
++#include "mp6_gxarray_registry.h"
++#include "mp6_water.h"
++#include "mp6_widescreen.h"
+@@ -44 +47 @@
+-    GXInitTexObj(&baseTexture, textureStorage.begin(), 320, 240, GX_TF_RGB565, GX_CLAMP,
++    GXInitTexObj(&baseTexture, textureStorage.data(), 320, 240, GX_TF_RGB565, GX_CLAMP,
+@@ -114,4 +117,3 @@
+-    f32 fov;
+-    f32 nearOrFarPlane;
+-
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    const HU3D_CAMERA &camera = Hu3DCamera[0];
++
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -119 +121 @@
+-    GXCopyTex(owner->textureStorage.begin(), GX_FALSE);
++    GXCopyTex(owner->textureStorage.data(), GX_FALSE);
+@@ -122,3 +124,3 @@
+-    fn_80027D8C(1, &fov, &nearOrFarPlane, &nearOrFarPlane);
+-    C_MTXLightPerspective(perspectiveMatrix, fov, 1.2f, 0.5f,
+-                          -0.5f, 0.5f, 0.5f);
++    // The copy is projected back through the same frustum as the scene.
++    C_MTXLightPerspective(perspectiveMatrix, mp6_widescreen_camera_draw_fov(0, camera.fov),
++                          camera.aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -287,0 +290 @@
++    const int water = mp6_water_projected(modelViewMatrix, MP6_WATER_HARBOR, GWMgNightFGet());
+@@ -288,0 +292 @@
++    if (water) mp6_water_end();
+@@ -302 +306 @@
+-    GXSetArray(GX_VA_POS, const_cast<s16 *>(lbl_1_rodata_B40), 3 * sizeof(s16));
++    mp6_gxarray_bind_span(GX_VA_POS, lbl_1_rodata_B40, sizeof(lbl_1_rodata_B40), 3 * sizeof(s16));
+@@ -304 +308 @@
+-        GXSetArray(GX_VA_CLR0, const_cast<u16 *>(lbl_1_rodata_A20), sizeof(u16));
++        mp6_gxarray_bind_span(GX_VA_CLR0, lbl_1_rodata_A20, sizeof(lbl_1_rodata_A20), sizeof(u16));
+@@ -306 +310 @@
+-        GXSetArray(GX_VA_CLR0, const_cast<u16 *>(lbl_1_rodata_A40), sizeof(u16));
++        mp6_gxarray_bind_span(GX_VA_CLR0, lbl_1_rodata_A40, sizeof(lbl_1_rodata_A40), sizeof(u16));
+@@ -308 +312 @@
+-    GXSetArray(GX_VA_TEX0, const_cast<s16 *>(lbl_1_rodata_C00), 2 * sizeof(s16));
++    mp6_gxarray_bind_span(GX_VA_TEX0, lbl_1_rodata_C00, sizeof(lbl_1_rodata_C00), 2 * sizeof(s16));

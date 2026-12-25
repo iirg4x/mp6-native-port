@@ -32,12 +32,17 @@ class ReadonlyFoliageDepth(unittest.TestCase):
 
     def test_contract_and_fallback(self):
         source=(ROOT/'src/gx/ambient_occlusion.cpp').read_text()
-        begin=source[source.index('extern "C" int mp6_ao_foliage_begin'):source.index('extern "C" int mp6_ao_foliage_target_size')]
+        begin=source[source.index('static bool begin_scene_depth_pass'):source.index('extern "C" int mp6_ao_foliage_begin')]
         self.assertIn('!gfx::ao_compatibility_mode() && gfx::create_pass_with_readonly_efb_depth(width,height)',begin)
         self.assertLess(begin.index('create_pass_with_readonly_efb_depth'),begin.index('FoliageSeedJob'))
-        self.assertEqual(begin.count('mp6_fi_note_ao_foliage(camera,0);'),2)
+        for name, note in [('mp6_ao_foliage_begin','mp6_fi_note_ao_foliage'), ('mp6_rt_material_begin','mp6_fi_note_rt_material')]:
+            wrapper = function(source, name)
+            self.assertLess(wrapper.index('begin_scene_depth_pass'), wrapper.index(note))
         mask=(ROOT/'include/mp6_ao_foliage_draw.h').read_text()
-        self.assertIn('GXSetZMode(GX_TRUE,GX_LEQUAL,GX_FALSE);',mask)
+        self.assertIn('GXSetZMode(!mp6AoOverlayDrawing,GX_LEQUAL,GX_FALSE);',mask)
+        self.assertIn('mp6AoOverlayDrawing=saved->colorLayer && saved->ui && '
+                      '(draw->model->attr & HU3D_ATTR_ZCMP_OFF);',mask)
+        self.assertIn('mp6AoOverlayDrawing=0;',mask)
 
 
 if __name__=='__main__':

@@ -1,0 +1,8 @@
+--- a/include/REL/m654DLL/pad_control.h
++++ b/include/REL/m654DLL/pad_control.h
+@@ -8 +8 @@
+-struct MgPlayer_s;
++#include "game/mg/actman.h"
+@@ -28 +28 @@
+-    void fn_1_C918(MgPlayer_s *player);
++    void fn_1_C918(MGPLAYER *player);

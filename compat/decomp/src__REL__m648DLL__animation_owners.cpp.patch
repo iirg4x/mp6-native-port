@@ -1,0 +1,21 @@
+--- a/src/REL/m648DLL/animation_owners.cpp
++++ b/src/REL/m648DLL/animation_owners.cpp
+@@ -23,3 +23,3 @@
+-#include "include/game/audio.h"
+-
+-#include "include/game/gamemes.h"
++#include "game/audio.h"
++
++#include "game/gamemes.h"
+@@ -151 +151 @@
+-ListRoot<SetupAnimationOwner> animationSetupCallbacks;
++extern "C++" { MP6_REL_OBJECT(ListRoot<SetupAnimationOwner>, animationSetupCallbacks); }
+@@ -296 +296 @@
+-    static f64 framesPerSecond = 60.0;
++    static const f64 framesPerSecond = 60.0; /* PC: never written */
+@@ -368 +368 @@
+-ListRoot<PlayAnimationOwner> animationCallbacks;
++extern "C++" { MP6_REL_OBJECT(ListRoot<PlayAnimationOwner>, animationCallbacks); }
+@@ -474 +474 @@
+-    static f64 framesPerSecond = 60.0;
++    static const f64 framesPerSecond = 60.0; /* PC: never written */

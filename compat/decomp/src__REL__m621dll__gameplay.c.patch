@@ -1,0 +1,38 @@
+--- a/src/REL/m621dll/gameplay.c
++++ b/src/REL/m621dll/gameplay.c
+@@ -1044 +1044 @@
+-void fn_1_3024(MGACTOR *actor, int param)
++void fn_1_3024(MGACTOR *actor, intptr_t param)
+@@ -1108 +1108 @@
+-    param.correctHookParam = (int)&target->part[0];
++    param.correctHookParam = (intptr_t)&target->part[0];
+@@ -1138 +1138 @@
+-        param.correctHookParam = (int)&target->part[partIndex];
++        param.correctHookParam = (intptr_t)&target->part[partIndex];
+@@ -1156,0 +1157,2 @@
++    int attempts = 0;
++    u32 tried = 0;
+@@ -1171,3 +1173,7 @@
+-            /* A random value rounded to 1.0 selects index 21, one past lbl_1_data_258; the code
+-             * looks up and dereferences that entry before the loop condition retries indices of 21
+-             * or greater. */
++            /* A float draw can round to 1. Retry the endpoint before
++             * indexing the list. Defer a blocked scene to the next update. */
++            if (++attempts > 64) {
++                target->timer = 30;
++                target->spawnPointNo = -1;
++                return;
++            }
+@@ -1174,0 +1181,7 @@
++            if ((u32)target->spawnPointNo >= 21 || (tried & (1u << target->spawnPointNo))) {
++                target->spawnPointNo = 22;
++                continue;
++            }
++            /* Occupancy cannot change during this update. Resolve each
++             * scene node at most once, even with repeated random draws. */
++            tried |= 1u << target->spawnPointNo;
+@@ -1175,0 +1189,4 @@
++            if (!hsf) {
++                target->spawnPointNo = 22;
++                continue;
++            }

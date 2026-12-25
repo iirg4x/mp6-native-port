@@ -1,0 +1,4 @@
+--- a/include/REL/m648DLL/multi_model_owner.h
++++ b/include/REL/m648DLL/multi_model_owner.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

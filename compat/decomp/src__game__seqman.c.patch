@@ -1,0 +1,7 @@
+--- a/src/game/seqman.c
++++ b/src/game/seqman.c
+@@ -11,0 +12 @@
++#include "mp6_minigame.h"
+@@ -308,0 +310,2 @@
++            /* Port: report winners and end poses (tools/minigame_result_sweep.py). */
++            mp6_mg_result_report((seqWork.statusFlags & MGSEQ_STAT_WINNER) != 0, seqWork.winnerCharNo);

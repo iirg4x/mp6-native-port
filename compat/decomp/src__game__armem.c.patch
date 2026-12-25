@@ -1,0 +1,110 @@
+--- a/src/game/armem.c
++++ b/src/game/armem.c
+@@ -3,0 +4,1 @@
++#include "be.h"
+@@ -72,1 +72,0 @@
+-    ARMEM_BLOCK *previousBlock;
+@@ -76,0 +77,1 @@
++    if(size == 0 || size > 0xFFFFFFE0u) return 0;
+@@ -78,1 +79,1 @@
+-    currentBlock = previousBlock = ARInfo;
++    currentBlock = ARInfo;
+@@ -83,1 +83,0 @@
+-        previousBlock = currentBlock;
+@@ -91,2 +91,1 @@
+-    currentBlock->inUse = 1;
+-    if(currentBlock->size == size && previousBlock != currentBlock) {
++    if(currentBlock->size == size) {
+@@ -113,0 +113,1 @@
++    currentBlock->inUse = 1;
+@@ -132,1 +132,1 @@
+-        if(!currentBlock->next && currentBlock->aramAddress != aramAddress) {
++        if(!currentBlock->next) {
+@@ -202,11 +201,0 @@
+-    ARMEM_BLOCK *currentBlock;
+-
+-    OSReport("ARAM DUMP ======================\n");
+-    OSReport("AMemPtr  Stat Length\n");
+-    for(currentBlock=ARInfo; currentBlock->next; currentBlock=currentBlock->next) {
+-        OSReport("%08x:%04x,%08x,%08x\n", currentBlock->aramAddress, currentBlock->inUse,
+-            currentBlock->size, currentBlock->dataDirId);
+-    }
+-    OSReport("%08x:%04x,%08x\n", currentBlock->aramAddress, currentBlock->inUse,
+-        currentBlock->size);
+-    OSReport("================================\n");
+@@ -262,0 +252,1 @@
++    if(!dataStatus || dataStatus->status == 1) return 0;
+@@ -281,3 +270,0 @@
+-/* HuDataDirRead and HuDataDirReadAsync call this to queue an ARAM-to-main-memory copy; the
+- * synchronous caller waits and then looks up its data record. */
+-/* HuDataDirRead paths call this wrapper; it starts the transfer without returning its result. */
+@@ -285,1 +272,19 @@
+-    fn_80055D6C(aramAddress, 0);
++    return fn_80055D6C(aramAddress, 0);
++}
++
++/* Sorting borrows a resident directory. Only a temporary copy belongs to
++ * the sort, including when its second transfer cannot be completed. */
++void *mp6_aram_acquire_motion(AMEM_PTR address, s32 *closeNum) {
++    ARMEM_BLOCK *block = HuARInfoGet(address);
++    s32 dataNum;
++    void *data;
++    *closeNum = -1;
++    if(!block || !block->next || !block->inUse || block->dataDirId == ARMEM_NO_DIRECTORY_ID)
++        return NULL;
++    dataNum = block->dataDirId << 16;
++    if(fn_80007738(dataNum) >= 0)
++        return HuDataGetDirPtr(dataNum);
++    data = fn_80055D40(address);
++    while(fn_80055FB4()) {}
++    if(data) *closeNum = dataNum;
++    return data;
+@@ -294,0 +300,1 @@
++
+@@ -295,0 +302,4 @@
++    if(!allocatedBlock || !allocatedBlock->next || !allocatedBlock->inUse ||
++       allocatedBlock->dataDirId == ARMEM_NO_DIRECTORY_ID) {
++        return NULL;
++    }
+@@ -297,2 +307,1 @@
+-        /* The resource is already present; this path returns no buffer pointer. */
+-        return;
++        return HuDataGetDirPtr(allocatedBlock->dataDirId << 16);
+@@ -300,0 +310,3 @@
++    if(transferSize <= 0) {
++        return NULL;
++    }
+@@ -313,0 +326,3 @@
++    /* The host ARQ shim completes synchronously. A full directory table
++     * frees the new buffer in the completion callback. */
++    destination = ARQueBuf[arqIdx].destination;
+@@ -324,1 +339,4 @@
+-    fn_80007B00(request->destination, request->dataNum);
++    if(!fn_80007B00(request->destination, request->dataNum)) {
++        HuMemDirectFree(request->destination);
++        request->destination = NULL;
++    }
+@@ -362,1 +379,0 @@
+-/* Character and message loaders call this to copy and decode one file from a resident archive. */
+@@ -364,1 +381,1 @@
+-    s32 *directoryEntry;
++    s32 *directoryEntry; s32 nextOff; s32 rawLen; s32 decodeType;
+@@ -390,1 +407,2 @@
+-    fileOffset = directoryEntry[0];
++    fileOffset = (s32)be32(&directoryEntry[0]);
++    nextOff = (s32)be32(&directoryEntry[1]);
+@@ -394,1 +412,1 @@
+-    if(directoryEntry[1] - fileOffset < 0) {
++    if(nextOff - fileOffset < 0) {
+@@ -399,1 +417,1 @@
+-        transferSize = (directoryEntry[1] - fileOffset + ARMEM_FILE_TRANSFER_ROUNDUP_BIAS) &
++        transferSize = (nextOff - fileOffset + ARMEM_FILE_TRANSFER_ROUNDUP_BIAS) &
+@@ -415,0 +434,2 @@
++    rawLen = (s32)be32(&directoryEntry[0]);
++    decodeType = (s32)be32(&directoryEntry[1]);
+@@ -417,1 +437,1 @@
+-        heap, (directoryEntry[0] + 1) & ARMEM_FILE_SIZE_ALIGN_DOWN_MASK, allocationNumber);
++        heap, (rawLen + 1) & ARMEM_FILE_SIZE_ALIGN_DOWN_MASK, allocationNumber);
+@@ -422,1 +442,1 @@
+-    fn_8000A384(&directoryEntry[2], decodedData, directoryEntry[0], directoryEntry[1]);
++    fn_8000A384(&directoryEntry[2], decodedData, rawLen, decodeType);

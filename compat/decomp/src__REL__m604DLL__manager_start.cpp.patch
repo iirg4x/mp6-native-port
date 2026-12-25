@@ -1,0 +1,6 @@
+--- a/src/REL/m604DLL/manager_start.cpp
++++ b/src/REL/m604DLL/manager_start.cpp
+@@ -11 +11,2 @@
+-extern "C" const s32 heapSize = 256 * 1024;
++/* PC: C++ linkage keeps heapSize in this module's namespace. */
++extern const s32 heapSize = 256 * 1024;

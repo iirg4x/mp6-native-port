@@ -1,0 +1,15 @@
+--- a/src/REL/m653DLL/dossun.cpp
++++ b/src/REL/m653DLL/dossun.cpp
+@@ -31 +31,3 @@
+-Vec lbl_1_data_120 = {cmToWorld(0.0f), cmToWorld(400.0f), cmToWorld(-720.0f)};
++/* PC: the conversions written out as constants (cmToWorld is the identity), so these are
++ * constant-initialized (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++Vec lbl_1_data_120 = {(0.0f), (400.0f), (-720.0f)};
+@@ -34 +36 @@
+-s32 lbl_1_bss_38 = secondsToFrames(2L);
++s32 lbl_1_bss_38 = (60 * 2L);
+@@ -49 +51,3 @@
+-    static Vec lightPosition = {0.0f, cmToWorld(100.0f), cmToWorld(-2000.0f)};
++    /* PC: automatic, not a function-scope static: the light copies it and never changes a
++     * non-zero direction, so each construction sees the same value. */
++    Vec lightPosition ={0.0f, cmToWorld(100.0f), cmToWorld(-2000.0f)};

@@ -1,0 +1,4 @@
+--- a/include/REL/m677DLL/camera_facing_scene_models.h
++++ b/include/REL/m677DLL/camera_facing_scene_models.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS

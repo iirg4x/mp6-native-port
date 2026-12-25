@@ -123,7 +123,6 @@ bool Document::visible() const
 bool Document::handle_nav_command(Rml::Event &event, NavCommand cmd)
 {
     if (cmd == NavCommand::Menu) {
-        // mDoAud_seStartMenu(visible() ? kSoundMenuClose : kSoundMenuOpen); // TODO PC
         toggle();
         return true;
     }

@@ -27,6 +27,8 @@ struct Pool {
     }
     void release(size_t) {}
 } g_frameSlots,g_stagingSlots;
+// The frames-ahead limit is not under test: every probe reaches the pool.
+static std::optional<size_t> try_acquire_frame_slot() { return g_frameSlots.try_acquire(); }
 enum class BufferMapState { Unmapped,Mapping,Mapped };
 struct State {
     mutable int probes=0;

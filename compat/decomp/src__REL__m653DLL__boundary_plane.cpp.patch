@@ -1,0 +1,5 @@
+--- a/src/REL/m653DLL/boundary_plane.cpp
++++ b/src/REL/m653DLL/boundary_plane.cpp
+@@ -129 +129 @@
+-    std::vector<Vec> selectedPlanes;
++    RelVector<Vec> selectedPlanes;

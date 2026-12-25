@@ -1,0 +1,91 @@
+--- a/src/REL/m667dll/map_players_effects.c
++++ b/src/REL/m667dll/map_players_effects.c
+@@ -173,7 +173,7 @@
+-    {0, fn_1_67D8, 80, 15},
+-    {0, fn_1_6844, 80, 15},
+-    {0, fn_1_68B0, 80, 15},
+-    {0, fn_1_691C, 80, 15},
+-    {0, fn_1_6060, 80, 1},
+-    {0, fn_1_6064, 80, 10},
+-    {fn_1_5D78, fn_1_61A8, 80, 64},
++    {0, fn_1_67D8, sizeof(M667ModelEffectView), 15},
++    {0, fn_1_6844, sizeof(M667ModelEffectView), 15},
++    {0, fn_1_68B0, sizeof(M667ModelEffectView), 15},
++    {0, fn_1_691C, sizeof(M667ModelEffectView), 15},
++    {0, fn_1_6060, sizeof(M667ModelEffectView), 1},
++    {0, fn_1_6064, sizeof(M667ModelEffectView), 10},
++    {fn_1_5D78, fn_1_61A8, sizeof(M667ModelEffectView), 64},
+@@ -317 +317 @@
+-        return;
++        return 0;
+@@ -326 +326 @@
+-    lbl_1_bss_2C = fn_1_A0(100, 104, fn_1_2B68);
++    lbl_1_bss_2C = fn_1_A0(100, sizeof(M667SceneView), fn_1_2B68);
+@@ -625 +625,4 @@
+-        fn_1_7EF0( &lbl_1_data_230[dataIndex][0], &lbl_1_data_230[dataIndex][1], t, &position);
++        fn_1_7EF0(
++            &lbl_1_data_230[dataIndex][0],
++            &lbl_1_data_230[dataIndex][1],
++            &position, t);
+@@ -708 +711 @@
+-        return;
++        return 0;
+@@ -766 +769 @@
+-        return;
++        return 0;
+@@ -770 +773 @@
+-        return;
++        return 0;
+@@ -829 +832 @@
+-void fn_1_1DB8(MGACTOR *actor, int param)
++void fn_1_1DB8(MGACTOR *actor, intptr_t param)
+@@ -1219 +1222 @@
+-    lbl_1_bss_10 = fn_1_A0(10, 100, fn_1_38E4);
++    lbl_1_bss_10 = fn_1_A0(10, sizeof(M667CameraView), fn_1_38E4);
+@@ -1221 +1224 @@
+-    lbl_1_bss_18 = fn_1_A0(10, 196, fn_1_3ACC);
++    lbl_1_bss_18 = fn_1_A0(10, sizeof(M667MapView), fn_1_3ACC);
+@@ -1223 +1226 @@
+-        lbl_1_bss_1C[index] = fn_1_A0(20, 160, fn_1_3D74);
++        lbl_1_bss_1C[index] = fn_1_A0(20, sizeof(M667PlayerView), fn_1_3D74);
+@@ -1226,2 +1229,2 @@
+-    lbl_1_bss_C = fn_1_A0(30, 108, fn_1_5AF8);
+-    lbl_1_bss_8 = fn_1_A0(30, 820, fn_1_6988);
++    lbl_1_bss_C = fn_1_A0(30, sizeof(M667RegistryView), fn_1_5AF8);
++    lbl_1_bss_8 = fn_1_A0(30, sizeof(M667Entries), fn_1_6988);
+@@ -1647 +1650 @@
+-void fn_1_1DB8(MGACTOR *actor, int context);
++void fn_1_1DB8(MGACTOR *actor, intptr_t context);
+@@ -1674 +1677 @@
+-    param.correctHookParam = (int)work;
++    param.correctHookParam = (intptr_t)work;
+@@ -2359,0 +2363 @@
++    s32 movementDue;
+@@ -2366 +2370,2 @@
+-    if (player->aiMoveTimer <= 0)
++    movementDue = player->aiMoveTimer <= 0;
++    if (movementDue)
+@@ -2413,2 +2418,6 @@
+-        /* When only the attack timer expires, these local deltas have not been assigned this
+-         * update. */
++        /* Attack-only ticks use the current direct target distance. */
++        if (!movementDue) {
++            currentSlot = fn_1_1934(player->mapSlotIndex);
++            deltaX = lbl_1_bss_18->currentPlayer->mapX - currentSlot->x;
++            deltaZ = lbl_1_bss_18->currentPlayer->mapZ - currentSlot->z;
++        }
+@@ -2466 +2475 @@
+-        bufferBytes = (descriptor->itemBytes + 8) * descriptor->count + 16;
++        bufferBytes = (descriptor->itemBytes + sizeof(M667PoolNode)) * descriptor->count + sizeof(M667Pool);
+@@ -2685 +2694,2 @@
+-        item->points = HuMemDirectMallocNum( HEAP_HEAP, item->pointCount * 16, 0x10000000);
++        item->points = HuMemDirectMallocNum(
++            HEAP_HEAP, item->pointCount * sizeof(*item->points), 0x10000000);
+@@ -2714 +2724,3 @@
+-        memmove(item->points + 2, item->points + 1, (item->pointCount - 2) * 16);
++        memmove(item->points + 2,
++            item->points + 1,
++            (item->pointCount - 2) * sizeof(*item->points));
+@@ -2883 +2895 @@
+-            param.correctHookParam = (int)entry;
++            param.correctHookParam = (intptr_t)entry;

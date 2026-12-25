@@ -16,7 +16,7 @@ class RuntimeContracts(unittest.TestCase):
         relative = 'src/REL/bootDll/boot.c'
         original = (Path(build.DECOMP) / relative).read_text(encoding='utf-8')
         current = apply_patches.apply_unified_diff(
-            original, (ROOT / 'compat/decomp' / (relative + '.patch')).read_text())
+            original, (ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')).read_text())
         # Replay stays within BootExec. Font/card/cursor graphs and title
         # assets carry HU_MEMNUM_OVL but remain live until omOvlKill. The
         # former replay-time bulk free invalidated them; pressing Start then
@@ -25,17 +25,16 @@ class RuntimeContracts(unittest.TestCase):
         self.assertEqual(re.search(pattern, current, re.S).group(),
                          re.search(pattern, original, re.S).group())
 
-    def test_missing_overlay_returns_to_supported_history(self):
+    def test_heap_tag_counts(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
-            exe = Path(temporary) / 'overlay-selftest.exe'
-            command = [build.ZIG, 'cc', *build.COMMON_FLAGS, '-O2', '-UNDEBUG',
-                       'tests/native/overlay_fallback_selftest.c',
-                       'src/os/overlay_fallback.c', '-o', str(exe)]
+            exe = Path(temporary) / 'heap-tag-selftest.exe'
+            command = [build.ZIG, 'cc', *build.COMMON_FLAGS, '-O2', '-UNDEBUG', '-Iinclude',
+                       'tests/native/heap_tag_count_selftest.c',
+                       'src/os/heap_index.c', '-o', str(exe)]
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(exe)], check=True, capture_output=True,
-                                    text=True, timeout=5)
-            self.assertIn('missing overlay return: PASS', result.stdout)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+            self.assertIn('heap tag counts: PASS', result.stdout, result.stdout + result.stderr)
 
     def test_live_shadow_allocation_and_failure(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith('MP6_')}
@@ -51,6 +50,17 @@ class RuntimeContracts(unittest.TestCase):
                                     text=True, timeout=5)
             self.assertIn('live shadow allocation: PASS', result.stdout)
 
+    def test_rt_shadow_replacement_is_camera_and_shadow_kind_specific(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+            exe = Path(temporary) / 'shadow-replacement-selftest.exe'
+            compile_result = subprocess.run(
+                [build.ZIG, 'c++', '-std=c++20', '-UNDEBUG', '-Iinclude', '-Isrc/gx',
+                 'tests/native/shadow_replacement_selftest.cpp', '-o', str(exe)],
+                cwd=ROOT, capture_output=True, text=True, timeout=90)
+            self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_native_settings(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith('MP6_')}
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
@@ -65,10 +75,11 @@ class RuntimeContracts(unittest.TestCase):
             self.assertIn('runtime settings: PASS', result.stdout)
 
     def test_board_compiles_the_real_minigame_flow(self):
-        # Boards run the recovered roulette/instruction hand-off; only a
-        # missing minigame module falls back (src/os/overlay_fallback.c).
+        # Boards run the recovered roulette/instruction hand-off; every
+        # minigame module is native, so nothing falls back.
         self.assertIn('src/board/mgcall.c', [source for source, _ in build.board_sources()])
         self.assertFalse((ROOT / 'src/os/minigame_stub.c').exists())
+        self.assertFalse((ROOT / 'src/os/overlay_fallback.c').exists())
         flags = dict(build.board_sources())['src/board/mgcall.c']
         self.assertIn('-DmbMgCallSingleOnCheck=mp6_mgcall_single_on_check', flags)
         self.assertIn('-DmbMgCallVsEffCreate=mp6_mgcall_vs_eff_create', flags)
@@ -83,12 +94,12 @@ class RuntimeContracts(unittest.TestCase):
         self.assertIsNotNone(call)
         transition = source[call.end():]
         self.assertRegex(transition, r'if\s*\(!\s*' + re.escape(call[1])
-                         + r'\s*\)\s*\{\s*mbNextTimeSet\(\);\s*HuPrcSleep\(-1\);\s*\}\s*else\s*\{\s*GwSystem.turnPlayerNo\s*=\s*0;\s*mbNextTime\(\);')
+                         + r'\s*\)\s*\{\s*mbNextTimeSet\(\);\s*HuPrcSleep\(-1\);\s*\}\s*else\s*\{\s*lbl_80265B70.turnPlayerNo\s*=\s*0;\s*mbNextTime\(\);')
 
     def test_consolidated_filesel_patch_preserves_host_state_fixes(self):
         relative = 'src/REL/fileseldll/filesel.c'
         original = (Path(build.DECOMP) / relative).read_text(encoding='utf-8', errors='surrogateescape')
-        current = apply_patches.apply_unified_diff(original, (ROOT / 'compat/decomp' / (relative + '.patch')).read_text(encoding='utf-8', errors='surrogateescape'))
+        current = apply_patches.apply_unified_diff(original, (ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')).read_text(encoding='utf-8', errors='surrogateescape'))
         # Check the host fixes, not an entire-source hash tied to an old
         # upstream spelling. Capture/texgen and badge geometry have separate
         # executable coverage in test_widescreen_effects.

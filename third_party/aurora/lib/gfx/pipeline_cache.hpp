@@ -35,6 +35,11 @@ PipelineRef find_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& i
 // is queued and the ubershader pipeline for the same fixed-function state is
 // returned with uber = true (the draw then uses gx::build_uber_uniform).
 PipelineRef find_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& info, bool& uber);
+// Use the uniform layout selected for this draw, even during pipeline warmup.
+PipelineRef find_gx_masked_pipeline(const gx::PipelineConfig& config, bool uber);
+// Nonzero only while collecting potential R8 draws for one offscreen pass.
+uint64_t gx_mask_pass_id() noexcept;
+PipelineRef offscreen_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& info, bool& uber);
 // Changes whenever a ready pipeline may have been dropped (scene release,
 // cache init/shutdown); a caller holding a ready PipelineRef revalidates then.
 uint64_t gx_ready_pipeline_generation() noexcept;

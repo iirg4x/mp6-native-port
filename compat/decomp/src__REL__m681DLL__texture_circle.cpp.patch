@@ -1,0 +1,82 @@
+--- a/src/REL/m681DLL/texture_circle.cpp
++++ b/src/REL/m681DLL/texture_circle.cpp
+@@ -6,0 +7 @@
++#include "dolphin/gx/GXGet.h"
+@@ -13,3 +13,0 @@
+-extern "C" signed char lbl_1_data_0 = -1;
+-
+-// Allocates the small depth texture and initializes the floor-circle renderer.
+@@ -17,2 +15 @@
+-    : RenderObject(1), position(*initialPosition), scale(initialScale), vertexCount(0x20),
+-      textureBuffer(GXGetTexBufferSize(4, 4, GX_TF_Z24X8, GX_FALSE, GX_FALSE), lbl_1_data_0)
++    : RenderObject(1), position(*initialPosition), scale(initialScale), vertexCount(0x20)
+@@ -21,4 +17,0 @@
+-    GXInitTexObj(&textureObject, &textureBuffer[0], 4, 4, GX_TF_Z24X8,
+-                 GX_REPEAT, GX_REPEAT, GX_FALSE);
+-    GXInitTexObjLOD(&textureObject, GX_NEAR, GX_NEAR,
+-                    0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+@@ -31 +23,0 @@
+-    {GX_VA_TEX0, GX_DIRECT},
+@@ -37 +28,0 @@
+-    {GX_VA_TEX0, GX_TEX_ST, GX_F32, 0},
+@@ -103 +94 @@
+-// Draws the textured circular fan.
++// Draw the dark circle and reset depth only inside the fan.
+@@ -112,6 +103,7 @@
+-    GXLoadTexObj(&textureObject, GX_TEXMAP0);
+-    GXSetNumTexGens(1);
+-    GXSetTexCoordGen2(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0,
+-                      GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
+-    GXSetZTexture(GX_ZT_REPLACE, GX_TF_Z24X8, 0);
+-    GXSetNumTevStages(2);
++    // The original 4x4 Z24X8 image contained only the far depth. Constrain
++    // the viewport depth range for this draw, just like the M677 fan.
++    f32 viewport[6];
++    GXGetViewportv(viewport);
++    GXSetViewport(viewport[0], viewport[1], viewport[2], viewport[3], 1.0f, 1.0f);
++    GXSetNumTexGens(0);
++    GXSetNumTevStages(1);
+@@ -121,3 +112,0 @@
+-    configureTevStage(GX_TEVSTAGE1, GX_TEXCOORD0, GX_TEXMAP0,
+-                         GX_COLOR_NULL, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO,
+-                         GX_CC_CPREV, GX_CA_APREV);
+@@ -135,5 +124 @@
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.5f;
+-    GXWGFifo.f32 = 0.5f;
++    GXPosition3f32(0.0f, 0.0f, 0.0f);
+@@ -145,5 +130 @@
+-        GXWGFifo.f32 = cosine;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = sine;
+-        GXWGFifo.f32 = (f32)(0.5 * (f64)(1.0f + cosine));
+-        GXWGFifo.f32 = (f32)(0.5 * (f64)(1.0f + sine));
++        GXPosition3f32(cosine, 0.0f, sine);
+@@ -152,6 +133,3 @@
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 0.0f;
+-    GXWGFifo.f32 = 1.0f;
+-    GXWGFifo.f32 = 0.5f;
+-    GXSetZTexture(GX_ZT_DISABLE, GX_TF_Z24X8, 0);
++    GXPosition3f32(1.0f, 0.0f, 0.0f);
++    GXEnd();
++    GXSetViewport(viewport[0], viewport[1], viewport[2], viewport[3], viewport[4], viewport[5]);
+@@ -198,8 +176,5 @@
+-        GXWGFifo.f32 = cosine;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = sine;
+-        GXWGFifo.u16 = 0x105A;
+-        GXWGFifo.f32 = (f32)(1.3 * (f64)cosine);
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.f32 = (f32)((1.3 * (f64)sine) - 0.1);
+-        GXWGFifo.u16 = 0x2040;
++        GXPosition3f32(cosine, 0.0f, sine);
++        GXColor1u16(0x105A);
++        GXPosition3f32((f32)(1.3 * (f64)cosine), 0.0f,
++                       (f32)((1.3 * (f64)sine) - 0.1));
++        GXColor1u16(0x2040);
+@@ -206,0 +182 @@
++    GXEnd();

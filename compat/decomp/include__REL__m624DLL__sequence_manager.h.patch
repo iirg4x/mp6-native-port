@@ -1,0 +1,10 @@
+--- a/include/REL/m624DLL/sequence_manager.h
++++ b/include/REL/m624DLL/sequence_manager.h
+@@ -10,2 +10,2 @@
+-    std::vector<Point3d> points;
+-    std::vector<unsigned long> objects;
++    RelVector<Point3d> points;
++    RelVector<u32> objects;
+@@ -20 +20 @@
+-std::vector<unsigned long> *fn_1_2264(ActorSequence *manager);
++RelVector<u32> *fn_1_2264(ActorSequence *manager);

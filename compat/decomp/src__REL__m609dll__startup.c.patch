@@ -1,0 +1,5 @@
+--- a/src/REL/m609dll/startup.c
++++ b/src/REL/m609dll/startup.c
+@@ -20,0 +21,2 @@
++#include "game/audio.h"
++#include "game/charman.h"

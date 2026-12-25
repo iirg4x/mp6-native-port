@@ -1,0 +1,28 @@
+--- a/src/REL/micquizishidll/comparison.c
++++ b/src/REL/micquizishidll/comparison.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -51 +52 @@
+-s16 lbl_1_bss_1750[1];
++s16 lbl_1_bss_1750[2]; /* Both entries are used; the second lies in the two bytes after the recorded object. */
+@@ -122,0 +124 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "dai", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -422,7 +424,3 @@
+-    process->property = (void *)((firstFlag << 16) | (u16)secondFlag);
+-}
+-
+-typedef struct MicquizNumberProcess {
+-    u8 unknown_000[0x12C]; /* No code names this field. */
+-    u32 selection;
+-} MicquizNumberProcess;
++    process->property = (void *)(intptr_t)((firstFlag << 16) | (u16)secondFlag);
++}
++
+@@ -432 +430 @@
+-    MicquizNumberProcess *process;
++    HUPROCESS *process;
+@@ -450,2 +448,2 @@
+-    process = (MicquizNumberProcess *)fn_8000DD9C();
+-    selection = process->selection;
++    process = fn_8000DD9C();
++    selection = (u32)(uintptr_t)process->property;

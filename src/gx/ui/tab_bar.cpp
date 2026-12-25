@@ -133,9 +133,6 @@ void TabBar::add_tab(const Rml::String &title, TabCallback callback)
     auto &button = add_child<Button>(Button::Props { title }, "tab");
     button.on_nav_command([this, index](Rml::Event &, NavCommand cmd) {
         if (cmd == NavCommand::Confirm) {
-            if (mProps.autoSelect) {
-                // mDoAud_seStartMenu(kSoundTabChanged); // TODO PC
-            }
             set_active_tab(index);
             return true;
         }
@@ -153,15 +150,6 @@ void TabBar::add_tab(const Rml::String &title, TabCallback callback)
         .button = button,
         .callback = std::move(callback),
     });
-}
-
-void TabBar::set_tab_icon(int index, const Rml::String &assetName)
-{
-    if (index < 0 || index >= static_cast<int>(mTabs.size())) return;
-    auto &tab = mTabs[index];
-    tab.button.root()->SetInnerRML("<img class=\"category-icon\" src=\"" +
-        escape(resource_path("menu/" + assetName + ".png").generic_string()) +
-        "\"/><span>" + escape(tab.title) + "</span>");
 }
 
 bool TabBar::set_active_tab(int index)
@@ -271,7 +259,6 @@ bool TabBar::handle_nav_command(Rml::Event &event, NavCommand cmd)
         while (i >= 0 && i < mTabs.size()) {
             const bool changed = mProps.autoSelect ? set_active_tab(i) : focus_tab(i);
             if (changed) {
-                // mDoAud_seStartMenu(kSoundTabChanged); // TODO PC
                 return true;
             }
             i += direction;

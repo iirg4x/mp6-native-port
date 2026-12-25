@@ -29,7 +29,8 @@ static int target(int value) { return value; }
             directory = Path(temporary)
             patched = directory / 'patched'
             apply_patches.apply_all(out_dir=str(patched))
-            sources = {name: (patched / f'src/REL/m636dll/{name}.c').read_text(encoding='utf-8')
+            sources = {name: ((patched if (patched / f'src/REL/m636dll/{name}.c').exists()
+                              else Path(build.DECOMP)) / f'src/REL/m636dll/{name}.c').read_text(encoding='utf-8')
                        for name in ('camera', 'pattern', 'sequence', 'ai', 'main')}
             # No owner may bypass the native layout. Runtime tests below verify
             # actual field effects, not just the presence of replacement text.
@@ -52,45 +53,47 @@ static MGPLAYER players[4];
 static MGTIMER timer;
 static int panCount, modelKills, motionSets;
 static s16 lastMotionModel, lastMotion;
+#if !defined(MP6_INPUT_SCRIPTS) || MP6_INPUT_SCRIPTS
 void OSReport(const char *format, ...) {}
-HU3D_MODELID Hu3DModelCameraCreate(HU3D_MOTIONID motion, u16 camera) {
+#endif
+HU3D_MODELID fn_800283F4(HU3D_MOTIONID motion, u16 camera) {
     assert(motion == 55 && camera == HU3D_CAM0); return 70;
 }
-void Hu3DCameraMotionStart(HU3D_MODELID model, u16 camera) {
+void fn_800284C8(HU3D_MODELID model, u16 camera) {
     assert(model == 70 && camera == HU3D_CAM0);
 }
-float Hu3DMotionMaxTimeGet(HU3D_MODELID model) { assert(model == 70); return 180; }
-float Hu3DMotionTimeGet(HU3D_MODELID model) { assert(model == 70); return 27; }
+float fn_8002D530(HU3D_MODELID model) { assert(model == 70); return 180; }
+float fn_8002D4E0(HU3D_MODELID model) { assert(model == 70); return 27; }
 void Hu3DModelKill(HU3D_MODELID model) { assert(model == 31); ++modelKills; }
-BOOL Hu3DMotionEndCheck(HU3D_MODELID model) { return FALSE; }
+BOOL fn_8002D75C(HU3D_MODELID model) { return FALSE; }
 void Hu3D3Dto2D(HuVecF *position, s16 camera, HuVecF *screen) {
     assert(camera == 1);
     int index = panCount % 4;
     assert(memcmp(position, &actors[index].pos, sizeof(*position)) == 0);
     *screen = *position;
 }
-void CharModelVoicePanSet(s16 character, s16 pan) {
+void fn_80060F14(s16 character, s16 pan) {
     int index = panCount++ % 4;
     assert(character == 20 + index && pan == 32 + index);
 }
-void Hu3DMotionTimeSet(HU3D_MODELID model, float time) { __builtin_trap(); }
+void fn_8002D414(HU3D_MODELID model, float time) { __builtin_trap(); }
 void Hu3DModelAttrReset(HU3D_MODELID model, u32 attributes) { __builtin_trap(); }
 s32 HuAudFXPlay(s32 sound) { __builtin_trap(); }
-u32 MgSeqModeNext(void) { __builtin_trap(); }
-void MgPlayerAttrSet(MGPLAYER *player, u16 attributes) {
+u32 fn_80071A9C(void) { __builtin_trap(); }
+void fn_80087158(MGPLAYER *player, u16 attributes) {
     assert(player >= players && player < players + 4);
-    assert(attributes == MGPLAYER_ATTR_COMSTK);
+    assert(attributes == (1 << 0));
 }
-s16 MgSeqGameMesIdGet(void) { return 1; }
+s16 fn_80071DF4(void) { return 1; }
 u8 GameMesStatGet(GAMEMESID id) { return 0; }
 s32 HuAudBGMPlay(s16 music) { __builtin_trap(); }
-u16 MgPlayerVibAttrCheck(MGPLAYER *player, u16 flags) {
+u16 fn_80087114(MGPLAYER *player, u16 flags) {
     assert(player == &players[3] && flags == 0x200); return flags;
 }
-void MgActorPosGet(MGACTOR *actor, HuVecF *position) { *position = actor->pos; }
+void fn_80086BC8(MGACTOR *actor, HuVecF *position) { *position = actor->pos; }
 BOOL MgTimerDoneCheck(MGTIMER *value) { assert(value == &timer); return FALSE; }
 HU3D_MOTIONID Hu3DMotionIDGet(HU3D_MODELID model) { return 11; }
-void Hu3DMotionSet(HU3D_MODELID model, HU3D_MOTIONID motion) {
+void fn_8002C95C(HU3D_MODELID model, HU3D_MOTIONID motion) {
     lastMotionModel = model; lastMotion = motion; ++motionSets;
 }
 s32 frandmod(s32 n) { assert(n > 0); return n - 1; }
@@ -144,8 +147,8 @@ int main(void) {
     assert(panCount == 8);
     expected = lbl_1_bss_0;
     expected.cpuActive = 0; expected.roundIndex = 0;
-    expected.points[0] = expected.points[1] = 0;
-    expected.sequenceMode = 0; expected.tick = 0;
+    expected.teamPoints[0] = expected.teamPoints[1] = 0;
+    expected.sequenceMode = 0; expected.sequenceFrame = 0;
     for (int i=0; i<4; ++i) { expected.cpuMode[i] = 1; expected.targetCell[i] = -1; }
     fn_1_494(0, 0);
     assert(memcmp(&expected, &lbl_1_bss_0, sizeof(expected)) == 0);

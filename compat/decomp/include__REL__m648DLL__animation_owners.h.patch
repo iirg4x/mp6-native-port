@@ -1,0 +1,6 @@
+--- a/include/REL/m648DLL/animation_owners.h
++++ b/include/REL/m648DLL/animation_owners.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS
+@@ -34,0 +36 @@
++    MP6_REL_ALLOCATORS

@@ -153,6 +153,15 @@ static void test_model()
     m.up(1, 1, a.x, a.y);
     assert(m.collect().buttons == PAD_BUTTON_A);
     assert(neutral(m.collect()));
+    // Two taps inside one tick (mashing) are two presses, an up tick between.
+    m.down(1, 1, a.x, a.y);
+    m.up(1, 1, a.x, a.y);
+    m.down(1, 1, a.x, a.y);
+    m.up(1, 1, a.x, a.y);
+    assert(m.collect().buttons == PAD_BUTTON_A);
+    assert(neutral(m.collect()));
+    assert(m.collect().buttons == PAD_BUTTON_A);
+    assert(neutral(m.collect()));
     m.down(1, 1, a.x, a.y);
     m.up(1, 1, a.x, a.y, true);
     assert(neutral(m.collect()));

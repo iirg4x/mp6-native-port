@@ -1,0 +1,21 @@
+--- a/src/REL/m623DLL/player_body.cpp
++++ b/src/REL/m623DLL/player_body.cpp
+@@ -182,2 +181,0 @@
+-    f32 firstY;
+-    f32 secondY;
+@@ -193,7 +191,8 @@
+-    firstY = first->position.y;
+-    secondY = second->position.y;
+-    // Splits the contact correction evenly and separates the spheres slightly farther.
+-    if (resolveSphereContact(reinterpret_cast<Sphere *>(&first->position),
+-                             reinterpret_cast<Sphere *>(&second->position), 0.5f, 1.001f) != 0) {
+-        first->position.y = firstY;
+-        second->position.y = secondY;
++    Sphere firstSphere(first->position, first->radius);
++    Sphere secondSphere(second->position, second->radius);
++    // Apply the same horizontal correction without aliasing the native body as a Sphere.
++    if (resolveSphereContact(&firstSphere, &secondSphere, 0.5f, 1.001f)) {
++        first->position.x = firstSphere.center.x;
++        first->position.z = firstSphere.center.z;
++        second->position.x = secondSphere.center.x;
++        second->position.z = secondSphere.center.z;

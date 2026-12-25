@@ -1,0 +1,19 @@
+--- a/src/REL/m655DLL/icon.cpp
++++ b/src/REL/m655DLL/icon.cpp
+@@ -31,4 +31,4 @@
+-IconPosition icon_pos[3] = {
+-    {{cmToWorld(-250.0f), cmToWorld(550.0f), cmToWorld(-400.0f)}},
+-    {{cmToWorld(0.0f), cmToWorld(550.0f), cmToWorld(-400.0f)}},
+-    {{cmToWorld(250.0f), cmToWorld(550.0f), cmToWorld(-400.0f)}},
++extern "C++" IconPosition icon_pos[3] = { /* PC: cmToWorld folded (constant init); C++ linkage */
++    {{-250.0f, 550.0f, -400.0f}},
++    {{0.0f, 550.0f, -400.0f}},
++    {{250.0f, 550.0f, -400.0f}},
+@@ -91 +91 @@
+-extern const GXColor iconTevColor = {0, 0, 0, 0};
++extern "C++" const GXColor iconTevColor = {0, 0, 0, 0};
+@@ -97 +97 @@
+-extern const GXVtxAttrFmtList spriteVertexFormats[] = {
++extern "C++" const GXVtxAttrFmtList spriteVertexFormats[] = {
+@@ -183,0 +184 @@
++    GXEnd(); /* PC: Aurora needs the draw closed */

@@ -1,0 +1,289 @@
+--- a/src/game/hsfmotion.c
++++ b/src/game/hsfmotion.c
+@@ -7,0 +8 @@
++#include "mp6_boot.h" /* mp6_heap_pointer_tag -- standalone motion teardown fix below */
+@@ -25 +26,6 @@
+-/* Sets a pointer-sized field to NULL at each HU3D_MOTION-sized offset from Hu3DData. */
++static BOOL MotionSlotValid(HU3D_MOTIONID motId)
++{
++    return (unsigned)motId < sizeof(lbl_802624B8) / sizeof(lbl_802624B8[0]);
++}
++
++/* Clear the motion pool itself. The model pool has a different stride. */
+@@ -30 +36 @@
+-    for(motP = (HU3D_MOTION *)lbl_802C01C8, i=0; i<384; i++, motP++) {
++    for(motP = lbl_802624B8, i=0; i<384; i++, motP++) {
+@@ -80 +86,11 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
++    /* mdsel's teardown calls this with the "no motion" sentinel (-1) when
++     * a mode is confirmed (reproduced as a panic at &Hu3DMotion[-1]). On
++     * hardware the out-of-bounds read lands on whatever precedes the
++     * array and the !motP->hsf gate below almost always bails; natively
++     * it's a bounds panic. Treat the sentinel as the no-op it de-facto is
++     * -- same class as this file's existing guard below. */
++    HU3D_MOTION *motP;
++    if (!MotionSlotValid(motId)) {
++        return FALSE;
++    }
++    motP = &lbl_802624B8[motId];
+@@ -105 +121,25 @@
+-        HuMemDirectFree(motP->hsf);
++        /* Port ownership fix (docs/research/hsf_stub_audit.md D4). On
++         * hardware this single free was complete: LoadHSF parsed the file
++         * IN PLACE, so motP->hsf IS the caller's file buffer
++         * (hsfload.c's SetHsfModel returns fileptr itself) and one
++         * HuMemDirectFree returned the entire standalone motion bank.
++         * This port's LoadHSF (src/hsf/hsf_load_native.c) instead
++         * allocates a fresh outer HSF_DATA (plain, freed by the line
++         * below) plus a native graph whose EVERY sub-allocation --
++         * HSF_MOTION record, HSF_TRACK array, curve arrays -- is tagged
++         * mp6_heap_pointer_tag(hsf), exactly the tag Hu3DModelKill's own
++         * bulk free reclaims for models (`HuMemDirectFreeNum(HEAP_MODEL,
++         * modelP->mallocNo)`, hsfman.c). This standalone branch had no
++         * bulk free at all, so every Hu3DMotionCreate/Hu3DMotionKill
++         * cycle leaked the graph into HEAP_MODEL (5,561 motion-only banks
++         * on the disc churn through here; median 17,600 B per teardown
++         * before counting curve arrays). Compute the tag BEFORE the outer
++         * free (mp6_heap_pointer_tag validates a live block base and
++         * exits loudly on anything else), then mirror Hu3DModelKill's
++         * plain-free + bulk-free pair. Retail-visible behaviour is
++         * unchanged: the bulk free matches only this graph's own tag. */
++        {
++            u32 mp6GraphTag = mp6_heap_pointer_tag(motP->hsf);
++            HuMemDirectFree(motP->hsf);
++            HuMemDirectFreeNum(HEAP_MODEL, mp6GraphTag);
++        }
+@@ -209 +249,19 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
++    /* 64-bit/checked-build portability fix, negative-sentinel-index class:
++     * motId == HU3D_MOTIONID_NONE (-1) reaches this function ORGANICALLY.
++     * mdseldll's fn_1_6F40 does Hu3DMotionShiftSet(mdlId,
++     * Hu3DMotionIDGet(mdlId), ...) for 3 files, and one of those files'
++     * real disc HSF has motion.count == 0 (verified by decoding its own
++     * HSF header bytes), so Hu3DMotionIDGet honestly returns -1 on real
++     * hardware too. There, `&Hu3DMotion[-1]` is a DEAD computation: `motP`
++     * is never read anywhere in this function's body (every subsequent
++     * line touches only modelP->*), and the one motion-array access on the
++     * motId==-1 path further down, Hu3DMotionShiftMaxTimeGet, already has
++     * its own `motIdShift == HU3D_MOTIONID_NONE -> return 0` guard. So
++     * hardware behavior is fully well-defined EXCEPT for forming the
++     * out-of-bounds address itself -- which this port's checked build
++     * (zig cc's UB sanitizer) turns into a hard panic ("index -1 out of
++     * bounds for type 'HU3D_MOTION[384]'", reproduced driving file-select
++     * -> mode select). Guarding the index computation changes nothing
++     * observable: the pointer stays dead either way, and every modelP
++     * field write below is identical. */
++    HU3D_MOTION *motP = (motId != -1) ? &lbl_802624B8[motId] : NULL;
+@@ -310,0 +369,3 @@
++    if (!MotionSlotValid(motId) || !lbl_802624B8[motId].hsf) {
++        return -1;
++    }
+@@ -330,0 +392,3 @@
++    if ((unsigned)clusterNo >= 4 || !MotionSlotValid(motId) || !lbl_802624B8[motId].hsf) {
++        return -1;
++    }
+@@ -356 +420 @@
+-    } else {
++    } else if ((unsigned)clusterNo < 4) {
+@@ -371 +435,3 @@
+-    modelP->clusterSpeed[clusterNo] = speed;
++    if ((unsigned)clusterNo < 4) {
++        modelP->clusterSpeed[clusterNo] = speed;
++    }
+@@ -378 +444,3 @@
+-    modelP->clusterTime[clusterNo] = time;
++    if ((unsigned)clusterNo < 4) {
++        modelP->clusterTime[clusterNo] = time;
++    }
+@@ -384,0 +453,3 @@
++    if ((unsigned)clusterNo >= 4) {
++        return 0;
++    }
+@@ -481 +552 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
++    HU3D_MOTION *motP;
+@@ -484 +555,5 @@
+-    if(!motP->hsf) {
++    if (!MotionSlotValid(motId)) {
++        return 0;
++    }
++    motP = &lbl_802624B8[motId];
++    if (!motP->hsf || !motP->hsf->motion) {
+@@ -646,2 +721,3 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
+-    motP->attr |= attr;
++    if (MotionSlotValid(motId)) {
++        lbl_802624B8[motId].attr |= attr;
++    }
+@@ -653,2 +729,3 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
+-    motP->attr &= ~attr;
++    if (MotionSlotValid(motId)) {
++        lbl_802624B8[motId].attr &= ~attr;
++    }
+@@ -661 +738 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[modelP->motId];
++    HU3D_MOTION *motP;
+@@ -666,2 +742,0 @@
+-        hsfMotP = motP->hsf->motion;
+-        motP = &lbl_802624B8[modelP->motId];
+@@ -898 +973 @@
+-                if(trackP->target < hsf->objectNum && trackP->target != -1) {
++                if(trackP->target != (u16)-1 && trackP->target < hsf->objectNum) {
+@@ -952 +1027 @@
+-                if(track->target < hsf->objectNum) {
++                if(track->target < hsf->objectNum && track->morphWeight >= 0 && track->morphWeight < 33) {
+@@ -961 +1036 @@
+-                if(!(modelP->attr & (1 << 19)) && trackP->attrIdx < hsf->materialNum) {
++                if(!(modelP->attr & (1 << 19)) && trackP->attrIdx >= 0 && trackP->attrIdx < hsf->materialNum) {
+@@ -968,2 +1043,19 @@
+-                    clusterP = &hsf->cluster[trackP->cluster];
+-                    clusterP->index = GetClusterCurve(trackP, time);
++                    /* hsf->cluster is still stub-tolerated (forced NULL/0
++                     * -- see src/hsf/hsf_load_native.c's LoadMotion(),
++                     * which deliberately writes -1 into every CLUSTER/
++                     * CLUSTER_WEIGHT track's own `cluster` field for this
++                     * same reason). An embedded HSF_MOTION legitimately
++                     * containing a CLUSTER track (the storybook page-turn
++                     * model does -- REL/bootDll/opening.c's own
++                     * Hu3DMotionClusterSpeedSet(OpeningMdlId[1], 0, ...)
++                     * call confirms it) would otherwise index a NULL array
++                     * here every single frame its motion runs -- a genuine,
++                     * immediate access violation, not a theoretical one.
++                     * Bounds-checked defensively; a future milestone
++                     * implementing real cluster data closes this gap by
++                     * making the condition always true, not by removing
++                     * the check. */
++                    if (trackP->cluster >= 0 && trackP->cluster < hsf->clusterNum) {
++                        clusterP = &hsf->cluster[trackP->cluster];
++                        clusterP->index = GetClusterCurve(trackP, time);
++                    }
+@@ -976,2 +1068,7 @@
+-                    clusterP = &hsf->cluster[track->cluster];
+-                    clusterP->weight[track->clusterWeight] = GetClusterWeightCurve(track, time);
++                    /* Same reasoning as HSF_TRACK_CLUSTER immediately
++                     * above. */
++                    if (track->cluster >= 0 && track->cluster < hsf->clusterNum
++                            && track->clusterWeight >= 0 && track->clusterWeight < 32) {
++                        clusterP = &hsf->cluster[track->cluster];
++                        clusterP->weight[track->clusterWeight] = GetClusterWeightCurve(track, time);
++                    }
+@@ -987 +1084 @@
+-                    if(track->attrIdx != -1 && track->attrIdx < hsf->attributeNum) {
++                    if(track->attrIdx >= 0 && track->attrIdx < hsf->attributeNum) {
+@@ -1082 +1179 @@
+-                if (trackP->target < hsf->objectNum && trackP->target != -1) {
++                if (trackP->target != (u16)-1 && trackP->target < hsf->objectNum) {
+@@ -1298,0 +1396,12 @@
++                /* native port: the original left animId/texScrId/bitMapPtr
++                 * (and the 2D scale/trans pair) of this freshly allocated
++                 * work uninitialized -- never read without their flags on
++                 * retail, but the garbage animId was enough to trip
++                 * hsfdraw.c FaceDraw's (since-reordered) unconditional
++                 * Hu3DTexAnimData index (measured: deterministic 'index
++                 * 22086 out of bounds' panic on the W01 board; see the
++                 * FaceDraw comment). Initialize the id fields to their NONE
++                 * sentinels so no consumer can ever meet heap garbage. */
++                attrAnimP->animId = HU3D_ANIMID_NONE;
++                attrAnimP->texScrId = HU3D_TEXSCRID_NONE;
++                attrAnimP->bitMapPtr = NULL;
+@@ -1591 +1700 @@
+-    HSF_CONSTANT_KEY *data = key;
++    HSF_CONSTANT_KEY *data;
+@@ -1593 +1702,4 @@
+-    if(0.0f == time || keyNum == 1) {
++    if(keyNum <= 0 || key == NULL) {
++        return 0.0f;
++    }
++    if(time <= key[0][0] || keyNum == 1) {
+@@ -1596 +1708,2 @@
+-    for(i=0; i<keyNum; i++, data++) {
++    data = &key[1];
++    for(i=1; i<keyNum; i++, data++) {
+@@ -1598,4 +1711,4 @@
+-            return data[0][-1];
+-        }
+-    }
+-    return data[0][-1];
++            return data[-1][1];
++        }
++    }
++    return key[keyNum-1][1];
+@@ -1611 +1724,4 @@
+-    if(0.0f == time || keyNum == 1) {
++    if(keyNum <= 0 || key == NULL) {
++        return 0.0f;
++    }
++    if(time <= key[0][0] || keyNum == 1) {
+@@ -1614 +1730 @@
+-    for(i=0; i<keyNum; i++) {
++    for(i=1; i<keyNum; i++) {
+@@ -1643 +1759,5 @@
+-    if (time == 0.0f || keyNum == 1) {
++
++    if (keyNum <= 0 || key == NULL) {
++        return 0.0f;
++    }
++    if (time <= key[0][0] || keyNum == 1) {
+@@ -1644,0 +1765,3 @@
++    }
++    if (trackP->start == 0 || trackP->start >= keyNum) {
++        trackP->start = 1;
+@@ -1693 +1816,4 @@
+-    if(0.0f == time || keyNum == 1) {
++    if(keyNum <= 0 || key == NULL) {
++        return NULL;
++    }
++    if(time <= key->time*60.0f || keyNum == 1) {
+@@ -1696 +1822,2 @@
+-    for(i=0; i<keyNum; i++, key++) {
++    key++;
++    for(i=1; i<keyNum; i++, key++) {
+@@ -1707,2 +1834,8 @@
+-    HU3D_MOTIONID motId = fn_8002C4C0(data);
+-    fn_80030524(modelId, motId);
++    HU3D_MOTIONID motId;
++    if (!data || (unsigned)modelId >= 512) {
++        return -1;
++    }
++    motId = fn_8002C4C0(data);
++    if (motId >= 0) {
++        fn_80030524(modelId, motId);
++    }
+@@ -1714,0 +1848,15 @@
++/* MP6: SearchObjectIndex compares a track's name with every object name in
++ * turn, and a board start attaches thousands of motions (tracks x objects
++ * strcmp calls, several ms). JointModel_Motion indexes the object names
++ * once per call instead (include/mp6_name_index.h); same first match. */
++#include <stddef.h>
++#include "mp6_name_index.h"
++static Mp6NameIndex mp6ObjIndex;
++static HSF_DATA *mp6ObjIndexHsf;
++
++static s32 mp6SearchObjectIndexed(HSF_DATA *hsf, u32 nameOffset)
++{
++    if (hsf != mp6ObjIndexHsf || !mp6ObjIndex.slot) return SearchObjectIndex(hsf, nameOffset);
++    return mp6_name_index_find(&mp6ObjIndex, SetName(&nameOffset));
++}
++
+@@ -1717,0 +1866,3 @@
++    if ((unsigned)modelId >= 512 || !MotionSlotValid(motId)) {
++        return;
++    }
+@@ -1721,0 +1873,3 @@
++    if (!hsf || !motHsf || !motHsf->motion) {
++        return;
++    }
+@@ -1724,0 +1879,3 @@
++    mp6_name_index_build(&mp6ObjIndex, hsf->object, sizeof(HSF_OBJECT), offsetof(HSF_OBJECT, name),
++                         hsf->objectNum);
++    mp6ObjIndexHsf = hsf;
+@@ -1730 +1887 @@
+-                track->target = SearchObjectIndex(hsf, track->target);
++                track->target = mp6SearchObjectIndexed(hsf, track->target);
+@@ -1737 +1894 @@
+-                track->target = SearchObjectIndex(hsf, track->target);
++                track->target = mp6SearchObjectIndexed(hsf, track->target);
+@@ -1755,0 +1913,2 @@
++    mp6_name_index_free(&mp6ObjIndex);
++    mp6ObjIndexHsf = NULL;

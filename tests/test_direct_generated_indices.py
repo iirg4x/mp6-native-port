@@ -1,24 +1,27 @@
-"""Replay Aurora 0077 and prove direct generated-index writes."""
+"""Compile vendored Aurora draw code and verify direct generated-index writes."""
 
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from setup.lib import step_aurora
-from tools import apply_patches, build
-from tests.test_frame_resource_lifetimes import function
+from tools import build
+from tests.test_frame_resource_lifetimes import frame_stream_source, function
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "compat/aurora/base/0077-direct-generated-indices.patch"
 SELFTEST = ROOT / "tests/native/direct_generated_indices_selftest.cpp"
-TARGETS = ("lib/gx/command_processor.cpp", "lib/gfx/common.hpp", "lib/gfx/common.cpp")
 
 
 def replay(target):
     """Aurora's port-modified source (vendored in third_party/aurora)."""
     return (ROOT / "third_party/aurora" / target).read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def array_upload_source(command_processor):
+    start = command_processor.index("struct ArrayUpload {")
+    end = command_processor.index("static void invalidate_vertex_cache()", start)
+    return command_processor[start:end]
 
 
 class DirectGeneratedIndices(unittest.TestCase):
@@ -44,49 +47,59 @@ class DirectGeneratedIndices(unittest.TestCase):
         self.assertIn("append_uninitialized(length)", common)
         self.assertIn("IndexReservation reserve_indices(size_t length, size_t alignment);", common_hpp)
 
+        from tests.test_draw_batching import draw_source
         parts = {
             "checks": internal[internal.index("#define FATAL(") : internal.index("#define DEFAULT_FATAL(")],
             "buffer": common_hpp[
                 common_hpp.index("class ByteBuffer {") : common_hpp.index("} // namespace aurora")
             ],
-            "reserve": function(common, "reserve_indices"),
+            "frame_stream": frame_stream_source(common),
+            "reserve": "\n".join([
+                function(common, "reserve_indices"),
+                function(common, "push_indices").replace(
+                    "  return append_frame_stream(",
+                    "  ++copiedIndexUploads;\n  return append_frame_stream(",
+                ),
+                function(common, "push_storage"),
+            ]),
+            "array_uploads": array_upload_source(cp) + function(cp, "invalidate_vertex_cache"),
             "indices": "\n".join(
                 function(cp, name)
                 for name in ("drawable_vertex_count", "index_count", "write_idx_buffer")
             ),
-            "draws": "\n".join(
-                function(cp, name)
-                for name in ("draw_prim", "handle_draw_unmerged", "push_gx_draw")
-            ),
+            "draws": draw_source(cp),
         }
-        with tempfile.TemporaryDirectory(prefix="direct-generated-indices-", dir=ROOT / "build") as temporary:
+        with tempfile.TemporaryDirectory(prefix="direct-generated-indices-") as temporary:
             directory = Path(temporary)
             for name, text in parts.items():
                 (directory / (name + ".inc")).write_text(text, encoding="utf-8")
-            executable = directory / "direct-generated-indices.exe"
-            compile_result = subprocess.run(
-                [
-                    build.ZIG,
-                    "c++",
-                    "-std=c++20",
-                    "-O2",
-                    "-UNDEBUG",
-                    "-I" + str(directory),
-                    "-I" + str(ROOT / "third_party/aurora/include"),
-                    str(SELFTEST),
-                    "-o",
-                    str(executable),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
-            run_result = subprocess.run(
-                [str(executable)], capture_output=True, text=True, timeout=60
-            )
-        self.assertEqual(run_result.returncode, 0, run_result.stdout + run_result.stderr)
-        self.assertIn("PASS: direct generated GX indices", run_result.stdout)
+            for mode, macros in (("debug", ()), ("release", ("-DMP6_RENDERER_RELEASE",))):
+                with self.subTest(mode=mode):
+                    executable = directory / f"direct-generated-indices-{mode}.exe"
+                    compile_result = subprocess.run(
+                        [
+                            build.ZIG,
+                            "c++",
+                            "-std=c++20",
+                            "-O2",
+                            "-UNDEBUG",
+                            *macros,
+                            "-I" + str(directory),
+                            "-I" + str(ROOT / "third_party/aurora/include"),
+                            str(SELFTEST),
+                            "-o",
+                            str(executable),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                    )
+                    self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
+                    run_result = subprocess.run(
+                        [str(executable)], capture_output=True, text=True, timeout=60
+                    )
+                    self.assertEqual(run_result.returncode, 0, run_result.stdout + run_result.stderr)
+                    self.assertIn("PASS: direct generated GX indices", run_result.stdout)
 
 
 if __name__ == "__main__":

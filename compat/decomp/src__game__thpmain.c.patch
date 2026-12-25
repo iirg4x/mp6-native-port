@@ -1,0 +1,137 @@
+--- a/src/game/thpmain.c
++++ b/src/game/thpmain.c
+@@ -27 +26,0 @@
+-static void THPDecodeFunc(void *callbackContext);
+@@ -32,3 +31,2 @@
+-static s32 decodeRate;
+-static u8 *decodeStackP; /* Stack memory for the OS idle decoder thread. */
+-static OSThread *decodeThread;
++static void *THPMovieBuffer;
++
+@@ -40,0 +39,12 @@
++static void THPDispose(void)
++{
++    THPSimpleAudioStop();
++    THPSimpleLoadStop();
++    THPSimpleClose();
++    if (THPMovieBuffer) HuMemDirectFree(THPMovieBuffer);
++    THPMovieBuffer = NULL;
++    THPSimpleQuit();
++    THPStart = 0;
++    THPProc = NULL;
++}
++
+@@ -49,0 +60 @@
++    if (!THPSimpleInit(2)) return HUSPR_NONE;
+@@ -52,0 +64 @@
++        THPSimpleQuit();
+@@ -54,0 +67 @@
++    HuPrcDestructorSet2(THPProc, THPDispose);
+@@ -57,2 +70 @@
+-        /* Sprite creation failure leaves the already-created playback process alive
+-         * and skips movie initialization. */
++        HuPrcKill(THPProc);
+@@ -61,2 +73 @@
+-    /* Decoder initialization's return value is ignored. */
+-    THPSimpleInit(THP_AUDIO_MIX_CURRENT_BUFFER);
++
+@@ -87,0 +99 @@
++    if (!THPSimpleInit(2)) return HU3D_MODELID_NONE;
+@@ -91,4 +103,4 @@
+-        return -1;
+-    }
+-    /* Decoder initialization's return value is ignored. */
+-    THPSimpleInit(THP_AUDIO_MIX_CURRENT_BUFFER);
++        THPSimpleQuit();
++        return HU3D_MODELID_NONE;
++    }
++
+@@ -98,0 +111 @@
++    HuPrcDestructorSet2(THPProc, THPDispose);
+@@ -99,0 +113,4 @@
++    if (movieModelId == HU3D_MODELID_NONE) {
++        HuPrcKill(THPProc);
++        return HU3D_MODELID_NONE;
++    }
+@@ -190,6 +207,7 @@
+-    u32 startAudioPlayback;
+-    void *movieBuffer;
+-
+-    while(THPSimpleOpen(THPFileName) == 0) {
+-        OSReport("THPSimpleOpen fail");
+-        HuPrcVSleep();
++    u32 startAudioPlayback = 0;
++    void *movieBuffer = NULL;
++
++    if (THPStat == THP_STATE_CLOSE) goto close;
++    if (!THPSimpleOpen(THPFileName)) {
++        OSReport("THP movie unavailable: %s\n", THPFileName);
++        goto cleanup;
+@@ -200,0 +219 @@
++    if (requiredBufferBytes <= 0) goto cleanup;
+@@ -202 +221,2 @@
+-    /* Clear the movie workspace before the decoder uses it during preload. */
++    THPMovieBuffer = movieBuffer;
++    if (!movieBuffer) goto cleanup;
+@@ -204,10 +224 @@
+-    DCFlushRange(movieBuffer, requiredBufferBytes);
+-    /* Allocation failure is reported here; the earlier workspace clear assumes success. */
+-    if(movieBuffer == 0) {
+-        OSReport("Can't allocate the memory\n");
+-    }
+-    THPSimpleSetBuffer(movieBuffer);
+-    while(THPSimplePreLoad(THPLoopF) == 0) {
+-        OSReport("THPSimplePreLoad fail");
+-        HuPrcVSleep();
+-    }
++    if (!THPSimpleSetBuffer(movieBuffer) || !THPSimplePreLoad(THPLoopF)) goto cleanup;
+@@ -218,6 +229 @@
+-    decodeStackP = HuMemDirectMalloc(HEAP_HEAP, THP_DECODE_STACK_BYTES);
+-    /* Idle-thread creation is unchecked: a busy idle slot returns NULL, but startup
+-     * is still marked complete and shutdown uses the returned handle. */
+-    decodeThread = OSSetIdleFunction(THPDecodeFunc, NULL,
+-                                   decodeStackP + THP_DECODE_STACK_BYTES, THP_DECODE_STACK_BYTES);
+-    decodeRate = 0;
++    if (THPStat == THP_STATE_CLOSE) goto close;
+@@ -262,0 +269 @@
++        if (THPStat == THP_STATE_PLAY) THPSimpleDecode();
+@@ -264,0 +272 @@
++close:
+@@ -270,12 +278,6 @@
+-    OSCancelThread(decodeThread);
+-    HuMemDirectFree(decodeStackP);
+-    THPSimpleAudioStop();
+-    THPSimpleLoadStop();
+-    THPSimpleClose();
+-    HuMemDirectFree(movieBuffer);
+-    THPSimpleQuit();
+-    THPProc = NULL;
+-    HuPrcKill(fn_8000DD9C());
+-    while(1) {
+-        HuPrcVSleep();
+-    }
++    /* A movie that never opened leaves its hidden sprite or model to the
++     * caller, which put it in a group: killing it here freed a slot the group
++     * still drew, and the next sprite created there showed up twice. */
++cleanup:
++    /* The process destructor owns teardown. End it before another movie can start. */
++    HuPrcEnd();
+@@ -296 +298 @@
+-    THPFrame = THPSimpleDrawCurrentFrame(RenderMode, &frameColor, *matrix, -videoInfo.width / 2,
++    THPFrame = THPSimpleDrawCurrentFrame(RenderMode, &frameColor, *matrix, -((s32)videoInfo.width / 2),
+@@ -334,15 +335,0 @@
+-}
+-
+-/* OSSetIdleFunction runs this decoder thread; it yields for a retrace after each decode attempt
+- * until the movie process requests close. */
+-static void THPDecodeFunc(void *callbackContext)
+-{
+-    while(1) {
+-        if(THPStat == THP_STATE_CLOSE) {
+-            break;
+-        }
+-        if(THPSimpleDecode() == 1) {
+-            OSReport("Fail to decode video data");
+-        }
+-        VIWaitForRetrace();
+-    }

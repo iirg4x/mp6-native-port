@@ -1,6 +1,9 @@
 #include "gx.hpp"
 #include "__gx.h"
 #include "../../gx/fifo.hpp"
+#ifdef _WIN32
+#include "../../gx/foreground_scope.hpp"
+#endif
 
 // Track vertex count between GXBegin/GXEnd for mismatch detection
 static u16 sBeginNVerts = 0;
@@ -38,6 +41,9 @@ void GXBegin(GXPrimitive primitive, GXVtxFmt vtxFmt, u16 nVerts) {
     GX_WRITE_U16(nVerts);
   }
 
+#ifdef _WIN32
+  aurora::gx::fifo::foregroundScope.note_draw(nVerts != 0, __gx->inDispList != 0);
+#endif
   // Record state for vertex count validation in GXEnd
   sBeginNVerts = nVerts;
   sBeginFifoSize = aurora::gx::fifo::get_buffer_size();

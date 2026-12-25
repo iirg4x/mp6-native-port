@@ -27,7 +27,7 @@ class BoardMasuSingleNative(unittest.TestCase):
                               if line.startswith(('#define GW_FLAG_WORD_BITS ',
                                                   '#define GW_FLAG_BIT_MASK ')))
         subject = constants + '\n' + '\n'.join(function(source, name) for name in
-            ('GWSingleMgFlagSet', 'GWSingleMgFlagGet', 'GWMgCustomGet'))
+            ('fn_8003D0E4', 'fn_8003D12C', 'GWMgCustomGet'))
         self.compile_run(subject, 'board_single_flags_selftest.c')
         self.compile_run(subject.replace('return mgNo;', 'return 0;'),
                          'board_single_flags_selftest.c', expect_success=False)
@@ -36,17 +36,20 @@ class BoardMasuSingleNative(unittest.TestCase):
         source = native.patched('src/board/single.c')
         # The decomp source itself carries this; the port's patch (if any)
         # only replaces inline PowerPC asm and never the particle owner.
-        single_patch = ROOT/'compat/decomp/src/board/single.c.patch'
+        single_patch = ROOT/'compat/decomp/src__board__single.c.patch'
         if single_patch.exists():
             self.assertNotIn('hookData', single_patch.read_text(encoding='utf-8'))
-        particle = function(source, 'SingleParticleDataGet')
-        self.assertIn('(MBPARTICLE *)Hu3DData[modelId].hookData', particle)
+        # Single now uses the shared board/effect.h lookup for the particle owner.
+        effect = (Path(build.DECOMP)/'include/game/board/effect.h').read_text(encoding='utf-8')
+        particle = function(effect, 'StarObjEffDataGet')
+        self.assertIn('return lbl_802C01C8[modelId].hookData;', particle)
         init = function(source, 'SingleEffInit')
+        self.assertEqual(init.count('particle = StarObjEffDataGet('), 2)
         self.assertEqual(init.count('particle->hookData = work;'), 2)
-        self.assertNotRegex(init, r'Hu3DData\[[^\n]+\.hookData = work;')
+        self.assertNotRegex(init, r'lbl_802C01C8\[[^\n]+\.hookData = work;')
         # Single must see the new integer-returning API through the real header.
         header = (Path(build.DECOMP)/'include/game/gamework.h').read_text()
-        self.assertIn('int GWSingleMgFlagSet(int mgNo);', header)
+        self.assertIn('int fn_8003D0E4(int mgNo);', header)
         sources = [path for path, _ in build.board_sources()]
         self.assertIn('src/board/single.c', sources)
         self.assertIn('src/board/masu.c', sources)

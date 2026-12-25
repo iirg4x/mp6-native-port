@@ -1,0 +1,7 @@
+--- a/include/REL/m654DLL/player.h
++++ b/include/REL/m654DLL/player.h
+@@ -23,0 +24 @@
++    MP6_REL_ALLOCATORS
+@@ -58 +59 @@
+-    std::vector<Vec> path;
++    RelVector<Vec> path;

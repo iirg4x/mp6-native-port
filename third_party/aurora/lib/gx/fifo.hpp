@@ -73,6 +73,38 @@ inline void write_f32(const float val) {
   write_data(&out, sizeof(out));
 }
 
+// [MP6] BP and XF register writes. While a material block is captured
+// (lib/gx/material.hpp), writes to material registers are kept for its
+// record instead of entering the stream.
+namespace detail {
+extern bool sMaterialCapture;
+} // namespace detail
+} // namespace aurora::gx::fifo
+namespace aurora::gx::material {
+bool capture_bp(uint32_t value) noexcept;
+bool capture_xf(uint32_t reg, uint32_t value) noexcept;
+} // namespace aurora::gx::material
+namespace aurora::gx::fifo {
+
+inline void write_bp_reg(const uint32_t value) {
+  if (detail::sMaterialCapture)
+    UNLIKELY {
+      if (material::capture_bp(value)) return;
+    }
+  write_u8(0x61);
+  write_u32(value);
+}
+
+inline void write_xf_reg(const uint32_t reg, const uint32_t value) {
+  if (detail::sMaterialCapture)
+    UNLIKELY {
+      if (material::capture_xf(reg, value)) return;
+    }
+  write_u8(0x10);
+  write_u32(0x1000 + reg);
+  write_u32(value);
+}
+
 // Overwrites a u32 previously written to the FIFO buffer at the given offset.
 // Not valid during display list recording.
 void patch_u32(uint32_t offset, uint32_t val);
@@ -84,6 +116,19 @@ bool in_display_list();
 
 // Drain the internal FIFO buffer through the command processor
 void drain();
+// [MP6] While set, a decode applies every state change and steps over the
+// draws: their vertices are not placed and no draw command is made.
+void set_skip_draws(bool skip) noexcept;
+// [MP6] The command just written reads what was drawn before it (a texture
+// copy, an offscreen target, a depth snapshot, a foreground capture): the
+// draws written so far are not to be stepped over.
+void note_read() noexcept;
+// A display list was written into the buffer: it may hold such a command.
+void note_display_list() noexcept;
+// The frame's last decode. Everything up to the last reading command is
+// decoded as usual; `maySkip` is then asked once, and if it agrees the draws
+// after it are stepped over.
+void drain_frame_end(bool (*maySkip)() noexcept);
 
 // Internal buffer inspection
 const uint8_t* get_buffer_data();

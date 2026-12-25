@@ -1,0 +1,4 @@
+--- a/include/REL/m605DLL/particle_effect_object.h
++++ b/include/REL/m605DLL/particle_effect_object.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

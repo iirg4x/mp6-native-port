@@ -1,0 +1,12 @@
+--- a/include/REL/framework/octtree_debug.h
++++ b/include/REL/framework/octtree_debug.h
+@@ -4,4 +3,0 @@
+-#include <algorithm>
+-#include <functional>
+-#include <set>
+-
+@@ -17 +13,3 @@
+-struct OctreeNodeSet : std::set<OctreeDebugNode *> {};
++struct OctreeNodeSet : RelSet<OctreeDebugNode *> {
++    MP6_REL_ALLOCATORS
++};

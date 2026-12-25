@@ -1,43 +1,17 @@
-/* mp6launcher -- the tiny on-device bootstrap exe for the headless Android
- * build. Establishes the loader shape the whole-image-below-4GB memory
- * model requires:
+/* Bootstrap exe for the headless Android build:
+ *   1. reserve a low PROT_NONE region for the game image (0x10000000 first,
+ *      matching Windows' --image-base, then 0x14/0x18/0x1C000000);
+ *   2. android_dlopen_ext(libmp6game.so, ANDROID_DLEXT_RESERVED_ADDRESS), with
+ *      no fallback: an image above 4 GB would truncate u32 <-> pointer
+ *      round-trips, so it must not run;
+ *   3. dlsym mp6_headless_main and run it.
+ * The game arena is reserved by the .so itself (host_android.c), as on
+ * Windows. MP6_HOST_BASE defaults to this exe's directory unless already set.
  *
- *   1. Reserve a low PROT_NONE region for the game image at the arena's
- *      candidate bases (0x10000000 first -- kept symmetric with the
- *      Windows build's --image-base -- then 0x14/0x18/0x1C000000), using
- *      MAP_FIXED_NOREPLACE with a plain-hint fallback for pre-4.17 kernels.
- *   2. android_dlopen_ext(libmp6game.so, RTLD_NOW,
- *      ANDROID_DLEXT_RESERVED_ADDRESS) -- the STRICT flag: the loader
- *      places every PT_LOAD of the game image inside our low reservation
- *      or fails outright. No hint fallback here on purpose: a game image
- *      outside the low 4GB would silently truncate u32<->pointer
- *      round-trips, so refusing to run IS the correct behavior (the
- *      in-.so startup assert, mp6_assert_image_low -> dl_iterate_phdr,
- *      independently double-checks the same invariant from inside).
- *   3. dlsym mp6_headless_main and run it with the tick budget.
- *
- * The GAME ARENA is deliberately NOT reserved here: mp6_host_arena_reserve
- * (src/host/host_android.c) mmaps it from inside the .so at the same
- * candidate bases arena.c always tries (0x80000000 first), exactly like
- * the Windows build -- the launcher only owns the image region, same
- * split as Windows (linker places image / arena.c places arena).
- *
- * Paths: the game resolves everything under MP6_HOST_BASE (see
- * host_android.c); this launcher defaults it to its OWN directory without
- * overwriting a value the caller already exported.
- *
- * Usage: mp6launcher [ticks] [libmp6game.so path] [base dir]
- *   ticks    default 600
- *   lib path default "<dir of this exe>/libmp6game.so"
- *   base dir default "<dir of this exe>"
- *
- * Every launcher-side line is prefixed [HOST] so a comparison against the
- * Windows headless run can strip platform-tagged lines mechanically and
- * compare game-flow lines only. Exit: the game exits the process itself
- * via exit(0) when the tick budget is reached (mp6_tick_and_maybe_exit),
- * so a normal run never returns here; nonzero exits below are launcher
- * setup failures (2) or loader-shape failures (3).
- */
+ * Usage: mp6launcher [ticks=600] [lib path] [base dir]
+ * Launcher lines are prefixed [HOST] so logs compare against Windows. The game
+ * exits itself at the tick budget; exit 2 = setup failure, 3 = loader shape
+ * failure. */
 #include <android/dlext.h>
 #include <dlfcn.h>
 #include <errno.h>

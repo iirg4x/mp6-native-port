@@ -1,0 +1,7 @@
+--- a/include/REL/m639DLL/scene_object_owner.h
++++ b/include/REL/m639DLL/scene_object_owner.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS
+@@ -23 +24 @@
+-    long fn_1_112C();
++    s32 fn_1_112C();

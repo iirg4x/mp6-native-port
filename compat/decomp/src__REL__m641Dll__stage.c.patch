@@ -1,0 +1,45 @@
+--- a/src/REL/m641Dll/stage.c
++++ b/src/REL/m641Dll/stage.c
+@@ -38,0 +39 @@
++#include "game/frand.h"
+@@ -77,0 +79 @@
++#include "mp6_widescreen.h"
+@@ -196,0 +199,29 @@
++/* Widescreen: the land runs on past the pipes but the sky panel and the haze
++ * sheet stop at the 4:3 edge. Both are skinned meshes, which the shared
++ * backdrop helpers leave alone, so grow them through their own transforms:
++ * the sky about the middle of the part the cameras see. Only when the scene
++ * is set up wide. */
++static void mp6_m641_widen_sky(s16 model)
++{
++    HSF_DATA *hsf = Hu3DData[model].hsf;
++    float grow = mp6_widescreen_scale_factor() - 1.0f;
++    s32 i;
++
++    if (!mp6_widescreen_enabled() || grow <= 0.0f) {
++        return;
++    }
++    for (i = 0; i < hsf->objectNum; i++) {
++        HSF_OBJECT *object = &hsf->object[i];
++        if (object->name != NULL && strcmp(object->name, "sky") == 0) {
++            object->mesh.base.scale.x += grow;
++            object->mesh.base.scale.y += grow;
++            object->mesh.base.pos.y -= 2265.0f * grow;
++            object->mesh.curr = object->mesh.base;
++        } else if (object->name != NULL && strcmp(object->name, "fog") == 0) {
++            /* The haze sheet lying over the hills only needs its length. */
++            object->mesh.base.scale.x += grow;
++            object->mesh.curr = object->mesh.base;
++        }
++    }
++}
++
+@@ -355,0 +387 @@
++    mp6_m641_widen_sky(lbl_1_bss_24[0]);
+@@ -870,3 +901,0 @@
+-    extern void fn_800267CC();
+-    extern void HuAudFXPanning();
+-    extern int HuAudFXPlay();
+@@ -1991 +2020 @@
+-void fn_1_9F7C(s16 playerIndex, s16 motionIndex);
++static inline void fn_1_9F7C(s16 playerIndex, s16 motionIndex);

@@ -1,0 +1,26 @@
+--- a/src/REL/m654DLL/man_map.cpp
++++ b/src/REL/m654DLL/man_map.cpp
+@@ -18,5 +18,2 @@
+-int lbl_1_bss_50 = minutesToFrames(1L);
+-float lbl_1_bss_54 =
+-    0.016666666666666666 *
+-    (0.016666666666666666 *
+-     cmToWorld(980.665f));
++int lbl_1_bss_50 = (60 * (1L * 60));
++float lbl_1_bss_54 = 0.016666666666666666 * (0.016666666666666666 * (980.665f));
+@@ -24,6 +21,6 @@
+-    {cmToWorld(-500.0f), cmToWorld(100.0f), cmToWorld(-350.0f)},
+-    {cmToWorld(500.0f), cmToWorld(100.0f), cmToWorld(-350.0f)},
+-    {cmToWorld(-500.0f), cmToWorld(100.0f), cmToWorld(750.0f)},
+-    {cmToWorld(500.0f), cmToWorld(100.0f), cmToWorld(750.0f)},
+-    {cmToWorld(-850.0f), cmToWorld(800.0f), cmToWorld(-950.0f)},
+-    {cmToWorld(850.0f), cmToWorld(800.0f), cmToWorld(-950.0f)}
++    {(-500.0f), (100.0f), (-350.0f)},
++    {(500.0f), (100.0f), (-350.0f)},
++    {(-500.0f), (100.0f), (750.0f)},
++    {(500.0f), (100.0f), (750.0f)},
++    {(-850.0f), (800.0f), (-950.0f)},
++    {(850.0f), (800.0f), (-950.0f)}
+@@ -163 +160 @@
+-    int duration = secondsToFrames<long>(2);
++    int duration = (60 * static_cast<long>(2));

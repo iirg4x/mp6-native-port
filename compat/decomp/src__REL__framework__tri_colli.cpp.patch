@@ -1,0 +1,22 @@
+--- a/src/REL/framework/tri_colli.cpp
++++ b/src/REL/framework/tri_colli.cpp
+@@ -262,2 +262 @@
+-// The sweep endpoint comparePlanes measures from; std::sort's comparison takes no context.
+-static Vector3 collisionSortOrigin;
++static inline float signedPlaneDistance(const Plane *plane, const Vector3 *point);
+@@ -297,4 +296,3 @@
+-        collisionSortOrigin.x = end->x;
+-        collisionSortOrigin.y = end->y;
+-        collisionSortOrigin.z = end->z;
+-        std::sort(results->begin(), results->end(), comparePlanes);
++        std::sort(results->begin(), results->end(), [end](const PlaneRecord &first, const PlaneRecord &second) {
++            return signedPlaneDistance(&first, end) < signedPlaneDistance(&second, end);
++        });
+@@ -317,7 +314,0 @@
+-}
+-
+-// Orders the collected planes by their signed distance from the sweep endpoint.
+-bool comparePlanes(const PlaneRecord &first, const PlaneRecord &second)
+-{
+-    return signedPlaneDistance(&first, &collisionSortOrigin)
+-        < signedPlaneDistance(&second, &collisionSortOrigin);

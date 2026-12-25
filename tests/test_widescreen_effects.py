@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def patched(rel):
     dep = Path(apply_patches.require_pinned_decomp())
     text = (dep/rel).read_text(encoding='utf-8')
-    patch = ROOT/'compat/decomp'/(rel+'.patch')
+    patch = ROOT/'compat/decomp'/(rel.replace('/', '__')+'.patch')
     return apply_patches.apply_unified_diff(text,patch.read_text(encoding='utf-8')) if patch.exists() else text
 
 
@@ -21,12 +21,72 @@ def function(text, name):
 
 
 class WidescreenEffects(unittest.TestCase):
+    def test_character_quiz_filters_follow_the_clue_camera(self):
+        source = patched('src/REL/micquizohdedll/quiz_scene.c')
+        self.assertEqual(source.count('mp6_widescreen_camera_native_centered('), 1)
+        self.assertIn('mp6_widescreen_camera_native_centered(1, 1);', source)
+        self.assertIn('return (u16)(Hu3DCamera[0].scissorX + x);', source)
+        # Each pass re-reads the last one. Missing even the last source
+        # leaves an unfiltered strip or cuts the answer off on one side.
+        for call, first, count in [('GXSetTexCopySrc', 'mp6QuizPixelX(', 16),
+                                   ('GXSetScissor', 'mp6QuizPixelX(', 9),
+                                   ('GXSetViewport', 'Hu3DCamera[0].viewportX', 5)]:
+            self.assertEqual(source.count(call + '(' + first), count)
+        end = source.index('/* Enable destination alpha')
+        hook = source[source.rindex('void fn_1_195DC(', 0, end):end]
+        last = hook.rindex('fn_1_187F0(')
+        self.assertIn('GXSetViewport(0, 0, Hu3DCamera[1].viewportW, 480, 0, 1);', hook[last:])
+        self.assertIn('GXSetScissor(0, 0, Hu3DCamera[1].scissorW, 480);', hook[last:])
+
+    def test_picture_quiz_keeps_only_the_snapshot_camera_at_native_size(self):
+        source = patched('src/REL/micquizmyokodll/main.c')
+        self.assertEqual(source.count('mp6_widescreen_camera_native_target('), 1)
+        mark = source.index('mp6_widescreen_camera_native_target(1, 1);')
+        self.assertLess(source.index('Hu3DCameraCreate(1);'), mark)
+        self.assertLess(mark, source.index('Hu3DCameraViewportSet(1, 0.0f, 0.0f, 192.0f, 164.0f,'))
+        self.assertIn('fn_8002BCDC(0, 0, 0xC0, 0xA4, GX_TF_RGBA8, 0,', source)
+
+    def test_character_quiz_reveal_only_clears_the_capture_alpha(self):
+        source = patched('src/REL/micquizohdedll/quiz_scene.c')
+        begin = source.index('void fn_1_19AE4(s16 layerNo) {')
+        end = source.index('GXSetDstAlpha(1U, 0xFFU);', begin)
+        hook = source[begin:end]
+        self.assertIn('if (layerNo == 0 && lbl_1_bss_328 > 2)', hook)
+        self.assertRegex(hook, r'GXSetAlphaUpdate\(1\);\s+GXSetColorUpdate\(0\);\s+'
+                               r'mp6QuizBackdrop\(0\);\s+GXSetColorUpdate\(1\);')
+        self.assertIn('mp6QuizBackdrop(0xFF);', source)
+        self.assertIn('GXColor4u8(0x80, 0x80, 0x80, alpha);', source)
+        self.assertNotIn('Mtx projection;', source)
+
+    def test_moving_slit_tracks_the_left_edge_of_the_original_camera(self):
+        source = patched('src/REL/micquizishidll/hint_scene.c')
+        self.assertRegex(source, r'fn_1_2AF08\(\(s16\)\(mp6_widescreen_render_width\(\) / 2 - 320\),'
+                                 r' 0, 0x100, 0x100, 6,\s*lbl_1_bss_1B28->bmp->data\);')
+
+    def test_shadow_quiz_and_block_clues_copy_from_the_live_camera_center(self):
+        # The two Shadow Quiz images alternate strip by strip. Changing only
+        # one source leaves every other strip offset. Keep each tile's native
+        # dimensions, destination and Y origin, including the 4:3 case.
+        for filename, hooks in (
+            ('selection_scene', ('fn_1_281AC', 'fn_1_28288')),
+            ('cube', ('fn_1_1E524',)),
+        ):
+            source = patched('src/REL/micquizishidll/' + filename + '.c')
+            for hook in hooks:
+                with self.subTest(hook=hook):
+                    body = re.search(r'^void ' + hook + r'\([^;]+?\)\s*\{.*?^\}',
+                                     source, re.M | re.S).group()
+                    self.assertRegex(body, r'\.(?:x|positionX) \+ mp6_widescreen_render_width\(\) / 2\)')
+                    self.assertRegex(body, r'\.(?:y|positionY) \+ 0xF0\)')
+                    self.assertRegex(body, r'\[index\]\.width,\s*\w+\[index\]\.height,')
+                    self.assertIn('->bmp->data', body)
+
     def test_m632_extends_only_visible_box_rim_before_hooks_and_collision(self):
         source = patched('src/REL/m632dll/game.c')
         original = (Path(apply_patches.require_pinned_decomp())/'src/REL/m632dll/game.c').read_text()
         marker = '    mp6_widescreen_extend_sloped_rim(lbl_1_bss_0.sceneModels[1], "stageBa", 1, 769.4330f);\n'
         self.assertEqual(source.count(marker), 1)
-        joint_motion = re.search(r'\bjointMotion\s*=\s*Hu3DJointMotion\s*\(', source)
+        joint_motion = re.search(r'\bjointMotion\s*=\s*fn_80030458\s*\(', source)
         self.assertIsNotNone(joint_motion)
         self.assertLess(source.index(marker), joint_motion.start())
         self.assertLess(source.index(marker), source.index('(&lbl_1_bss_0.collisionModel)[mapCount] ='))
@@ -73,8 +133,13 @@ class WidescreenEffects(unittest.TestCase):
         name = patched('src/REL/fileseldll/filename.c')
         self.assertIn('mp6_filesel_badge_slide_x(lbl_1_bss_68[3].x, scale)',
                       function(scene, 'fn_1_2654'))
-        self.assertIn('L_95A8:\n    /* Re-derive the hidden badge position when the window is resized. */\n'
-                      '    mp6_filesel_badge_park();', name)
+        # Upstream's input loop (formerly the L_95A8 goto target) is now
+        # `while (1)`: re-park at the top of every pass, before input is read.
+        self.assertIn('    while (1) {\n'
+                      '        /* Re-derive the hidden badge position when the window is resized. */\n'
+                      '        mp6_filesel_badge_park();\n'
+                      '        dirX = dirY = 0.0f;\n', name)
+        self.assertEqual(name.count('mp6_filesel_badge_park();'), 1)
         # The return animation derives its delta from the real parked position.
         original = (Path(apply_patches.require_pinned_decomp())/'src/REL/fileseldll/filesel.c').read_text()
         self.assertEqual(function(scene, 'fn_1_2A40'), function(original, 'fn_1_2A40'))
@@ -108,7 +173,7 @@ class WidescreenEffects(unittest.TestCase):
         board=patched('src/board/wipe.c')
         self.assertEqual(function(game,'WipeCaptureFrame'),function(board,'WipeCaptureFrame'))
         for source in (game,board):
-            self.assertNotIn('Hu3DFbCopyExec(',source)
+            self.assertNotIn('fn_8002BCDC(',source)
         for name,count in (('WipeCrossFade',1),('WipeDissolve',2),
                            ('WipeViewShift',1),('WipeWave',1)):
             self.assertEqual(function(game,name).count('WipeCaptureFrame('),count)
@@ -157,6 +222,20 @@ class WidescreenEffects(unittest.TestCase):
         scene = scene.replace('#include "mp6_widescreen.h"\n', '')
         scene = scene.replace('        /* These three views feed a 576x288 card atlas, not the window. */\n', '')
         self.assertEqual(scene.replace('        '+marker+'\n', ''), original)
+
+    def test_opening_overlay_keeps_the_page_capture_in_the_book(self):
+        rel = 'include/REL/openingDll/sequence.h'
+        scene = patched(rel)
+        original = (Path(apply_patches.require_pinned_decomp())/rel).read_text()
+        for name, enabled in (('fn_1_1828', 1), ('fn_1_192C', 0)):
+            body = function(scene, name)
+            marker = f'mp6_widescreen_camera_native_target(1, {enabled});'
+            self.assertEqual(body.count(marker), 1)
+            self.assertLess(body.index(marker), body.index('Hu3DCameraPerspectiveSet('))
+        self.assertIn('mp6_ao_camera_exclude(Hu3DCameraNo);', function(scene, 'fn_1_1828'))
+        self.assertIn('mp6_widescreen_extrude_model(lbl_1_bss_1CE[0]);', scene)
+        self.assertEqual(function(scene, 'fn_1_517C'), function(original, 'fn_1_517C'))
+        self.assertEqual(re.findall(r'fn_8002BCDC\([^;]+', scene), re.findall(r'fn_8002BCDC\([^;]+', original))
 
     def test_storybook_texture_pass_stays_native_and_restores_screen_camera(self):
         scene = patched('src/REL/bootDll/opening.c')
@@ -226,6 +305,9 @@ class WidescreenEffects(unittest.TestCase):
         self.assertEqual(source.count('mp6_widescreen_extend_terrain_sides('), 1)
         self.assertEqual(source.count('mp6_widescreen_extend_floor('), 1)
         self.assertIn('nightMode ? "green_n" : "green"', source)
+        # The three score models are the carrot and its two bunches of
+        # leaves. The button prompts are drawn separately as sprites.
+        self.assertNotIn('mp6_rt_scene_mark_ui(', source)
         source = source.replace('#include "mp6_widescreen.h"\n', '')
         source = source.replace('    /* Continue both background perimeters; the garden and props stay native. */\n'
             '    mp6_widescreen_extend_floor(modelId, nightMode ? "green_n" : "green", 1.0f, 0.0f, 0.0f);\n'
@@ -253,7 +335,7 @@ class WidescreenEffects(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
-        kill = function(patched('src/game/hsfman.c'), 'Hu3DModelKill')
+        kill = function(patched('src/game/hsfman.c'), 'fn_800262D0')
         self.assertLess(kill.index('mp6_widescreen_forget_model(modelId);'), kill.index('if(!hsf)'))
 
     def test_backdrop_center_uses_transformed_vertices_not_cumulative_cull_bounds(self):
@@ -301,6 +383,8 @@ class WidescreenEffects(unittest.TestCase):
             'static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)\n'
             '{\n    mp6_ws_extend_ring_apply(e, k);\n}\n')
         subject = ring_apply + '\n' + ring_dispatch + '\n' + ring_writer + '\n' + subject
+        lawn = source.index('static float mp6_ws_lawn_offset(')
+        subject += source[lawn:source.index('/* Repeated face window:', lawn)]
         subject = subject.replace(function(source, 'mp6_widescreen_static_margins'), '')
         self.assertIn('void mp6_widescreen_extend_strip_rim(', subject)
         self.assertIn('HSF_FACE_TRISTRIP', subject)
@@ -347,9 +431,12 @@ class WidescreenEffects(unittest.TestCase):
         self.assertIn('MP6_WS_EXTEND_REFLECT_FACES', types)
         self.assertIn('0, 2, 1, 3', reflect_writer)
         self.assertIn('reflected range crosses seam plane', reflect_range)
-        subject = (function(source, 'mp6_ws_edge_coord') + '\n' + edge + '\n' + rect +
+        subject = (function(source, 'mp6_ws_rebuild_display_list') + '\n' +
+                   function(source, 'mp6_ws_edge_coord') + '\n' +
+                   function(source, 'mp6_ws_fixed_rim') + '\n' + edge + '\n' + rect +
                    '\n' + terrain + '\n' + reflect_apply + '\n' + reflect_writer +
                    '\n' + reflect_range + '\n' + function(source, 'mp6_widescreen_extend_billboard_mirror') +
+                   '\n' + function(source, 'mp6_ws_finish_edges') +
                    '\n' + function(source, 'mp6_widescreen_extend_floor_at') +
                    '\n' + function(source, 'mp6_widescreen_extend_floor'))
         with tempfile.TemporaryDirectory(prefix='wide-extrude-', dir=ROOT/'build') as tmp:
@@ -364,33 +451,94 @@ class WidescreenEffects(unittest.TestCase):
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
-    def test_mgmrenshodll_registers_only_the_authored_upper_strip_rims(self):
+    def test_rapids_registers_only_visible_banks_water_and_finish(self):
+        source = patched('src/REL/m664dll/game.c')
+        self.assertEqual(source.count('mp6_widescreen_'), 1)
+        self.assertRegex(source, r'mapCount \+= fn_1_4848\(&collisionMap\[mapCount\]\);\s+'
+                                 r'mp6_widescreen_extend_rapids\(lbl_1_bss_8A0\[0\], lbl_1_bss_8A0\[1\], lbl_1_bss_8A0\[2\],\s+'
+                                 r'lbl_1_bss_870\[1\], lbl_1_bss_858\);\s+fn_1_4DD8\(\);')
+        # Only 894 is added to the collision table by the course loader.
+        self.assertIn('*createdModelIds = lbl_1_bss_894[modelIndex];', source)
+
+    def test_mgmrenshodll_extends_the_course_before_motion_and_shadow_binding(self):
         source = patched('src/REL/mgmrenshodll/course.c')
-        self.assertEqual(source.count('mp6_widescreen_extend_strip_rim('), 2)
-        self.assertIn('if (modelIndex == 0)', source)
-        self.assertIn('"grid537", 500.0f, 550.0f', source)
+        call = 'mp6_widescreen_extend_alley(lbl_1_bss_FC->mdlId[modelIndex], modelIndex, MgModePlayNum);'
+        self.assertEqual(source.count(call), 1)
+        start = source.index('void fn_1_2C88(')
+        self.assertLess(source.index('fn_80025A04(', start), source.index(call))
+        self.assertLess(source.index(call), source.index('fn_80026B64(', start))
+        code = (ROOT/'src/hsf/mp6_widescreen_extrude.c').read_text()
+        body = function(code, 'mp6_widescreen_extend_alley')
+        # The long entrance strip stays continuous across z=0. The
+        # separate tunnel tiles and the offset bends need exit joins.
+        self.assertIn('mp6_ws_strip_rim(id, "grid537", 500, 550, FALSE)', body)
+        self.assertEqual(body.count('MP6_ALLEY_BEND'), 4)
+        self.assertIn('mp6_ws_strip_rim(id, first[i], 500, 550, TRUE)', body)
         names = ('grid267', 'grid274', 'grid275', 'grid276', 'grid277', 'grid278',
                  'grid279', 'grid280', 'grid281', 'grid282', 'grid283')
         for name in names:
-            self.assertEqual(source.count('"' + name + '"'), 1)
-        self.assertIn('} else if (modelIndex == 1)', source)
-        calls = source.index('mp6_widescreen_extend_strip_rim(')
-        camera = source.index('Hu3DModelCameraSet(', calls)
-        self.assertLess(calls, camera)
+            self.assertEqual(body.count('"' + name + '"'), 1)
+        self.assertIn('mp6_ws_alley_clouds(id, "grid600", 1)', body)
+        self.assertIn('mp6_ws_alley_clouds(id, "grid598", stop >= 70 && stop < 80 ? 6 : 5)', body)
+        self.assertNotIn('grid526', body)  # The original moon landing plane stays native.
+
+    def test_alley_finish_marker_leaves_before_the_celebration(self):
+        player = patched('src/REL/mgmrenshodll/player.c')
+        scene = function(player, 'fn_1_D964')
+        self.assertEqual(player.count('mp6_widescreen_'), 1)
+        self.assertRegex(scene, r'if \(MgModePlayNum == 100 && lbl_1_bss_FC\)\s+'
+                                r'mp6_widescreen_alley_finish\(lbl_1_bss_FC->mdlId\[17\]\);\s+'
+                                r'lbl_1_data_518 = HuAudSStreamPlay\(MSM_STREAM_HUNDRED_WINS_IN_A_ROW\);')
+        source = (ROOT/'src/hsf/mp6_widescreen_extrude.c').read_text()
+        self.assertRegex(function(source, 'mp6_widescreen_extend_alley'),
+                         r'case 22:\s+mp6_ws_alley_finale\(id\);\s+break;')
+        self.assertIn('mp6_ws_extend_locate(id, "cyl146")', function(source, 'mp6_ws_alley_finale'))
+
+    def test_mount_duel_keeps_the_bracket_and_receivers_native(self):
+        scene = patched('src/REL/mgmtournamentdll/bracket.c')
+        call = 'mp6_widescreen_extend_mount(lbl_1_bss_DC->mdlId[0], lbl_1_bss_DC->mdlId[1]);'
+        self.assertEqual(scene.count('mp6_widescreen_'), 1)
+        surfaces = re.findall(r'fn_80027080\([^,]+, "f-(\w+)"\);', scene)
+        self.assertCountEqual(surfaces, ['grid248', 'grid214', 'bmerge14', 'bmerge38', 'bmerge22',
+                                        'bmerge35', 'bmerge24', 'bmerge36', 'bmerge37'])
+        self.assertLess(scene.index(call), scene.index('fn_80027080('))
+        source = (ROOT/'src/hsf/mp6_widescreen_extrude.c').read_text()
+        body = function(source, 'mp6_widescreen_extend_mount')
+        self.assertIn('mp6_ws_mount_surface(skyId, "grid83"', body)
+        self.assertEqual(re.findall(r'mp6_ws_mount_surface\(stageId, "(\w+)"', body),
+                         ['grid440', 'grid248', 'grid214', 'grid267', 'yamama1', 'yamama2'])
+
+    def test_alley_preview_uses_one_decoded_frame_in_both_aspects(self):
+        scene = patched('src/REL/mgmrenshodll/preview.c')
+        self.assertEqual(scene.count('HuSprScaleSet(lbl_1_bss_A2, 0, 0.0f, 0.0f);'), 2)
+        self.assertEqual(scene.count('HuSprGrpDrawNoSet(lbl_1_bss_A2, HUSPR_DRAWNO_BACK);'), 2)
+        self.assertNotIn('fn_8002BCDC(', scene)
+        self.assertIn('GXGetTexBufferSize(284, 256, GX_TF_RGBA8', scene)
+        self.assertIn('mp6_thp_copy_frame_rgba8(lbl_1_bss_94, 284, 256);', scene)
+        self.assertIn('fn_800360D8(lbl_1_bss_94, 284, 256, GX_TF_RGBA8', scene)
 
     def test_curved_floor_extension_is_background_only(self):
         scene = patched('src/REL/m633dll/input_model.c')
         self.assertIn('mp6_widescreen_extend_floor(*stageObject->mdlId, "633stageA", 170.0f, 0.0f, 0.0f);', scene)
         self.assertEqual(scene.count('mp6_widescreen_extend_floor('), 1)
-        self.assertIn('HuDataSelHeapReadNum(DATANUM(DATA_m633, 0),', scene)
+        self.assertIn('fn_80008DD0(DATANUM(0x5c0000, 0),', scene)
 
     def test_m630_extends_floor_and_native_height_tint_together(self):
         scene = patched('src/REL/m630dll/game.c')
         self.assertIn('mp6_widescreen_extend_material_sides(model, "m630_yuka01_jimen", 7, 1);', scene)
         self.assertIn('mp6_widescreen_extend_color_rim(model, "m630_yuka01_orange",', scene)
         self.assertIn('mp6_widescreen_extend_backdrop_strip(model, "m630_ushiro", 2.0f);', scene)
-        # No lowering, whole-floor scale or player/collision changes.
+        # Keep the complete comparison, including the one CPU fallback independently
+        # exercised for every difficulty and roll in test_minigame_inputs.
         original = (Path(apply_patches.require_pinned_decomp())/'src/REL/m630dll/game.c').read_text()
+        roll = '        roll = frandmod(100);\n'
+        self.assertEqual(original.count(roll), 1)
+        original = original.replace(roll, roll +
+            '        /* Easy and normal leave 15 and 10 rolls outside the table.\n'
+            '         * Use the shortest range without advancing the random sequence. */\n'
+            '        lookAhead = (float) limits[5];\n')
+        original = original.replace(
+            '        /* There is no fallback when the probability table selects no entry. */\n', '')
         scene = scene.replace('#include "mp6_widescreen.h"\n', '')
         scene = re.sub(r'        if \(i == 1\) \{\n            /\* The 30%-opaque.*?^        \}\n', '', scene, flags=re.M|re.S)
         scene = scene.replace('        if (i == 1)\n            mp6_widescreen_extend_backdrop_strip(model, "m630_ushiro", 2.0f);\n', '')
@@ -458,7 +606,7 @@ class WidescreenEffects(unittest.TestCase):
         self.assertIn('mp6_widescreen_extend_billboard_mirror(model, "yama", -1);', setup)
         self.assertIn('mp6_widescreen_extend_shape_mirror(model, "umi");', setup)
         self.assertNotIn('mp6_m675_side_haze', source)
-        self.assertNotIn('Hu3DHookFuncCreate', setup)
+        self.assertNotIn('fn_800260F4', setup)
         self.assertNotIn('mirror_shape', source)
         self.assertIn('"siba3", 0.0f, 2.0f, TRUE);', setup)
         self.assertNotIn('"sunahama"', setup)
@@ -530,7 +678,7 @@ class WidescreenEffects(unittest.TestCase):
     def test_untextured_rim_real_growth_and_native_gradient_preservation(self):
         source = (ROOT/'src/hsf/mp6_widescreen_extrude.c').read_text()
         types = source[source.index('typedef enum {\n    MP6_WS_EXTEND_TILES'):source.index('#define MP6_WS_EXTEND_MAX')]
-        grow = source[source.index('static BOOL mp6_ws_extend_grow('):source.index('/* A radial gap is useful only')]
+        grow = source[source.index('static void mp6_ws_rebuild_display_list('):source.index('/* A radial gap is useful only')]
         edge = source[source.index('/* Boundary-edge extension:'):source.index('void mp6_widescreen_extend_ring(')]
         for name in ('mp6_ws_extend_shape_apply', 'mp6_ws_extend_shape_faces',
                      'mp6_widescreen_extend_shape_mirror', 'mp6_widescreen_shape_update'):
@@ -598,7 +746,12 @@ class WidescreenEffects(unittest.TestCase):
     def test_lift_leapers_extends_brick_boundaries_not_platforms_or_collision(self):
         scene = patched('src/REL/m618dll/game.c')
         calls = re.findall(r'portWideWallCreate\(([^;]+)\);', scene)
-        self.assertEqual(len(calls), 5)
+        # Only the two walls with open sky beyond; the others meet a
+        # neighbouring section, which must stay visible in the margin.
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any('"1st_kabe00"' in call for call in calls))
+        self.assertTrue(any('"3st_kabe00"' in call for call in calls))
+        self.assertIn('portWideSectionsShow();\n    HuPrcVSleep();', scene)
         for call in calls:
             self.assertTrue(call.startswith('i, '), call)
             self.assertIn('_kabe0', call)
@@ -645,8 +798,8 @@ class WidescreenEffects(unittest.TestCase):
         call = ('    mp6_widescreen_extend_color_rim_bottom(model, "642nightSKYa1",\n'
                 '                                          0.0f, 21.9824f, -18000.0f);\n')
         create = function(source, 'fn_1_51F0')
-        self.assertLess(create.index('model = obj->mdlId[3] = Hu3DModelCreate('), create.index(call.strip()))
-        self.assertLess(create.index(call.strip()), create.index('Hu3DJointMotion('))
+        self.assertLess(create.index('model = obj->mdlId[3] = fn_80025A04('), create.index(call.strip()))
+        self.assertLess(create.index(call.strip()), create.index('fn_80030458('))
         extension = ('    /* The original gradient ends at local Y=-13804.753, projecting to row\n'
                      '     * 461.56 at the opening depth (18.44 native pixels short of the bottom).\n'
                      '     * The bottom frustum reaches Y=-17660.68 with lateral ship motion at\n'
@@ -719,7 +872,7 @@ class WidescreenEffects(unittest.TestCase):
         source = patched('src/REL/m668DLL/callbacks.c')
         for name in ('fn_1_23B4','fn_1_27D0','fn_1_2FA0','fn_1_3CE4'):
             effect = function(source,name)
-            self.assertIn('GXSetViewport((0.0f), (0.0f), mp6_widescreen_render_width(),',effect)
+            self.assertIn('GXSetViewport(0.0f, 0.0f, mp6_widescreen_render_width(),',effect)
             self.assertIn('GXSetScissor(0U, 0U, mp6_widescreen_render_width(), 480U);',effect)
         for name in ('fn_1_27D0','fn_1_3CE4'):
             effect = function(source,name)

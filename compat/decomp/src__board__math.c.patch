@@ -1,0 +1,12 @@
+--- a/src/board/math.c
++++ b/src/board/math.c
+@@ -10,0 +11 @@
++#include "mp6_rt_scene.h"
+@@ -1231,0 +1233,7 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++    /* This visibility bit came from the current camera's bounds test. */
++    if (!lbl_802C01B0 && (object->flags & HSF_MATERIAL_DISPOFF) && mp6_rt_scene_capturing()) {
++        HSF_CONSTDATA *constant = object->constData;
++        constant->attr |= MP6_RT_CONST_CAMERA_CULLED;
++    }
++#endif

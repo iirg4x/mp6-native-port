@@ -1,0 +1,90 @@
+--- a/src/board/capsule.c
++++ b/src/board/capsule.c
+@@ -1 +1,5 @@
+-// Board capsule inventory, selection, throwing, collision, and visual effects.
++#include "mp6_diag.h" /* MP6_TEST_CAPSULE_SWEEP */
++#include "mp6_gxarray_registry.h"
++/* The native PPC-intrinsic replacement returns double, not implicit int.
++ * Crack particles use it to normalize their position/velocity vectors. */
++extern double __frsqrte(double x);
+@@ -70,0 +75 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -840,2 +845,4 @@
+-extern int mbev_CapEffRingAdd(OMOBJ *obj, HuVecF *pos, HuVecF *rot, HuVecF *vel, int kind, int time,
+-    int mode, GXColor *color);
++/* MP6_NATIVE_PORT: match capevent.c's by-value effect API. AArch64 passes
++ * these vectors in FP registers; pointers are not ABI-compatible. */
++extern int mbev_CapEffRingAdd(OMOBJ *obj, HuVecF pos, HuVecF rot, HuVecF vel, int kind, int time,
++    int mode, GXColor color);
+@@ -1625 +1632,7 @@
+-    int collisionObjId;
++    /* MP6_NATIVE_PORT: the `dataNum == MB_MODEL_NONE` path returns objId
++     * without assigning it (-Werror=sometimes-uninitialized). That same path
++     * stores MB_MODEL_NONE into capsuleColObjId, so returning MB_MODEL_NONE
++     * is the value the function already means by "no collision model" -- a
++     * caller that checks the return the way it checks capsuleColObjId now gets
++     * a consistent answer instead of a stack leftover. */
++    int collisionObjId = MB_MODEL_NONE;
+@@ -1628,0 +1642,5 @@
++#ifdef __EMSCRIPTEN__
++        /* wasm checks call signatures exactly: the cast's int parameter
++         * against the definition's s16 traps there. The id already fits. */
++        mbObjDispSet(collisionObjId, FALSE);
++#else
+@@ -1629,0 +1648 @@
++#endif
+@@ -2313,2 +2332,2 @@
+-    mbev_CapEffRingAdd(capsuleThrowRingOMObj, ringStartPosP,
+-        ringStartRotP, ringStartVelP, 3, 15, 1, ringStartColorP);
++    mbev_CapEffRingAdd(capsuleThrowRingOMObj, *ringStartPosP,
++        *ringStartRotP, *ringStartVelP, 3, 15, 1, *ringStartColorP);
+@@ -2346,2 +2365,2 @@
+-            mbev_CapEffRingAdd(capsuleThrowRingOMObj, ringBurstPosP,
+-                ringBurstRotP, ringBurstVelP, 3, 10, 2, ringBurstColorP);
++            mbev_CapEffRingAdd(capsuleThrowRingOMObj, *ringBurstPosP,
++                *ringBurstRotP, *ringBurstVelP, 3, 10, 2, *ringBurstColorP);
+@@ -3044,0 +3064,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        mp6_quick_play_hold("orb target");
+@@ -3169,0 +3191,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -3385,0 +3409,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -4874,0 +4900,3 @@
++    if ((i = mp6_test_capsule_sweep_force(playerNo, capsuleTbl, capsuleNum)) != -2) {
++        return i; /* MP6_TEST_CAPSULE_SWEEP: use the swept capsule */
++    }
+@@ -5770 +5798,4 @@
+-extern int capsuleBorderFileTbl[6];
++/* MP6_NATIVE_PORT: this TU owns the table below with internal linkage.
++ * Keep the forward declaration static so latest-main's later initialized
++ * definition does not conflict with an earlier extern declaration. */
++static int capsuleBorderFileTbl[6];
+@@ -7427 +7458,2 @@
+-    GXSetArray(GX_VA_POS, work->vtx, sizeof(*work->vtx));
++    mp6_gxarray_bind_span(GX_VA_POS, work->vtx,
++        work->vtxNum * sizeof(*work->vtx), sizeof(*work->vtx));
+@@ -7430 +7462,3 @@
+-    GXSetArray(GX_VA_CLR0, &work->data->color, sizeof(*work->data));
++    mp6_gxarray_bind_span(GX_VA_CLR0, &work->data->color,
++        (work->num - 1) * sizeof(*work->data) + sizeof(GXColor),
++        sizeof(*work->data));
+@@ -7433 +7467,2 @@
+-    GXSetArray(GX_VA_TEX0, work->st, sizeof(*work->st));
++    mp6_gxarray_bind_span(GX_VA_TEX0, work->st,
++        work->vtxNum * sizeof(*work->st), sizeof(*work->st));
+@@ -7995 +8030,2 @@
+-        GXSetArray(GX_VA_POS, effP->vertex, sizeof(HuVecF));
++        mp6_gxarray_bind_span(GX_VA_POS, effP->vertex,
++            effP->num * 4 * sizeof(HuVecF), sizeof(HuVecF));
+@@ -7998 +8034,3 @@
+-        GXSetArray(GX_VA_CLR0, &effP->data->color, sizeof(CAP_EFF_DATA));
++        mp6_gxarray_bind_span(GX_VA_CLR0, &effP->data->color,
++            (effP->num - 1) * sizeof(CAP_EFF_DATA) + sizeof(GXColor),
++            sizeof(CAP_EFF_DATA));
+@@ -8001 +8039,2 @@
+-        GXSetArray(GX_VA_TEX0, effP->st, sizeof(HuVec2f));
++        mp6_gxarray_bind_span(GX_VA_TEX0, effP->st,
++            effP->num * 4 * sizeof(HuVec2f), sizeof(HuVec2f));

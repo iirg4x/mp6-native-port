@@ -1,0 +1,14 @@
+--- a/include/REL/openingDll/sequence.h
++++ b/include/REL/openingDll/sequence.h
+@@ -9,0 +10,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_ambient_occlusion.h"
+@@ -95,0 +98 @@
++    mp6_widescreen_extrude_model(lbl_1_bss_1CE[0]);
+@@ -463,0 +467,3 @@
++    /* The character stage is copied into a fixed 640 x 320 page. */
++    mp6_ao_camera_exclude(Hu3DCameraNo);
++    mp6_widescreen_camera_native_target(1, 1);
+@@ -479,0 +486,2 @@
++    /* The next camera draws the physical book across the screen. */
++    mp6_widescreen_camera_native_target(1, 0);

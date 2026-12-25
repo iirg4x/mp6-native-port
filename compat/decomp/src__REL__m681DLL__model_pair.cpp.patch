@@ -1,0 +1,25 @@
+--- a/src/REL/m681DLL/model_pair.cpp
++++ b/src/REL/m681DLL/model_pair.cpp
+@@ -7,0 +8,2 @@
++#include <string.h>
++#include "mp6_widescreen.h"
+@@ -27,0 +30,19 @@
++    /* Widescreen: the sky card behind the stage is only as wide as the 4:3
++     * view. It hangs at an angle and curves, which the shared backdrop helpers
++     * leave alone, so grow it through its own transform, in its own plane so
++     * the clouds keep their shape, and carry the checker floor on sideways.
++     * Only when the scene is set up wide. */
++    {
++        HSF_DATA *hsf = lbl_802C01C8[firstModel.modelId].hsf;
++        float grow = 0.85f * mp6_widescreen_scale_factor();
++        for (s32 i = 0; grow > 1.0f && i < hsf->objectNum; i++) {
++            HSF_OBJECT *object = &hsf->object[i];
++            if (object->name != NULL && strcmp(object->name, "bg") == 0) {
++                object->mesh.base.scale.x *= grow;
++                object->mesh.base.scale.y *= grow;
++                object->mesh.base.pos.y -= 1200.0f * (grow - 1.0f); /* its foot stays below the floor's edge */
++                object->mesh.curr = object->mesh.base;
++            }
++        }
++    }
++    mp6_widescreen_extend_terrain_sides(firstModel.modelId, "map", 0.0f, 0);

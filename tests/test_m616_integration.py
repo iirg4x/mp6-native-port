@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import unittest
 
-from tools import apply_patches, build, native_namespace
+from tools import apply_patches, build, native_overlays
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,12 +51,12 @@ class M616Integration(unittest.TestCase):
                          ['prolog.c', 'm616.c', 'init.c', 'utility.c', 'cpu.c'])
         paths = [decomp / rel for rel in units]
         paths.append(decomp / 'include/REL/m616dll.h')
-        expected = native_namespace.namespace_flags(paths, 'm616')
+        expected = native_overlays.namespace_flags(paths, 'm616', {'ObjectSetup'})
         self.assertEqual(len(expected), len(set(expected)))
         occurrences = [name for path in paths for name in
-                       native_namespace.LOCAL_SYMBOL_RE.findall(
+                       native_overlays.LOCAL_SYMBOL_RE.findall(
                        path.read_text(encoding='utf-8'))]
-        labels = native_namespace.symbols_from_files(paths)
+        labels = native_overlays.symbols_from_files(paths) | {'ObjectSetup'}
         self.assertLess(len(labels), len(occurrences))
         self.assertEqual(set(expected),
                          {'-D' + name + '=m616_' + name for name in labels})
@@ -91,12 +91,12 @@ class M616Integration(unittest.TestCase):
                          {'prolog.c', 'm616.c', 'init.c', 'utility.c', 'cpu.c'})
         paths = [decomp / rel for rel in units]
         paths.append(decomp / 'include/REL/m616dll.h')
-        expected = native_namespace.namespace_flags(paths, 'm616')
+        expected = native_overlays.namespace_flags(paths, 'm616')
         labels = set()
         for rel, flags in units.items():
             source = (decomp / rel).read_text(encoding='utf-8')
             labels.update(re.findall(r'\b(?:fn_1_|lbl_1_)[A-Za-z0-9_]+', source))
-            self.assertFalse((ROOT / 'compat/decomp' / (rel + '.patch')).exists())
+            self.assertFalse((ROOT / 'compat/decomp' / (rel.replace('/', '__') + '.patch')).exists())
             self.assertTrue(set(expected).issubset(flags))
         self.assertEqual(set(expected),
                          {'-D' + name + '=m616_' + name for name in labels})

@@ -1,0 +1,28 @@
+--- a/src/REL/m671DLL/particle_effect.cpp
++++ b/src/REL/m671DLL/particle_effect.cpp
+@@ -0,0 +1 @@
++#include "mp6_ambient_occlusion.h"
+@@ -429,0 +431 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -486,0 +489 @@
++    GXEnd(); /* PC: close the immediate-mode batch for Aurora. */
+@@ -500,3 +503,4 @@
+-    static Vec position = {0.0f, 400.0f, 0.0f};
+-    static Vec direction = {0.0f, 1.0f, 0.0f};
+-    Hu3DGLightPosSetV(lightId, &position, &direction);
++    /* PC: const (the light setter only reads them). */
++    static const Vec position = {0.0f, 400.0f, 0.0f};
++    static const Vec direction = {0.0f, 1.0f, 0.0f};
++    Hu3DGLightPosSetV(lightId, const_cast<Vec *>(&position), const_cast<Vec *>(&direction));
+@@ -513,5 +517,6 @@
+-    static Vec position = {0.0f, 400.0f, 0.0f};
+-    static Vec direction = {0.0f, -1.0f, 0.1f};
+-    Hu3DGLightPosSetV(lightId, &position, &direction);
+-}
+-
++    /* PC: const (the light setter only reads them). */
++    static const Vec position = {0.0f, 400.0f, 0.0f};
++    static const Vec direction = {0.0f, -1.0f, 0.1f};
++    Hu3DGLightPosSetV(lightId, const_cast<Vec *>(&position), const_cast<Vec *>(&direction));
++}
++

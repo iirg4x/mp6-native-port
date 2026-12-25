@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/game_controller.h
++++ b/include/REL/m681DLL/game_controller.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

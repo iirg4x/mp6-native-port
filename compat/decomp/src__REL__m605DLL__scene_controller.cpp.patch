@@ -1,0 +1,5 @@
+--- a/src/REL/m605DLL/scene_controller.cpp
++++ b/src/REL/m605DLL/scene_controller.cpp
+@@ -109 +109 @@
+-    std::vector<Sphere *> intermediate;
++    ShadowSpheres intermediate;

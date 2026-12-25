@@ -1,0 +1,30 @@
+--- a/src/REL/m615DLL/collision.c
++++ b/src/REL/m615DLL/collision.c
+@@ -8 +8 @@
+-#include "include/dolphin/types.h"
++#include "dolphin/types.h"
+@@ -17,8 +17,8 @@
+-#include "include/game/audio.h"
+-#include "include/game/data.h"
+-#include "include/game/memory.h"
+-#include "include/datadir_enum.h"
+-#include "include/game/frand.h"
+-#include "include/string.h"
+-#include "include/game/gamework.h"
+-#include "include/game/gamemes.h"
++#include "game/audio.h"
++#include "game/data.h"
++#include "game/memory.h"
++#include "datadir_enum.h"
++#include "game/frand.h"
++#include "string.h"
++#include "game/gamework.h"
++#include "game/gamemes.h"
+@@ -31,2 +31,2 @@
+-    pool = HuMemDirectMallocNum(HEAP_HEAP, 8, 0x10000000U);
+-    memset(pool, 0, 8);
++    pool = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M615CollisionPool), 0x10000000U);
++    memset(pool, 0, sizeof(*pool));
+@@ -34 +34 @@
+-    pool->entries = HuMemDirectMallocNum(HEAP_HEAP, count * 4, 0x10000000U);
++    pool->entries = HuMemDirectMallocNum(HEAP_HEAP, count * sizeof(*pool->entries), 0x10000000U);

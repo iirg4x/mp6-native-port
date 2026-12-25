@@ -1,0 +1,7 @@
+--- a/src/REL/mikeactdll/sound.c
++++ b/src/REL/mikeactdll/sound.c
+@@ -8 +8 @@
+-#include "include/game/audio.h"
++#include "game/audio.h"
+@@ -16,0 +17 @@
++#include "game/hsfex.h"

@@ -52,7 +52,6 @@ Modal::Modal(Props props)
         mButtons.push_back(std::move(btn));
     }
 
-    // mDoAud_seStartMenu(kSoundWindowOpen); // TODO PC
 }
 
 bool Modal::focus()
@@ -75,7 +74,6 @@ void Modal::dismiss()
 bool Modal::handle_nav_command(Rml::Event &event, NavCommand cmd)
 {
     if (cmd == NavCommand::Cancel || cmd == NavCommand::Menu) {
-        // mDoAud_seStartMenu(kSoundWindowClose); // TODO PC
         dismiss();
         return true;
     }
@@ -96,7 +94,6 @@ bool Modal::handle_nav_command(Rml::Event &event, NavCommand cmd)
         if (mButtons[i]->contains(target)) {
             const int next = i + direction;
             if (next >= 0 && next < static_cast<int>(mButtons.size()) && mButtons[next]->focus()) {
-                // mDoAud_seStartMenu(kSoundItemFocus); // TODO PC
                 return true;
             }
             return false;

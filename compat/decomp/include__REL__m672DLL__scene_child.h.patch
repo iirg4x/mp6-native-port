@@ -1,0 +1,4 @@
+--- a/include/REL/m672DLL/scene_child.h
++++ b/include/REL/m672DLL/scene_child.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

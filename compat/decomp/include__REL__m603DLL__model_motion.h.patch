@@ -1,0 +1,5 @@
+--- a/include/REL/m603DLL/model_motion.h
++++ b/include/REL/m603DLL/model_motion.h
+@@ -15,0 +16,2 @@
++public:
++    MP6_REL_ALLOCATORS

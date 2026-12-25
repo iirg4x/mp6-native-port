@@ -1,0 +1,5 @@
+--- a/include/game/mg/timer.h
++++ b/include/game/mg/timer.h
+@@ -75,0 +76,2 @@
++/* PC: defined in game/mgtimer.c and called by minigames; keep it declared. */
++void MgTimerDispOff(MGTIMER* timer);

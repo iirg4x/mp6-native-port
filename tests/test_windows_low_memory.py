@@ -37,6 +37,7 @@ class WindowsLowMemory(unittest.TestCase):
 #include "host.h"
 #include "mp6_heap_scale.h"
 #include "mp6_coro_layout.h"
+#include "mp6_savestate.h"
 ''' + subject + '''
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "check failed line %d: %s\\n", __LINE__, #x); return 1; } } while (0)
 int main(int argc, char **argv) {
@@ -78,7 +79,55 @@ int main(int argc, char **argv) {
         CHECK(VirtualQuery((char *)game + bytes, &region, sizeof(region)));
         CHECK(region.State == MEM_RESERVE);
     }
+    /* HEAP_SPACE starts at an unaligned offset. The header and all
+       other heaps must stay backed, even across a failed resize. */
+    const size_t block = MP6_SAVESTATE_BLOCK_BYTES;
+    const size_t spare = 155 * block + 998 * 1024;
+    char *space = (char *)game + bytes - spare;
+    space[-1] = 55;
+    space[0] = 11;
+    space[39] = 42;
+    mp6_host_win32_defer_space(space, spare - 1);
+    mp6_host_win32_defer_space(NULL, spare);
+    mp6_host_win32_defer_space((char *)game + bytes - 8, 8);
+    CHECK(!mp6_host_win32_deferred_space());
+    mp6_host_win32_defer_space(space, spare);
+    size_t saved = mp6_host_win32_deferred_space();
+    CHECK(saved >= 154 * block && saved < spare && !(saved % block));
+    char *start = (char *)game + bytes - saved;
+    CHECK(VirtualQuery(start - 1, &region, sizeof(region)) && region.State == MEM_COMMIT);
+    CHECK(VirtualQuery(start, &region, sizeof(region)) && region.State == MEM_RESERVE);
+    CHECK(VirtualQuery((char *)game + bytes - 1, &region, sizeof(region)) && region.State == MEM_RESERVE);
+    CHECK(space[-1] == 55 && space[0] == 11 && space[39] == 42);
+    CHECK(mp6_host_win32_commit_space());
+    CHECK(!mp6_host_win32_deferred_space());
+    CHECK(VirtualQuery(start, &region, sizeof(region)) && region.State == MEM_COMMIT);
+    CHECK(start[0] == 0 && start[saved - 1] == 0);
+    start[0] = 20;
+    start[saved-1] = 7;
+    CHECK(mp6_host_win32_commit_space());
+    CHECK(start[0] == 20 && start[saved-1] == 7 && space[39] == 42);
+    CHECK(mp6_host_win32_coro_pool() == pool);
+    CHECK(!mp6_host_win32_coro_slot(-1));
+    CHECK(!mp6_host_win32_coro_slot(MP6_CORO_MAX_SLOTS));
+    CHECK(VirtualQuery(pool, &region, sizeof(region)) && region.State == MEM_RESERVE);
+    char *first = mp6_host_win32_coro_slot(0);
+    CHECK(first == pool);
+    first[0] = 5;
+    first[MP6_CORO_SLOT_SIZE - 1] = 7;
+    CHECK(VirtualQuery(pool, &region, sizeof(region)) && region.State == MEM_COMMIT);
+    CHECK(region.RegionSize == MP6_CORO_SLOT_SIZE);
+    /* A quick-save can restore a high numbered slot before intervening
+       stacks ever exist in this process. Recommitting a live slot is safe. */
+    char *last = mp6_host_win32_coro_slot(MP6_CORO_MAX_SLOTS - 1);
+    CHECK(last == first + (MP6_CORO_MAX_SLOTS - 1) * MP6_CORO_SLOT_SIZE);
+    last[MP6_CORO_SLOT_SIZE - 1] = 9;
+    CHECK(mp6_host_win32_coro_slot(0) == first);
+    CHECK(first[0] == 5 && first[MP6_CORO_SLOT_SIZE - 1] == 7);
+    CHECK(VirtualQuery(first + MP6_CORO_SLOT_SIZE, &region, sizeof(region)));
+    CHECK(region.State == MEM_RESERVE && region.RegionSize == (MP6_CORO_MAX_SLOTS - 2) * MP6_CORO_SLOT_SIZE);
     CHECK(mp6_host_arena_reserve(MP6_CORO_POOL_BASE, MP6_CORO_POOL_SIZE) == pool);
+    CHECK(last[MP6_CORO_SLOT_SIZE - 1] == 9);
     CHECK(mp6_host_range_below_4gb(game, bytes));
     CHECK(mp6_host_range_below_4gb(pool, MP6_CORO_POOL_SIZE));
     CHECK((uintptr_t)game + bytes <= (uintptr_t)pool || (uintptr_t)pool + MP6_CORO_POOL_SIZE <= (uintptr_t)game);

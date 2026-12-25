@@ -1,0 +1,7 @@
+--- a/include/REL/m654DLL/display_provider.h
++++ b/include/REL/m654DLL/display_provider.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS
+@@ -11 +12 @@
+-    std::vector<SpriteParameters> firstList, secondList;
++    RelVector<SpriteParameters> firstList, secondList;

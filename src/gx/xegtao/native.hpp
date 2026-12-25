@@ -1,6 +1,8 @@
 #pragma once
 
+#include "mp6_build.h"
 #include <aurora/gfx.hpp>
+#include <aurora/draw_count.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -8,10 +10,10 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <vector>
 #include "adapter_shader.hpp"
-#include "half_adapter_shader.hpp"
 #include "generated_shaders.hpp"
-#include "generated_r16_shaders.hpp"
+#include "dispatch_region.hpp"
 #include "parameters.hpp"
 #include "initialization_guard.hpp"
 #include "../ao_serial_scratch_pool.hpp"
@@ -21,17 +23,15 @@ namespace mp6::xegtao {
 
 struct AdapterParams {
     float depth[4], viewport[4], scissor[4];
+    float origin[4]; // the AO image's top-left in target pixels (xy)
 };
-static_assert(sizeof(AdapterParams) == 48);
-
-enum class DepthInput { ViewZ, CanonicalNdc };
+static_assert(sizeof(AdapterParams) == 64);
 
 // A serially leased bundle of the four physical textures used by the native
 // XeGTAO passes. The aliases below intentionally preserve the disjoint
 // producer/consumer plan: edges aliases raw depth and AO1 aliases normals.
 struct Scratch {
     uint32_t width = 0, height = 0;
-    DepthStorage depthStorage = DepthStorage::Float32;
     wgpu::Texture rawDepth, depthMips, normals, edges;
     std::array<wgpu::Texture, 2> ao;
     wgpu::TextureView rawView, depthView, normalView, edgeView;
@@ -56,9 +56,7 @@ struct Resources {
 class Pipeline {
     bool checked = false, supported = false;
     std::shared_ptr<std::atomic<unsigned>> pendingVerdict;
-    bool batchedCompute = false;
     Policy policy{};
-    wgpu::TextureFormat workingDepthFormat = wgpu::TextureFormat::R32Float;
     wgpu::BindGroupLayout emptyLayout, commonLayout, prefilterLayout, normalLayout,
                           mainLayout, denoiseLayout, canonicalLayout;
     wgpu::BindGroup emptyGroup;
@@ -66,7 +64,20 @@ class Pipeline {
     wgpu::Texture hilbertLut;
     wgpu::TextureView hilbertView;
     bool hilbertUploaded = false;
-    mp6::ao::SerialScratchPool<Scratch> scratchPool;
+    // One bundle per size a frame uses: each camera's AO image covers only its
+    // own rectangle, so a screen of small views (Mini-game Tour's portraits,
+    // previews and backdrop) asks for several sizes every frame. A fixed four
+    // made a fifth size evict one in use each frame, and creating textures
+    // during play stalls the render thread. A bundle is dropped once idle for
+    // a while, or when the bundles outgrow twice the target and it is not
+    // used in the current frame.
+    struct PooledScratch {
+        mp6::ao::SerialScratchPool<Scratch> pool;
+        uint64_t usedFrame = 0;
+    };
+    std::vector<PooledScratch> scratchPools;
+    uint64_t scratchFrame = 0, scratchTargetArea = 0;
+    static constexpr uint64_t kScratchIdleFrames = 600;
     std::array<wgpu::ComputePipeline, 5> stages;
     wgpu::RenderPipeline canonical;
 
@@ -126,14 +137,6 @@ class Pipeline {
     wgpu::ComputePipeline compute_pipeline(const wgpu::Device &device, const char *code,
                                            const char *entry, uint32_t group,
                                            const wgpu::BindGroupLayout &stageLayout) {
-#ifdef MP6_XEGTAO_QA_INVALID_SHADER
-        // Defined only for the isolated board-QA object, never a normal build.
-        const char *inject = std::getenv("MP6_QA_XEGTAO_INVALID_SHADER");
-        if (inject && std::strcmp(inject, "1") == 0 && std::strncmp(entry, "CSGTAO", 6) == 0) {
-            std::fprintf(stderr, "[MP6-AO-QA] injecting invalid XeGTAO main shader\n");
-            code = "this is deliberately invalid WGSL for the initialization failure test";
-        }
-#endif
         std::array<wgpu::BindGroupLayout, 4> layouts{commonLayout, emptyLayout, emptyLayout, emptyLayout};
         layouts[group] = stageLayout;
         const wgpu::PipelineLayoutDescriptor layoutDesc{
@@ -229,14 +232,13 @@ class Pipeline {
         auto scratch = std::make_shared<Scratch>();
         scratch->width = width;
         scratch->height = height;
-        scratch->depthStorage = policy.depthStorage;
         const auto computeUsage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding;
         scratch->rawDepth = image(device, "XeGTAO canonical depth / edges", width, height,
                                   wgpu::TextureFormat::R32Float,
                                   computeUsage | wgpu::TextureUsage::RenderAttachment);
         scratch->rawView = scratch->rawDepth.CreateView();
         scratch->depthMips = image(device, "XeGTAO depth MIPs", width, height,
-                                    workingDepthFormat, computeUsage, 5);
+                                    wgpu::TextureFormat::R32Float, computeUsage, 5);
         scratch->depthView = scratch->depthMips.CreateView();
         for (uint32_t i = 0; i < scratch->mipViews.size(); ++i) {
             const wgpu::TextureViewDescriptor view{.baseMipLevel = i, .mipLevelCount = 1};
@@ -248,8 +250,7 @@ class Pipeline {
         // Separate passes make these lifetimes disjoint: normals is the last
         // raw-depth reader before main writes edges; main is the last normal
         // reader before denoise writes AO1. Bind only each pass's current role.
-        // Both composites consume clean depth and final AO, not normals. The
-        // experimental half path also reads retained linear depth MIP zero.
+        // The composite consumes clean depth and final AO, not normals.
         scratch->edges = scratch->rawDepth;
         scratch->edgeView = scratch->rawView;
         scratch->ao[0] = image(device, "XeGTAO scalar AO0", width, height,
@@ -280,14 +281,57 @@ class Pipeline {
         return scratch;
     }
 
+    static uint64_t scratch_area(const Scratch &scratch) {
+        return uint64_t(scratch.width) * scratch.height;
+    }
+
+    // Drop idle bundles: long unused ones, then, while the bundles exceed
+    // twice the target, the least recently used one not used this frame.
+    void trim_scratch() {
+        std::erase_if(scratchPools, [&](const PooledScratch &entry) {
+            const auto &cached = entry.pool.retained();
+            return !cached || (cached.use_count() == 1 && scratchFrame - entry.usedFrame > kScratchIdleFrames);
+        });
+        for (;;) {
+            uint64_t area = 0;
+            PooledScratch *oldest = nullptr;
+            for (auto &entry : scratchPools) {
+                const auto &cached = entry.pool.retained();
+                area += scratch_area(*cached);
+                if (cached.use_count() == 1 && entry.usedFrame != scratchFrame &&
+                    (!oldest || entry.usedFrame < oldest->usedFrame))
+                    oldest = &entry;
+            }
+            if (!oldest || area <= 2 * scratchTargetArea) return;
+            oldest->pool.reset();
+            std::erase_if(scratchPools, [](const PooledScratch &entry) { return !entry.pool.retained(); });
+        }
+    }
+
     std::shared_ptr<Scratch> acquire_scratch(const wgpu::Device &device,
                                              uint32_t width, uint32_t height) {
-        return scratchPool.acquire(
-            [width, height, depthStorage = policy.depthStorage](const Scratch &scratch) {
-                return scratch.width == width && scratch.height == height &&
-                       scratch.depthStorage == depthStorage;
+        // Take the idle bundle of this size, else make one. A leased bundle
+        // is never handed out twice; its lease keeps it alive.
+        PooledScratch *slot = nullptr;
+        for (auto &entry : scratchPools) {
+            const auto &cached = entry.pool.retained();
+            if (cached && cached.use_count() == 1 && cached->width == width && cached->height == height) {
+                slot = &entry;
+                break;
+            }
+        }
+        if (!slot) {
+            trim_scratch();
+            slot = &scratchPools.emplace_back();
+        }
+        slot->usedFrame = scratchFrame;
+        return slot->pool.acquire(
+            [width, height](const Scratch &scratch) {
+                return scratch.width == width && scratch.height == height;
             },
-            [&] { return create_scratch(device, width, height); });
+            [&] {
+                return create_scratch(device, width, height);
+            });
     }
 
     static void raster(const wgpu::CommandEncoder &encoder, const wgpu::RenderPipeline &pipeline,
@@ -305,47 +349,12 @@ class Pipeline {
         auto pass = encoder.BeginRenderPass(&desc);
         pass.SetPipeline(pipeline);
         pass.SetBindGroup(0, group);
-        pass.Draw(3);
-        pass.End();
-    }
-
-    void dispatch_batched(const wgpu::CommandEncoder &encoder, const Resources &r,
-                          const Scratch &scratch, const wgpu::BindGroup &prefilter,
-                          const wgpu::BindGroup &normal, const wgpu::BindGroup &main,
-                          const std::array<wgpu::BindGroup, 2> &denoise) {
-        const wgpu::ComputePassDescriptor desc{
-            .label = "XeGTAO compute",
-#ifdef AURORA_GPU_STAT_ROWS
-            // The whole submission is one measured unit. Stage-level timing
-            // writes here would nest/duplicate the same GPU work.
-            .timestampWrites = aurora::gfx::gpu_pass_timestamps("XeGTAO compute"),
-#endif
-        };
-        auto pass = encoder.BeginComputePass(&desc);
-        const auto dispatch_stage = [&](size_t stage, const wgpu::BindGroup &group,
-                                        uint32_t groupIndex, uint32_t tileWidth,
-                                        uint32_t tileHeight) {
-            pass.SetPipeline(stages[stage]);
-            pass.SetBindGroup(0, r.common);
-            // Bind groups survive pipeline switches within a pass. Reassert
-            // every lower slot for each stage so no prior resource aliases a
-            // new stage's storage or sampled view.
-            for (uint32_t gap = 1; gap < groupIndex; ++gap) pass.SetBindGroup(gap, emptyGroup);
-            pass.SetBindGroup(groupIndex, group);
-            pass.DispatchWorkgroups((scratch.width + tileWidth - 1) / tileWidth,
-                                    (scratch.height + tileHeight - 1) / tileHeight);
-        };
-        dispatch_stage(0, prefilter, 1, 16, 16);
-        dispatch_stage(1, normal, 3, 8, 8);
-        dispatch_stage(2, main, 2, 8, 8);
-        for (uint32_t i = 0; i + 1 < policy.denoisePasses; ++i)
-            dispatch_stage(3, denoise[i % 2], 3, 16, 8);
-        dispatch_stage(4, denoise[1 - r.finalAoIndex], 3, 16, 8);
+        aurora::gfx::draw(pass, 3);
         pass.End();
     }
 
     void dispatch(const wgpu::CommandEncoder &encoder, size_t stage, const Resources &r,
-                  const Scratch &scratch, const wgpu::BindGroup &group, uint32_t groupIndex,
+                  DispatchRegion work, const wgpu::BindGroup &group, uint32_t groupIndex,
                   uint32_t tileWidth, uint32_t tileHeight, const char *label) {
         const wgpu::ComputePassDescriptor desc{
             .label = label,
@@ -360,16 +369,15 @@ class Pipeline {
         pass.SetBindGroup(groupIndex, group);
         // WGSL textureStore discards invalid texel coordinates. Keep all
         // prefilter lanes alive, including the ones participating in barriers.
-        pass.DispatchWorkgroups((scratch.width + tileWidth - 1) / tileWidth,
-                                (scratch.height + tileHeight - 1) / tileHeight);
+        pass.DispatchWorkgroups((work.width + tileWidth - 1) / tileWidth,
+                                (work.height + tileHeight - 1) / tileHeight);
         pass.End();
     }
 
-    bool initialization_failed(const char *reason) {
+    bool initialization_failed([[maybe_unused]] const char *reason) {
         // Drop partial resources but cache the failure: no retries every frame.
         *this = Pipeline{};
         checked = true;
-        std::fprintf(stderr, "[MP6-AO] XeGTAO unavailable: %s; using legacy\n", reason);
         return false;
     }
 
@@ -381,43 +389,52 @@ class Pipeline {
         if (verdict == 0) return false;
         pendingVerdict.reset();
         if (verdict != 1) return initialization_failed("GPU initialization rejected");
-        std::fprintf(stderr, "[MP6-AO] XeGTAO accepted by the browser device\n");
         return true;
     }
 
 public:
     bool unavailable() const noexcept { return checked && !supported; }
 
-    const std::shared_ptr<Scratch> &retained_scratch() const noexcept {
-        return scratchPool.retained();
+    void release_idle_scratch() {
+        scratchPools.clear();
     }
 
-    void release_idle_scratch() { scratchPool.reset(); }
+    // Render worker: the frame the next encodes belong to (frames encode in
+    // order) and the target they shade, which bounds the retained bundles.
+    void note_frame(uint64_t frame, uint32_t targetWidth, uint32_t targetHeight) {
+        scratchFrame = frame;
+        scratchTargetArea = uint64_t(targetWidth) * targetHeight;
+    }
+
+
+    // The smallest idle cached bundle of at least width x height and at most
+    // maxArea texels: its size is written back and the next encode of that
+    // size takes it. False leaves the size unchanged.
+    bool fit_idle_scratch(uint32_t &width, uint32_t &height, uint64_t maxArea) const {
+        const Scratch *best = nullptr;
+        for (const auto &entry : scratchPools) {
+            const auto &cached = entry.pool.retained();
+            if (!cached || cached.use_count() != 1 || cached->width < width || cached->height < height) continue;
+            const uint64_t area = uint64_t(cached->width) * cached->height;
+            if (area <= maxArea && (!best || area < uint64_t(best->width) * best->height)) best = cached.get();
+        }
+        if (!best) return false;
+        width = best->width;
+        height = best->height;
+        return true;
+    }
 
     bool initialize(const wgpu::Device &device, const Policy &selectedPolicy = {}) {
         if (checked) return supported && accept_deferred();
         assert(valid_policy(selectedPolicy));
         checked = true;
-        const char *batchComputeEnv = std::getenv("MP6_AO_XEGTAO_BATCH_COMPUTE");
-        batchedCompute = batchComputeEnv && std::strcmp(batchComputeEnv, "1") == 0;
         if (!device) return initialization_failed("missing device");
         policy = selectedPolicy;
-        bool r16StorageSupported = false;
-#ifdef WEBGPU_DAWN
-        // Query the enabled device, not only the adapter: the format feature
-        // must have been requested before device creation. Unsupported devices
-        // keep the R32 textures AND their matching upstream FP32-depth bias.
-        r16StorageSupported = device.HasFeature(wgpu::FeatureName::TextureFormatsTier1);
-#endif
-        policy.depthStorage = supported_depth_storage(selectedPolicy.depthStorage, r16StorageSupported);
-        const bool r16 = policy.depthStorage == DepthStorage::Float16;
-        workingDepthFormat = r16 ? wgpu::TextureFormat::R16Float : wgpu::TextureFormat::R32Float;
         wgpu::Limits limits{};
         if (!device.GetLimits(&limits) || limits.maxStorageTexturesPerShaderStage == WGPU_LIMIT_U32_UNDEFINED ||
             limits.maxStorageTexturesPerShaderStage < 5 || limits.maxBindGroups == WGPU_LIMIT_U32_UNDEFINED ||
             limits.maxBindGroups < 4 || limits.maxSampledTexturesPerShaderStage == WGPU_LIMIT_U32_UNDEFINED ||
             limits.maxSampledTexturesPerShaderStage < 3) {
-            std::fprintf(stderr, "[MP6-AO] XeGTAO unavailable: device needs 5 storage textures, 3 sampled textures, and 4 bind groups; using legacy\n");
             return false;
         }
         InitializationGuard validation(device);
@@ -438,8 +455,8 @@ public:
         samplerEntry.sampler.type = wgpu::SamplerBindingType::NonFiltering;
         commonLayout = layout(device, "XeGTAO common", {uniform(0, sizeof(XeGTAO::GTAOConstants), CS), samplerEntry});
         prefilterLayout = layout(device, "XeGTAO prefilter", {
-            texture(0, ST::UnfilterableFloat), storage(1, workingDepthFormat), storage(2, workingDepthFormat),
-            storage(3, workingDepthFormat), storage(4, workingDepthFormat), storage(5, workingDepthFormat),
+            texture(0, ST::UnfilterableFloat), storage(1, TF::R32Float), storage(2, TF::R32Float),
+            storage(3, TF::R32Float), storage(4, TF::R32Float), storage(5, TF::R32Float),
         });
         normalLayout = layout(device, "XeGTAO normals", {texture(0, ST::UnfilterableFloat), storage(1, TF::R32Uint)});
         mainLayout = layout(device, "XeGTAO main", {
@@ -459,25 +476,18 @@ public:
             .mipmapFilter = wgpu::MipmapFilterMode::Nearest,
         };
         pointClamp = device.CreateSampler(&samplerDesc);
-        stages[0] = compute_pipeline(device, r16 ? r16_shaders::CSPrefilterDepths16x16 : shaders::CSPrefilterDepths16x16,
-                                     "CSPrefilterDepths16x16", 1, prefilterLayout);
+        stages[0] = compute_pipeline(device, shaders::CSPrefilterDepths16x16, "CSPrefilterDepths16x16", 1,
+                                     prefilterLayout);
         stages[1] = compute_pipeline(device, shaders::CSGenerateNormals, "CSGenerateNormals", 3, normalLayout);
         const char *mainCode = shaders::CSGTAOHigh;
         if (policy.quality == Quality::Low) mainCode = shaders::CSGTAOLow;
         else if (policy.quality == Quality::Medium) mainCode = shaders::CSGTAOMedium;
         else if (policy.quality == Quality::Ultra) mainCode = shaders::CSGTAOUltra;
-        if (r16) {
-            mainCode = r16_shaders::CSGTAOHigh;
-            if (policy.quality == Quality::Low) mainCode = r16_shaders::CSGTAOLow;
-            else if (policy.quality == Quality::Medium) mainCode = r16_shaders::CSGTAOMedium;
-            else if (policy.quality == Quality::Ultra) mainCode = r16_shaders::CSGTAOUltra;
-        }
         stages[2] = compute_pipeline(device, mainCode, main_entry_point(policy.quality), 2, mainLayout);
         if (policy.denoisePasses > 1)
             stages[3] = compute_pipeline(device, shaders::CSDenoisePass, "CSDenoisePass", 3, denoiseLayout);
         stages[4] = compute_pipeline(device, shaders::CSDenoiseLastPass, "CSDenoiseLastPass", 3, denoiseLayout);
-        const auto adapter = module(device, policy.resolution == Resolution::Half ? HalfAdapterShader : AdapterShader,
-                                    "MP6 XeGTAO adapters");
+        const auto adapter = module(device, AdapterShader, "MP6 XeGTAO adapters");
         canonical = raster_pipeline(device, adapter, canonicalLayout, "fs_canonical_depth", TF::R32Float);
         const bool handlesValid = emptyLayout && emptyGroup && commonLayout && prefilterLayout &&
             normalLayout && mainLayout && denoiseLayout && canonicalLayout && pointClamp &&
@@ -489,27 +499,13 @@ public:
             return initialization_failed("GPU initialization rejected or validation wait failed");
         supported = true;
         pendingVerdict = validation.deferred();
-        std::fprintf(stderr, "[MP6-AO] XeGTAO depth storage: requested=%s actual=%s\n",
-                     depth_storage_name(selectedPolicy.depthStorage), depth_storage_name(policy.depthStorage));
-        if (selectedPolicy.depthStorage != policy.depthStorage)
-            std::fprintf(stderr, "[MP6-AO] R16 storage feature unavailable on enabled device; using R32 textures and shaders\n");
-        if (policy.resolution == Resolution::Half)
-            std::fprintf(stderr, "[MP6-AO] XeGTAO experimental: half-resolution bilateral uint output, %s, %u spatial denoise pass%s; opt-in only\n",
-                         quality_name(policy.quality), policy.denoisePasses, policy.denoisePasses == 1 ? "" : "es");
-        else
-            std::fprintf(stderr, "[MP6-AO] XeGTAO %s: full-resolution direct uint output, %s, %u spatial denoise pass%s\n",
-                         policy.quality == Quality::High && policy.denoisePasses == 2 && !r16 ? "reference" : "experimental",
-                         quality_name(policy.quality), policy.denoisePasses, policy.denoisePasses == 1 ? "" : "es");
-        if (batchedCompute)
-            std::fprintf(stderr, "[MP6-AO] XeGTAO compute submission: batched\n");
         return accept_deferred();
     }
 
     void reset() { *this = {}; }
 
-    // Canonical attachment preparation runs before encode(), using the same
-    // private uniform as the ordinary adapter. A Job is never reused within
-    // its frame, so writes cannot replace another queued camera's parameters.
+    // A Job is never reused within its frame, so this write cannot replace
+    // another queued camera's adapter parameters.
     void prepare_adapter(const wgpu::Device &device, const wgpu::Queue &queue,
                          Resources &r, const AdapterParams &adapter) {
         assert(supported);
@@ -520,85 +516,60 @@ public:
     }
 
     // Parent validates dimensions/constants and initialize() before dispatch.
-    // cleanDepth stays full resolution; final AO uses the explicitly selected
-    // working resolution. The original game depth attachment is never retained
-    // here or written to.
+    // A combined AO job writes its canonical input alongside the local
+    // receiver mask before the compute stages consume the same scratch view.
+    wgpu::TextureView canonical_depth_target(const wgpu::Device &device, Resources &r,
+                                            uint32_t width, uint32_t height) {
+        assert(supported && !r.scratch);
+        r.scratch = acquire_scratch(device, width, height);
+        return r.scratch->rawView;
+    }
+
+    // Only the separate adapter reads cleanDepth, in target coordinates.
+    // The AO image starts at adapter.origin in both paths. The original game
+    // depth attachment is never retained here or written to.
     void encode(const wgpu::Device &device, const wgpu::Queue &queue, const wgpu::CommandEncoder &encoder,
                 Resources &r, const wgpu::TextureView &cleanDepth,
-                const XeGTAO::GTAOConstants &constants, const AdapterParams &adapter,
-                DepthInput input = DepthInput::ViewZ) {
+                XeGTAO::GTAOConstants constants, const AdapterParams &adapter,
+                bool canonicalPrepared, DispatchRegion work) {
         assert(supported && constants.ViewportSize.x > 0 && constants.ViewportSize.y > 0 &&
                std::max(constants.ViewportSize.x, constants.ViewportSize.y) >= 16 &&
                hilbertLut && hilbertView && hilbertUploaded);
-        assert(input != DepthInput::CanonicalNdc || policy.resolution == Resolution::Full);
         const uint32_t width = uint32_t(constants.ViewportSize.x);
         const uint32_t height = uint32_t(constants.ViewportSize.y);
-        if (input == DepthInput::ViewZ) prepare_adapter(device, queue, r, adapter);
-        // Canonical mode was prepared by the parent before its depth pass.
+        allocate(device, r);
         assert(r.constants && r.adapter && r.common);
-        r.scratch = acquire_scratch(device, width, height);
-        assert(r.scratch);
+        if (!canonicalPrepared) r.scratch = acquire_scratch(device, width, height);
+        assert(r.scratch && r.scratch->width == width && r.scratch->height == height);
         const Scratch &s = *r.scratch;
         r.finalAoIndex = final_ao_index(policy);
+        constants.Padding0 = work.packed_origin();
         r.constantsUpload.upload_if_changed(constants, [&](const void *bytes, size_t size) {
             queue.WriteBuffer(r.constants, 0, bytes, size);
         });
-        wgpu::BindGroup externalPrefilter, externalNormal;
-        if (input == DepthInput::CanonicalNdc) {
-            // Cache keys contain every view identity, including all output
-            // mip/normal views. Never mutate the shared Scratch groups or
-            // redirect rawView: main later writes edges through that alias.
-            const std::array prefilterEntries{
-                wgpu::BindGroupEntry{.binding = 0, .textureView = cleanDepth},
-                wgpu::BindGroupEntry{.binding = 1, .textureView = s.mipViews[0]},
-                wgpu::BindGroupEntry{.binding = 2, .textureView = s.mipViews[1]},
-                wgpu::BindGroupEntry{.binding = 3, .textureView = s.mipViews[2]},
-                wgpu::BindGroupEntry{.binding = 4, .textureView = s.mipViews[3]},
-                wgpu::BindGroupEntry{.binding = 5, .textureView = s.mipViews[4]},
+        if (!canonicalPrepared) {
+            prepare_adapter(device, queue, r, adapter);
+            // Clean depth can change without an AO size change. The cache
+            // key includes its view identity.
+            const std::array canonicalEntries{
+                wgpu::BindGroupEntry{.binding = 0, .buffer = r.adapter, .size = sizeof(AdapterParams)},
+                wgpu::BindGroupEntry{.binding = 1, .textureView = cleanDepth},
             };
-            const wgpu::BindGroupDescriptor prefilterDesc{
-                .label = "XeGTAO prepared canonical MIPs", .layout = prefilterLayout,
-                .entryCount = prefilterEntries.size(), .entries = prefilterEntries.data(),
+            const wgpu::BindGroupDescriptor canonicalDesc{
+                .label = "XeGTAO depth adapter", .layout = canonicalLayout,
+                .entryCount = canonicalEntries.size(), .entries = canonicalEntries.data(),
             };
-            externalPrefilter = aurora::gfx::cached_bind_group(prefilterDesc);
-            const std::array normalEntries{
-                wgpu::BindGroupEntry{.binding = 0, .textureView = cleanDepth},
-                wgpu::BindGroupEntry{.binding = 1, .textureView = s.normalView},
-            };
-            const wgpu::BindGroupDescriptor normalDesc{
-                .label = "XeGTAO prepared canonical normals", .layout = normalLayout,
-                .entryCount = normalEntries.size(), .entries = normalEntries.data(),
-            };
-            externalNormal = aurora::gfx::cached_bind_group(normalDesc);
-        } else {
-        // The canonical group references the parent-owned clean depth, which
-        // may change without an AO size change. The cache key includes view identity.
-        const std::array canonicalEntries{
-            wgpu::BindGroupEntry{.binding = 0, .buffer = r.adapter, .size = sizeof(AdapterParams)},
-            wgpu::BindGroupEntry{.binding = 1, .textureView = cleanDepth},
-        };
-        const wgpu::BindGroupDescriptor canonicalDesc{
-            .label = "XeGTAO depth adapter", .layout = canonicalLayout,
-            .entryCount = canonicalEntries.size(), .entries = canonicalEntries.data(),
-        };
-        const auto canonicalGroup = aurora::gfx::cached_bind_group(canonicalDesc);
-        raster(encoder, canonical, canonicalGroup, s.rawView, "XeGTAO canonical depth");
+            const auto canonicalGroup = aurora::gfx::cached_bind_group(canonicalDesc);
+            raster(encoder, canonical, canonicalGroup, s.rawView, "XeGTAO canonical depth");
         }
-        if (batchedCompute) {
-            dispatch_batched(encoder, r, s,
-                             input == DepthInput::CanonicalNdc ? externalPrefilter : s.prefilter,
-                             input == DepthInput::CanonicalNdc ? externalNormal : s.normal,
-                             s.main, s.denoise);
-            return;
-        }
-        dispatch(encoder, 0, r, s, input == DepthInput::CanonicalNdc ? externalPrefilter : s.prefilter,
-                 1, 16, 16, "XeGTAO depth MIPs");
-        dispatch(encoder, 1, r, s, input == DepthInput::CanonicalNdc ? externalNormal : s.normal,
-                 3, 8, 8, "XeGTAO normals");
-        dispatch(encoder, 2, r, s, s.main, 2, 8, 8, "XeGTAO main");
+        // Horizon taps can reach any depth mip. Keep the complete pyramid,
+        // including the empty border around a camera's receiver rectangle.
+        dispatch(encoder, 0, r, {0, 0, width, height}, s.prefilter, 1, 16, 16, "XeGTAO depth MIPs");
+        dispatch(encoder, 1, r, work, s.normal, 3, 8, 8, "XeGTAO normals");
+        dispatch(encoder, 2, r, work, s.main, 2, 8, 8, "XeGTAO main");
         for (uint32_t i = 0; i + 1 < policy.denoisePasses; ++i)
-            dispatch(encoder, 3, r, s, s.denoise[i % 2], 3, 16, 8, "XeGTAO denoise");
-        dispatch(encoder, 4, r, s, s.denoise[1 - r.finalAoIndex], 3, 16, 8, "XeGTAO final denoise");
+            dispatch(encoder, 3, r, work, s.denoise[i % 2], 3, 16, 8, "XeGTAO denoise");
+        dispatch(encoder, 4, r, work, s.denoise[1 - r.finalAoIndex], 3, 16, 8, "XeGTAO final denoise");
     }
 };
 

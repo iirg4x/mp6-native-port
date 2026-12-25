@@ -340,6 +340,11 @@ bool read_latest(uint16_t x, uint16_t y, uint32_t& z) noexcept {
   return true;
 }
 
+bool has_pending_snapshot() noexcept {
+  std::lock_guard lock{g_mutex};
+  return g_snapshotRequested;
+}
+
 bool needs_frame_snapshot() noexcept {
   if (!g_enabled) return false;
   std::lock_guard lock{g_mutex};
@@ -474,8 +479,7 @@ void reset() noexcept {
 }
 
 bool snapshot_requested() noexcept {
-  std::lock_guard lock{g_mutex};
-  return g_snapshotRequested;
+  return has_pending_snapshot();
 }
 
 void set_latest(uint32_t width, uint32_t height, const std::vector<uint32_t>& data) {

@@ -1,0 +1,6 @@
+--- a/include/REL/framework/world_units.h
++++ b/include/REL/framework/world_units.h
+@@ -4,0 +5 @@
++extern "C++" {
+@@ -9,0 +11 @@
++}

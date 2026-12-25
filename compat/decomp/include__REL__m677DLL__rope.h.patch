@@ -1,0 +1,12 @@
+--- a/include/REL/m677DLL/rope.h
++++ b/include/REL/m677DLL/rope.h
+@@ -13 +12,0 @@
+-struct Hu3DModel_s;
+@@ -23 +22 @@
+-    std::vector<RopePoint> points;
++    RelVector<RopePoint> points;
+@@ -38,2 +37,2 @@
+-void fn_1_1EF94(Hu3DModel_s *model, Mtx *matrix);
+-void fn_1_1EFF4(Hu3DModel_s *model, Mtx *matrix);
++void fn_1_1EF94(HU3D_MODEL *model, Mtx *matrix);
++void fn_1_1EFF4(HU3D_MODEL *model, Mtx *matrix);

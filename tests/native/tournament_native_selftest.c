@@ -41,7 +41,7 @@ void HuMemDirectFree(void *pointer)
     assert(pointer == allocation.entries);
     frees++;
 }
-void *HuDataReadNumHeapShortForce(u32 data, s32 number, HEAPID heap)
+void *fn_80009B04(u32 data, s32 number, HEAPID heap)
 {
     (void)data;
     assert(number == HU_MEMNUM_OVL && heap == HEAP_MODEL);

@@ -238,6 +238,14 @@ void GXGetProjectionv(f32* p) {
 void GXGetScissor(u32* left, u32* top, u32* wd, u32* ht) {
   CHECK(left != nullptr && top != nullptr && wd != nullptr && ht != nullptr, "null scissor output");
 
+  const auto& rect = __gx->logicalScissor;
+  if (rect.extended) {
+    *left = rect.left;
+    *top = rect.top;
+    *wd = rect.width;
+    *ht = rect.height;
+    return;
+  }
   const u32 tp = GET_REG_FIELD(__gx->suScis0, 11, 0);
   const u32 lf = GET_REG_FIELD(__gx->suScis0, 11, 12);
   const u32 bm = GET_REG_FIELD(__gx->suScis1, 11, 0);

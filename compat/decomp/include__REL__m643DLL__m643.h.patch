@@ -1,0 +1,6 @@
+--- a/include/REL/m643DLL/m643.h
++++ b/include/REL/m643DLL/m643.h
+@@ -166,0 +167 @@
++void fn_1_428(HuVecF *dst, const HuVecF *left, const HuVecF *right);
+@@ -170,0 +172 @@
++void fn_1_6E8(HuVecF *dst, const HuVecF *src, Mtx matrix);

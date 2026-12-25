@@ -1,0 +1,15 @@
+--- a/src/game/hsfex.c
++++ b/src/game/hsfex.c
+@@ -554 +554 @@
+-    HU3D_CAMERA *camera;
++    HU3D_CAMERA *camera = NULL;
+@@ -564,0 +565 @@
++    if(samples == NULL || sampleCount < 2) return;
+@@ -570,0 +572 @@
++    if(camera == NULL) return;
+@@ -584 +586 @@
+-        for(selectedIndex=0; selectedIndex<sampleCount; selectedIndex++, sample++) {
++        for(selectedIndex=0; selectedIndex<sampleCount-1; selectedIndex++, sample++) {
+@@ -589 +591 @@
+-        if(selectedIndex == sampleCount) {
++        if(selectedIndex >= sampleCount-1) {

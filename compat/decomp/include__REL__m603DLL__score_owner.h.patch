@@ -1,0 +1,5 @@
+--- a/include/REL/m603DLL/score_owner.h
++++ b/include/REL/m603DLL/score_owner.h
+@@ -14,0 +15,2 @@
++public:
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,5 @@
+--- a/src/REL/m655DLL/camera.cpp
++++ b/src/REL/m655DLL/camera.cpp
+@@ -90 +90 @@
+-typedef std::vector<Sphere *> ShadowSpheres;
++typedef RelVector<Sphere *> ShadowSpheres; /* PC: matches framework scene_shadow.h */

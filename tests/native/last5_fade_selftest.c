@@ -47,8 +47,8 @@ static void GetStarNoTexTevStage(HU3D_DRAW_OBJ *d, HSF_MATERIAL *m, int *s, int 
     (void)d;(void)m;*s=base_stages;*t=base_gens;
 }
 #define GetStarTexTevStage GetStarNoTexTevStage
-#define Hu3DTevStageNoTexSet(d,m) (base_setup=0)
-#define Hu3DTevStageTexSet(d,m) (base_setup=1)
+#define fn_80019EA8(d,m) (base_setup=0)
+#define fn_8001A7CC(d,m) (base_setup=1)
 #define HuSprTexLoad(...) ((void)0)
 #define PSMTXInverse qa_inverse
 #define PSMTXConcat qa_concat

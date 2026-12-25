@@ -1,0 +1,10 @@
+--- a/src/REL/mgmdecathlondll/scenery.c
++++ b/src/REL/mgmdecathlondll/scenery.c
+@@ -4,0 +5 @@
++#include <string.h>
+@@ -225,2 +226,3 @@
+-    lbl_1_bss_9C->data = HuMemDirectMallocNum(HEAP_HEAP, 44, 0x10000000);
+-    memset(lbl_1_bss_9C->data, 0, 44);
++    lbl_1_bss_9C->data = HuMemDirectMallocNum(
++        HEAP_HEAP, sizeof(MgmDecathlonAnimationData), 0x10000000);
++    memset(lbl_1_bss_9C->data, 0, sizeof(MgmDecathlonAnimationData));

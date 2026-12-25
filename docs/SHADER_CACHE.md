@@ -62,7 +62,14 @@ below-normal priority) while the load screen runs. The web has no threads,
 so the browser builds the set asynchronously (`createRenderPipelineAsync`) a
 few per frame, only while the GPU is idle. Pipelines recorded at another
 anti-aliasing setting are replayed at the current main sample count, so a
-seed recorded with 4x MSAA serves FXAA or no-AA players too.
+seed recorded with 4x MSAA serves FXAA or no-AA players too. The same goes
+for motion vectors (a temporal upscaler or motion blur): main-target
+pipelines are replayed without them, and also with them while presented
+frames write them (hidden frames never do). The seed has none, so before
+this a DLSS player's scenes prewarmed only pipelines his presented frames
+never drew (w05, 2026-11-14: draws stalled 226 ms at the scene's first tick
+and 87 ms later on, both building a motion vector pipeline whose
+ubershader state nobody had recorded).
 
 **Ubershader.** A draw whose specialized pipeline isn't built yet draws
 through the GX ubershader instead (`lib/gx/ubershader.cpp`, base patch
@@ -72,39 +79,97 @@ vertex formats from data packed into its uniform block. It renders the same
 pixels as the specialized pipeline (checked byte for byte, see below), and
 the specialized pipeline replaces it once built. WebGPU has no texture
 binding arrays, so it picks among the 8 texture slots with a switch, and it
-needs one pipeline per fixed-function state (blend, depth, cull, sample
-count, line mode): 50 states cover every pipeline in the seed. Compiling one
-state costs ~1.5-12 s on PC D3D12 and ~4-5 s on the S22+, against 20-110 ms
-for a specialized pipeline, so on desktop the states build in the
-background at the lowest priority, most used first, and a draw that finds
-neither pipeline ready builds its specialized one instead of waiting on an
-ubershader state. Android and the web build none by default
-(`MP6_GX_UBER_STATES=N` opts in): there the first-launch build already leaves
+needs one pipeline per fixed-function state (blend, depth, cull, polygon
+offset, write masks, sample count, line mode, motion vectors). The states
+are those of the recorded pipelines (with motion vector variants while
+motion vectors are on), so a draw in a state nobody recorded has no stand-in
+and builds its specialized pipeline on the spot: 1-3 ms from Dawn's cache,
+20-230 ms if it was never compiled. Compiling one
+state can cost considerably more than compiling a specialized pipeline.
+The Windows player builds fallback states on first launch. Android and
+web players skip the desktop fallback scan.
+On those platforms the first-launch build already leaves
 every recorded pipeline a few-ms cache hit, while the states' compiles halved
 the S22+'s board tick rate for minutes, and a board drawn entirely through
 the ubershader ran ~10x slower on its GPU (below).
 
 **First-launch build.** The first launch on a GPU or driver, and the first
 after the seed or the ubershader changes, builds every pipeline any recorded
-scene uses (2256 with the current seed) behind one "Preparing shaders"
-screen before the launcher. It runs on extra compile threads natively (half
-the cores: 8 on PC, 4 on the S22+) and asynchronously on the web. Only the
-boot set stays resident; the backend's cache (Dawn's blob cache, the
-browser's own on the web) keeps the rest, so a scene's set later builds from
-it in 1-3 ms a pipeline while the scene loads, and nothing compiles from
-scratch mid-game. It is remembered in `pipeline_cache.db` per adapter and
-driver, seed id and ubershader source. Players see it on interactive
-launches; `MP6_SHADER_WARMUP=1` turns it on for scripted runs and
-`MP6_SHADER_WARMUP=0` skips it.
+scene uses. The boot set stays resident. Dawn or the browser caches compiled
+shaders so later scenes can recreate their specialized pipelines. The key
+includes the adapter, driver, seed, ubershader source, sample count and motion
+vectors. The Windows player also includes per-pixel lighting and the material
+attachment. An interrupted build resumes from the available driver cache.
+
+On Windows the player applies the launch settings before selecting fallback
+states. For every recorded main-target state it prepares the ordinary pass,
+the material attachment when ray-traced lighting needs it, and the motion
+variants when requested. Material tags share a fallback program. Water needs
+its own varyings, so recorded water pipelines stay resident.
+
+**Repeat launches on Windows.** Dawn keeps compiled binaries on disk.
+Pipeline objects belong to a single device instance. When the profile
+matches and Dawn still has a completed, nonempty cache, the player queues
+boot clears and opening layouts first. A low-priority worker reads the GX
+fallback catalog. Play can proceed without waiting for that queue. Each scene
+prioritizes the shared layouts and specialized water it can use before it
+queues the individual draws. The transition checks the first 30 frames
+against those layouts. Other boards' water stays off the startup queue.
+
+Play rechecks Picture settings. A new target layout, lost binary cache, or
+changed profile takes the first-launch path. That work overlaps the launcher
+and must finish before play, including when the launcher is skipped. A missing
+local database, a threadless backend, or SQLite without serialized access
+keeps the synchronous fallback. Before the first tick the player creates the
+enabled ray-tracing depth and composite passes with the renderer's formats.
+A state absent from both the seed and local recordings can still compile at
+first use. The optional FPS counter is independent of shader preparation.
+
+Android starts compiler threads while the player chooses files, imports
+content and changes settings. After Play, the progress screen appears only
+for any remaining work. Skipping the menu still waits for completion before
+the game starts. Closing the launcher cancels startup. A warm cache bypasses
+both the compiler queue and progress screen. The web build prepares shaders
+before the launcher because it has no native compilation threads.
+
+Developer builds accept `MP6_SHADER_WARMUP=1` to wait before the launcher,
+`MP6_SHADER_WARMUP=async` to continue into gameplay on desktop and Android,
+or `MP6_SHADER_WARMUP=0` to skip compilation. A crash during preparation
+counts as a prewarm crash (see Safety).
+
+**Next scene ahead.** The game knows the scene it starts next seconds
+before it links it: the party setup commits the chosen board and then plays
+its departure and a 60-frame wipe (`mp6_scene_next` in the mdparty patch),
+and the instructions screen names its minigame when it starts
+(`mp6_event_prefetch_next`). That scene's set is queued then
+(`aurora_prewarm_pipeline_scene`), at the front of the background queue, so
+one compile thread builds it while the current scene plays and the next
+scene's first frames find their pipelines resident. A scene in between (the
+instructions screen) keeps it building; the announced scene's own scene
+change takes over whatever is still queued. PC with phone settings (no
+ubershader states, two compile threads), w01 from the party setup: 775
+pipelines built during the departure (622 ms of one thread), the board linked
+with 0 queued and its first-frames hold went from 42-86 ms to 0 (the board's
+first tick 47.8 -> 16.8 ms).
+`MP6_PIPELINE_PREWARM_NEXT=0` turns it off. Threadless backends (the web)
+don't take it.
 
 **Black-screen hold.** On the web a module swap's black screen stays up
 until the new scene's recorded set (first-use order, up to 300) is built, at
 most 3 s, logged as `Pipeline scene first frames: N/M ready after X ms`. The
 web has no compile threads to build the set during the load, so without the
 hold its first frames would build most of it in view. Desktop and Android
-don't hold: their compile threads build the set during the load, and the
-ubershader (desktop) or an on-the-spot build from Dawn's cache covers the
-rest. `MP6_PIPELINE_SCENE_HOLD_MS` sets the cap anywhere (0 turns it off).
+hold only for the pipelines the scene draws in its first 30 frames that no
+built ubershader state can stand in for (all of them on Android, which
+builds no states), at most 1.5 s: the game links a scene and draws it on the
+next tick, so the load gives the compile threads no time.
+`MP6_PIPELINE_SCENE_HOLD_MS` sets the cap anywhere (0 turns it off).
+While it holds, the held thread builds the set's entries no compile thread
+has started yet instead of only waiting (the compile threads run at low
+priority, on phones two of them; `MP6_PIPELINE_HOLD_HELP=0` only waits).
+The scene change itself runs on the game thread (`Pipeline scene 0x..: ...
+(X ms, Y reading the set)`): a board's is ~4-5 ms on PC, two thirds of it
+reading the set from SQLite with a zlib inflate per config.
 
 **No skipped draws.** A draw whose pipeline isn't built never goes missing:
 it draws through the ubershader (desktop, once its state is built) or builds
@@ -130,7 +195,12 @@ Desktop keeps everything.
   seed changes.
 - Dawn's blob cache is cleared when the GPU adapter or driver changes (its
   entries can never be read again) or when it outgrows its budget
-  (256 MB mobile, 1 GB desktop).
+  (256 MB mobile, 1 GB desktop, `MP6_DAWN_CACHE_BUDGET_MB`). The budget is
+  never below twice what the last complete first-launch build left
+  (`full_build_bytes` in the cache's own meta table), and a launch that
+  clears the cache runs the first-launch build again: before, a cleared
+  cache kept the "built" mark, and every scene then compiled its shaders
+  from scratch in play until the next GPU, driver or seed change.
 - Graphics caches live in `gpu-cache-v3/`, away from saves and settings.
 
 **Offline.** The seed ships inside the preloaded `res/` bundle, which the
@@ -153,7 +223,9 @@ With `MP6_TICK_RATE_LOG=1`, every 5-second window logs a line beside
 - `uber_draws`: draws that went through the ubershader.
 - `skipped`: draws left out because their pipeline wasn't built (only with `?asyncshaders`).
 
-The first-launch build logs `[MP6-PIPE] first-launch build: N pipelines in X ms`.
+The first-launch build logs `[MP6-PIPE] first-launch build: N pipelines in X ms`
+behind the screen, and Aurora's `First-launch pipeline build: N pipelines in
+X ms in the background` when it finishes beside play.
 
 Aurora also logs one line per scene:
 `Pipeline scene 0x7b: 91 recorded, 91 usable, 87 queued to build, ...`.
@@ -161,19 +233,19 @@ Aurora also logs one line per scene:
 Levers:
 - `MP6_PIPELINE_THREADS=N` sets the number of compile threads; 0 builds between frames.
 - `MP6_GPU_CACHE_PATH=<dir>` uses a separate cache folder, for cold-cache tests.
-- `MP6_GX_UBER=0|1|2`: no ubershader, fallback (default), every GX draw through it.
-- `MP6_GX_UBER_STATES=N`: how many ubershader states to build.
+- In developer builds, `MP6_GX_UBER=0|1|2` selects specialized shaders only,
+  the usual fallback or the ubershader for every eligible GX draw.
+- In developer builds, `MP6_GX_UBER_STATES=N` sets how many states to build.
 - `MP6_PIPELINE_WARMUP_THREADS=N`: threads for the first-launch build.
+- `MP6_PIPELINE_WARMUP_GAME_THREADS=N`: compile threads a background first-launch build may use at once while a game scene runs (default 2).
 
 ## Ubershader check
-
-    python tools/verify_ubershader.py                  # Treetop, m602, Hidden Mile
 
 With `MP6_UBER_VERIFY=1` Aurora alternates whole presents between the
 specialized pipelines and the ubershader. With the Unlocked FPS replay on and
 its interpolation off, consecutive presents of one tick draw the same
 recorded GX command stream, so each such pair is the same recorded configs
-drawn both ways; the tool requires them to be byte-identical. (Two separate
+drawn both ways, and the two must be byte-identical. (Two separate
 runs can't be compared: async loads make the game's frames differ.) Result
 2026-10-20: 67 of 67 pairs identical across the three scenes, with 1-1.6
 million ubershader draws per 5 s.
@@ -183,129 +255,51 @@ million ubershader draws per 5 s.
     python tools/build.py --configuration release
     python tools/generate_shader_seed.py --fresh            # all modules, ~25 min, 5 at a time
     python tools/generate_shader_seed.py --scenes w02dll    # re-record some, then merge again
+    python tools/generate_shader_seed.py --update --fresh --scenes m611dll m677dll   # add to the current seed
+
+`--scenes` alone merges only the recordings under `build/shader-seed/cache`,
+so without the full recording there it would ship a seed of those scenes
+only. `--update` keeps the current seed's scene entries and coverage and adds
+the new recordings to them: the way to fill in scenes whose sets are missing
+or nearly empty (`python tools/shader_seed_gaps.py <cache.db>` shows them).
+
+An additive GX update can preserve completed Windows builds. The generator
+checks that every previous configuration and scene assignment survives and
+that only GX entries were added. In that case it records the compatible
+`warmup_base` alongside the new `seed_id`. The player uses that base only
+for the desktop warmup key. The actual seed ID still identifies the content
+and controls crash recovery. Replacing configurations or adding another
+pipeline type requires a new full build.
 
 Re-record when shader generation changes (the seed's configs stay valid
 otherwise) and before a release. Forced board loads set up a computer-only
 party (`mp6_dll_bridge_selftest_board` in `dll_bridge.c`), so boards play on
 their own.
 
-## Measurements
+## Harvesting real play
 
-Boot to Towering Treetop through Party Mode at 60 ticks/s, then a minute of
-board (`MP6_BOOT_TO=mdparty`, `--input-script period:90;...;pressuntil:a/ovl.start/w01dll`,
-`MP6_TICK_RATE_LOG=1`), on an empty graphics cache folder (a player's first
-run) unless noted. "Stalls" are the summed `[MP6-PIPE]` stalls.
+Scripted runs reach far less than people playing: three of the owner's
+sessions (2026-11-13/14, boards w02 and w05) drew 4230 pipelines the seed
+didn't list for their scene, 1118 on w02 alone, counting pipelines that differ
+only in anti-aliasing, per-pixel lighting or motion vectors as one (Aurora
+replays those at the player's settings). Every player's runtime cache
+(`pipeline_cache.db` in the game's `gpu-cache-v3` folder; on Windows under
+`%APPDATA%\mp6native [mp6-native]\`) holds exactly what their scenes drew, so
+it can go into the seed:
 
-**PC (D3D12), 2026-10-20**
+    python tools/shader_seed_gaps.py <pipeline_cache.db>              # what the seed misses, per scene
+    python tools/generate_shader_seed.py --harvest <pipeline_cache.db>
 
-| run | stalls (all) | stalled | worst | board start: stalls | board start ticks/s |
-|---|---|---|---|---|---|
-| before (master + telemetry), first run | 129 | 4.8 s | 110 ms | 97 / 3.0 s | 31.5 |
-| before, second run (warm) | 1 | 0.2 ms | 0.2 ms | 1 / 0.2 ms | 60 |
-| unified cache, first run, no seed | 129 | 3.3 s | 71 ms | 94 / 1.9 s | 35.5 |
-| unified cache, second run (warm) | 0 | 0 | 0 | 0 (90 prewarmed during load) | 60 |
-| unified cache + seed, first run | 3 | 0.1 s | 54 ms | 0 (818 prewarmed during load) | 50.7 (loading) |
+`--harvest` copies the cache (with its write-ahead log; the original is never
+changed) to `build/shader-seed/harvest/`, and every later merge, including
+`--fresh` recordings, includes the harvested copies. The merge keeps one entry
+per pipeline that differs only in those settings, takes configs from the seeds
+the recordings ran with as well, leaves out configs from older builds, and
+prints how many scene entries had no usable config. Harvesting the three
+sessions above took the seed from 2814 to 4850 pipelines (8607 to 12837 scene
+entries, 1.09 to 1.76 MB), so the first-launch build has ~70% more to build.
 
-With the seed, a player's first boot-to-board compiles its shaders on the
-compile threads during load screens: 818 pipelines for the board, 7.1 s of
-compile spread over 4 threads, none of it on the game thread.
-
-**Galaxy S22+ (Vulkan), 2026-10-20**
-
-Before (master + telemetry): a first run's board start had 90 stalls costing
-2.3 s, and the first board window ran at 33.9 ticks/s. A second run (warm
-cache) had no stalls at all, yet the board-start window still ran at
-48.5 ticks/s. That dip (also seen at ~45-47 ticks/s on the AO branch) is the
-board loading, not shader builds.
-
-One-minute runs, Rashed's saved settings, Towering Treetop started directly
-(`MP6_TEST_LOAD_DLL=w01dll`) at the unlocked tick rate, so ticks/s here
-measure throughput, not the 60 Hz pace. Each build got a throwaway launch
-first, then a cold run on an empty cache folder and a warm rerun of it:
-
-| run | board-start stalls | stalled | worst | first 5 s ticks/s |
-|---|---|---|---|---|
-| before, cold | 49 | 1.67 s | 61 ms | 256 |
-| unified + seed, cold | 18 | 0.41 s | 72 ms | 153, then 281, then 400+ |
-| before, warm | 0 | 0 | 0 | 444 |
-| unified, warm | 0 | 0 | 0 | 282, then 400+ |
-
-At 60 Hz in the earlier boot-to-board run, a cold board start with the seed
-had 8 stalls (0.2 s) at 43.5 ticks/s, against 90 stalls (2.3 s) at 33.9
-before.
-
-With the load-screen wait (same one-minute cold run, 2026-10-20 evening):
-1 stall (0.1 ms) at board start, down from 18 (0.41 s). The board's first
-frame waited 1.16 s for its 143 first-use pipelines, mode select's 0.55 s
-for 70. The PC repeat of this run was taken while other sessions held the
-CPU at 94-97% (single cold builds took seconds), so it isn't a fair number;
-the wait hit its 1.5 s cap and the run carried on.
-
-Before the wait: the board's 870 seed pipelines need two 5-second
-windows on the phone's 2 compile threads, so a cold start still waits on 8-18
-of them, and that build competes with the first seconds of play. Warm, the old
-cache built everything at boot; the new one builds the board's set at board
-load (Dawn-cached, about 1 s of CPU), which shows as the lower first-window
-rate at the unlocked tick rate. At 60 Hz there is headroom for it.
-
-**Pause menu.** Opening a board's pause menu the first time builds 7 new
-pipelines (PC, warm Dawn cache, 1.4 ms).
-
-**Ubershader and first-launch build, 2026-10-21.** Towering Treetop started
-directly at the unlocked tick rate, ~40 s of board per run, on an empty cache
-folder unless noted.
-
-| run | first launch | board-start stalls | board ticks/s (5 s windows) |
-|---|---|---|---|
-| S22+ before (APK 40050), cold | none | 0 (held 0.67 + 1.45 s on black) | 15 (889 compiles on 2 threads) |
-| S22+ build with all states, cold | 126 s (100 ubershader states in it) | 0 | 345-440 |
-| S22+ ubershader states in the background, cold | 17.4 s | 27 (121 ms, max 7 ms) | 150-215 while states compiled |
-| S22+ final (no states on Android), cold | 15.5 s | 0 | 195-430 |
-| S22+ final, second launch | none | 0 | 180-380 |
-| S22+ every GX draw through the ubershader | | 0 | 26-36 |
-| S22+ specialized only (`MP6_GX_UBER=0`), warm | | 0 | 180-440 |
-| PC (CPU at 90% from other work), cold | 13.3 s | 0 | 60 (paced) |
-
-On the board the scene's 890 pipelines build from the cache in 1.0-1.4 s of
-compile-thread time, and no draw went through the ubershader. The S22+
-numbers are ticks at the unlocked rate, so they measure frame cost: the
-ubershader costs roughly 30 ms a frame on that GPU against 2.5-5 ms.
-
-## Merging the other branches
-
-- **wasm-pwa**: merge, then drop `compat/aurora/base/0086-scene-pipeline-sets.patch`,
-  drop the `lib/gfx/pipeline_cache.cpp` section of `compat/aurora/wasm/0001`
-  (0088 now carries the web's async scheduling), keep one
-  `aurora_set_pipeline_scene` call in `dll_bridge.c`, remove `build_wasm.py`'s
-  separate seed preload (the seed ships in the preloaded `res/`) and
-  `tools/record_scene_shaders.py`. Branch `shader-cache-web` is that merge,
-  checked to apply and compile with the web build's flags.
-- **ao-mobile**: drop "AO: build its pipelines on the first AO-enabled frame".
-  AO's pipelines are a cache pipeline type now. Keep ao-mobile-web's d280c36
-  (`AoKeyReducedDepth`/`AoKeyDebugView` in the AO key): the key is hashed as
-  raw bytes, recorded and seeded as-is, and the first-launch build replays
-  it, so each variant is cached separately with no format change. Older
-  rows without the bits mean the full-size variant, which is what they
-  built, so nothing needs invalidating. A pipeline type may register a
-  `replay` callback that adapts a recorded key to the device; AO's sets its
-  target formats, sample count and platform variants (compatibility mode,
-  reduced depth), so the PC-recorded seed prewarms the phones' and the web's
-  AO pipelines too.
-- **Unlocked FPS / command processor**: 0089 touches `push_gx_draw` only
-  (pipeline lookup, uniform builder choice); `end_frame` is untouched.
-- **fps-retained-replay**, **code-cleanup**, **dev-unlock**: merge without conflicts.
-
-**E. Gadd's Garage, first visit, Galaxy S22+, 2026-10-20 evening** (started
-directly at the unlocked tick rate, ~1 minute):
-
-- iPhone report that triggered this: the 8643 build then (before the
-  shader-cache merge at 16:14Z) used wasm-pwa's old per-scene lists, whose
-  seed held 1 Garage pipeline. The current seed holds 454.
-- APK: the swap hold built 118 of 454 in its 1.5 s cap; the first board
-  window then had 0 stalls (the rest finished in it on the compile threads).
-- Web, Chrome, offline (server stopped): with the in-game trickle the hold
-  built 22 of 300 in 3 s and the board then skipped ~3300 draws (0.5 s of
-  stalls) while the rest arrived. With the hold's own budget: 300/300 in
-  1.86 s on the black screen, 0 stalls in the board's first windows (13 small
-  ones, 19 ms, later, for pipelines not in the seed). The 18 offline reports
-  arrived when the server came back.
+`shader_seed_gaps.py` also reads captures (`MP6_PERF`), listing the draws that
+waited for a pipeline per scene, and `--max-missing N` makes it fail when a
+cache needs more than N pipelines the seed lacks: run it on a cache from a
+fresh play session before a release.

@@ -93,10 +93,6 @@ void mp6_arena_init(void)
     g_arenaLo = g_arenaBase;
     g_arenaHi = g_arenaEnd;
 
-    printf("[BOOT] arena: base=%p size=%uMB (%s 4GB)\n",
-           (void *)g_arenaBase, arenaSize / (1024 * 1024),
-           mp6_host_range_below_4gb(g_arenaBase, arenaSize) ? "below" : "ABOVE");
-    fflush(stdout);
 }
 
 /* ---- OSGetArenaLo/Hi/SetArenaLo/Hi -------------------------------------
@@ -116,17 +112,9 @@ void OSSetArenaHi(void *newHi)
     g_arenaHi = (u8 *)newHi;
 }
 
-/* [HEAPTRACE]: every OS-level heap call is logged unconditionally (not
- * just the first per symbol, unlike MP6_LOG_ONCE elsewhere in this file),
- * with the heap index and the actual pointer arithmetic involved.
- * OS-level heap calls are inherently rare (a handful total, all during
- * boot, never in the per-frame loop), so unconditional logging costs
- * nothing and gives direct evidence of heap layout on every run. */
+/* Per-allocation traces are only available in developer builds. */
 void *OSInitAlloc(void *arenaStart, void *arenaEnd, int maxHeaps)
 {
-    printf("[HEAPTRACE] OSInitAlloc(start=%p, end=%p, maxHeaps=%d) -> %p (no-op passthrough)\n",
-           arenaStart, arenaEnd, maxHeaps, arenaStart);
-    fflush(stdout);
     (void)arenaEnd;
     (void)maxHeaps;
     /* Real SDK reserves a small heap-descriptor table at the start of the
@@ -138,8 +126,6 @@ void *OSInitAlloc(void *arenaStart, void *arenaEnd, int maxHeaps)
 OSHeapHandle OSCreateHeap(void *start, void *end)
 {
     if (g_heapCount >= MP6_MAX_HEAPS) {
-        printf("[HEAPTRACE] OSCreateHeap(start=%p, end=%p) -> FAILED (MP6_MAX_HEAPS exceeded)\n", start, end);
-        fflush(stdout);
         return -1;
     }
     {
@@ -148,24 +134,17 @@ OSHeapHandle OSCreateHeap(void *start, void *end)
         g_heaps[h].end = (u8 *)end;
         g_heaps[h].valid = 1;
         if (__OSCurrHeap == (OSHeapHandle)-1) __OSCurrHeap = h;
-        printf("[HEAPTRACE] OSCreateHeap(start=%p, end=%p) -> heap=%d (size=%llu bytes) g_heapCount now %d\n",
-               start, end, h, (unsigned long long)((u8 *)end - (u8 *)start), g_heapCount);
-        fflush(stdout);
         return h;
     }
 }
 
 void OSDestroyHeap(OSHeapHandle heap)
 {
-    printf("[HEAPTRACE] OSDestroyHeap(heap=%d)\n", heap);
-    fflush(stdout);
     if (heap >= 0 && heap < MP6_MAX_HEAPS) g_heaps[heap].valid = 0;
 }
 
 void OSAddToHeap(OSHeapHandle heap, void *start, void *end)
 {
-    printf("[HEAPTRACE] OSAddToHeap(heap=%d, start=%p, end=%p)\n", heap, start, end);
-    fflush(stdout);
     /* Bump-allocator simplification: treat the added range as extending
      * `end` if it's contiguous, else ignore -- not exercised in this slice. */
     (void)start;
@@ -178,49 +157,31 @@ OSHeapHandle OSSetCurrentHeap(OSHeapHandle heap)
 {
     OSHeapHandle prev = __OSCurrHeap;
     __OSCurrHeap = heap;
-    printf("[HEAPTRACE] OSSetCurrentHeap(heap=%d) -> prev=%d\n", heap, prev);
-    fflush(stdout);
     return prev;
 }
 
 void *OSAllocFromHeap(OSHeapHandle heap, u32 size)
 {
     if (heap < 0 || heap >= MP6_MAX_HEAPS || !g_heaps[heap].valid) {
-        printf("[HEAPTRACE] OSAllocFromHeap(heap=%d, size=%u) -> NULL (invalid/inactive heap)\n", heap, size);
-        fflush(stdout);
         return NULL;
     }
     {
         u32 rounded;
         BumpHeap *h = &g_heaps[heap];
-        u8 *curBefore = h->cur;
         size_t remaining;
         if (!mp6_os_heap_checked_request(size, &rounded)) {
-            printf("[HEAPTRACE] OSAllocFromHeap(heap=%d, size=%u) -> NULL "
-                   "(zero/rounding overflow)\n", heap, size);
-            fflush(stdout);
             return NULL;
         }
         if (h->cur == NULL || h->end == NULL || h->cur > h->end) {
-            printf("[HEAPTRACE] OSAllocFromHeap(heap=%d, size=%u/rounded=%u) -> NULL "
-                   "(invalid heap bounds: cur=%p end=%p)\n",
-                   heap, size, rounded, (void *)h->cur, (void *)h->end);
-            fflush(stdout);
             return NULL;
         }
         remaining = (size_t)(h->end - h->cur);
         if ((size_t)rounded > remaining) {
-            printf("[HEAPTRACE] OSAllocFromHeap(heap=%d, size=%u/rounded=%u) -> NULL (exhausted: cur=%p end=%p)\n",
-                   heap, size, rounded, (void *)h->cur, (void *)h->end);
-            fflush(stdout);
             return NULL;
         }
         {
             void *p = h->cur;
             h->cur += rounded;
-            printf("[HEAPTRACE] OSAllocFromHeap(heap=%d, size=%u/rounded=%u) -> %p (heap.cur %p -> %p, end=%p)\n",
-                   heap, size, rounded, p, (void *)curBefore, (void *)h->cur, (void *)h->end);
-            fflush(stdout);
             return p;
         }
     }
@@ -228,8 +189,6 @@ void *OSAllocFromHeap(OSHeapHandle heap, u32 size)
 
 void OSFreeToHeap(OSHeapHandle heap, void *ptr)
 {
-    printf("[HEAPTRACE] OSFreeToHeap(heap=%d, ptr=%p) -- bump allocator, no reuse\n", heap, ptr);
-    fflush(stdout);
     /* Bump allocator: no reuse. See file header comment. */
     (void)heap;
     (void)ptr;
@@ -254,34 +213,5 @@ long OSCheckHeap(OSHeapHandle heap)
 
 void OSDumpHeap(OSHeapHandle heap)
 {
-    MP6_LOG_ONCE("OS", "OSDumpHeap");
-    if (heap >= 0 && heap < MP6_MAX_HEAPS && g_heaps[heap].valid) {
-        printf("[BOOT] OSDumpHeap(%d): %ld bytes free\n", heap, OSCheckHeap(heap));
-    }
-}
-
-/* Pull-side arena snapshot (include/mp6_diag_probe.h). The [HEAPTRACE]
- * lines above report every heap EVENT; this reports the resulting STATE, which
- * is the thing a live memory panel needs and which no existing surface can
- * answer between two events. Read-only over the same table OSCheckHeap uses. */
-int mp6_diag_arena_count(void)
-{
-    return g_heapCount;
-}
-
-int mp6_diag_arena_current(void)
-{
-    return (int)__OSCurrHeap;
-}
-
-int mp6_diag_arena(int index, Mp6DiagArenaHeap *out)
-{
-    if (out == NULL || index < 0 || index >= MP6_MAX_HEAPS) return 0;
-    out->valid = g_heaps[index].valid;
-    out->cur = g_heaps[index].cur;
-    out->end = g_heaps[index].end;
-    out->remaining = (g_heaps[index].valid && g_heaps[index].end > g_heaps[index].cur)
-                         ? (unsigned long long)(g_heaps[index].end - g_heaps[index].cur)
-                         : 0ull;
-    return 1;
+    (void)heap;
 }

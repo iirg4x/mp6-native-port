@@ -1,0 +1,7 @@
+--- a/include/REL/m648DLL/player.h
++++ b/include/REL/m648DLL/player.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS
+@@ -41 +42 @@
+-    std::vector<s16> m_mot_id;
++    RelVector<s16> m_mot_id;

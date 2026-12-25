@@ -1,0 +1,4 @@
+--- a/include/REL/m634DLL/ActModels.h
++++ b/include/REL/m634DLL/ActModels.h
+@@ -10,0 +11 @@
++    MP6_REL_ALLOCATORS

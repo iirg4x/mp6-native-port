@@ -1,0 +1,4 @@
+--- a/include/REL/m671DLL/collision.h
++++ b/include/REL/m671DLL/collision.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,6 @@
+--- a/include/REL/m603DLL/camera_group.h
++++ b/include/REL/m603DLL/camera_group.h
+@@ -4,0 +5 @@
++#include "REL/framework/camera_frame.h"
+@@ -19,0 +21 @@
++    MP6_REL_ALLOCATORS

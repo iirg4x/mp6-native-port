@@ -1,0 +1,7 @@
+--- a/src/REL/bootDll/data.c
++++ b/src/REL/bootDll/data.c
+@@ -2,3 +2 @@
+-#include "nintendoData.inc"
+-#include "warningData.inc"
+-#include "warningPressStartData.inc"
++#include "mp6_disc_art.h"

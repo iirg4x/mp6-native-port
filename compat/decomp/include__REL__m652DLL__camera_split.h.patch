@@ -1,0 +1,7 @@
+--- a/include/REL/m652DLL/camera_split.h
++++ b/include/REL/m652DLL/camera_split.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS
+@@ -17 +18 @@
+-    std::vector<int> positions;
++    RelVector<int> positions;

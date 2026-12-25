@@ -1,0 +1,185 @@
+--- a/src/REL/framework/octtree_man.cpp
++++ b/src/REL/framework/octtree_man.cpp
+@@ -1,2 +1,2 @@
+-// Loads archived octree geometry and provides leaf triangles for debug drawing.
+-static const char rcsid[] = "$Id: octtree_man.cpp,v 1.22 2004/09/09 12:24:38 saf Exp $";
++// Decodes packed collision data into native geometry tables.
++#include "REL/framework/octtree_debug.h"
+@@ -4,4 +4,8 @@
+-#include "REL/framework/octtree_man.h"
+-
+-extern "C" {
+-#include <stdio.h>
++static bool readArchiveCount(const Archive *archive, const char *name, u32 &value)
++{
++    const ArchiveResource resource = archive->GetResource(name);
++    if (resource.size != sizeof(u32)) {
++        return false;
++    }
++    value = archiveU32(resource.data);
++    return true;
+@@ -10,3 +14 @@
+-// The Octree constructor reads scalar counts from resources that must exist in the archive.
+-template <class Value>
+-inline Value octreeArchiveValue(Archive *archive, const char *resourceName)
++static float archiveFloat(const u8 *bytes)
+@@ -14 +16,5 @@
+-    return *(Value *)archive->Get(resourceName);
++    const u32 bits = archiveU32(bytes);
++    float value;
++    static_assert(sizeof(value) == sizeof(bits), "Archive uses 32-bit floats");
++    std::memcpy(&value, &bits, sizeof(value));
++    return value;
+@@ -17,2 +23,4 @@
+-// When an octree is created, bind its geometry tables and initialize its archived nodes.
+-Octree::Octree(Archive *archiveResource) : archive(archiveResource)
++// The tables use the outer model heap, like the original collision archive.
++// Keep the normal overlay tag so a scene teardown can reclaim abandoned objects.
++template <class T>
++static ModelCollisionTable<T> allocateCollisionTable(std::size_t count)
+@@ -20,10 +28,112 @@
+-    Archive *geometryArchive = getArchive();
+-    triangles = (OctreeTriangle *)geometryArchive->Get("TriangleTable");
+-    triangleCount = octreeArchiveValue<long>(geometryArchive, "TriangleCount");
+-    vertices = (Vector3 *)geometryArchive->Get("VertexTable");
+-    vertexCount = octreeArchiveValue<long>(geometryArchive, "VertexCount");
+-    nodes = (OctreeDebugNode *)geometryArchive->Get("OctTable");
+-    triangleIndices = (unsigned short *)geometryArchive->Get("TriIdxTable");
+-    // Replace child indices with pointers in the archive's node table itself.
+-    initializeOctreeNodes(nodes, octreeArchiveValue<long>(geometryArchive, "OctCount"));
+-    printf("vtx:%d tri:%d\n", vertexCount, triangleCount);
++    if (count > std::size_t((std::numeric_limits<s32>::max)()) / sizeof(T)) {
++        return {nullptr, fn_80009740};
++    }
++    void *memory = HuMemDirectMallocNum(2, static_cast<s32>(count * sizeof(T)), 0x10000000);
++    return {memory ? new (memory) T[count] : nullptr, fn_80009740};
++}
++
++Octree::Octree(Archive *archiveResource)
++{
++    std::unique_ptr<Archive> archive(archiveResource);
++    if (!archive) {
++        return;
++    }
++    constexpr std::size_t nodeBytes = 64;
++    constexpr std::size_t triangleBytes = 8;
++    constexpr std::size_t vertexBytes = 12;
++    u32 nodeCount;
++    u32 diskTriangleCount;
++    u32 diskVertexCount;
++    if (!readArchiveCount(archive.get(), "OctCount", nodeCount)
++        || !readArchiveCount(archive.get(), "TriangleCount", diskTriangleCount)
++        || !readArchiveCount(archive.get(), "VertexCount", diskVertexCount)) {
++        return;
++    }
++    const ArchiveResource nodeData = archive->GetResource("OctTable");
++    const ArchiveResource triangleData = archive->GetResource("TriangleTable");
++    const ArchiveResource vertexData = archive->GetResource("VertexTable");
++    const ArchiveResource indexData = archive->GetResource("TriIdxTable");
++    if (nodeCount == 0 || nodeData.size % nodeBytes != 0 || nodeCount != nodeData.size / nodeBytes
++        || triangleData.size % triangleBytes != 0 || diskTriangleCount != triangleData.size / triangleBytes
++        || vertexData.size % vertexBytes != 0 || diskVertexCount != vertexData.size / vertexBytes
++        || indexData.size % sizeof(u16) != 0 || !indexData.data
++        || diskTriangleCount == 0 || diskVertexCount == 0) {
++        return;
++    }
++    const std::size_t indexCount = indexData.size / sizeof(u16);
++
++    // Only publish the geometry if every referenced index and leaf range is valid.
++    auto decodedNodes = allocateCollisionTable<OctreeDebugNode>(nodeCount);
++    auto decodedTriangles = allocateCollisionTable<OctreeTriangle>(diskTriangleCount);
++    auto decodedVertices = allocateCollisionTable<Vector3>(diskVertexCount);
++    auto decodedIndices = allocateCollisionTable<u16>(indexCount);
++    if (!decodedNodes || !decodedTriangles || !decodedVertices || !decodedIndices) {
++        return;
++    }
++
++    for (u32 index = 0; index < nodeCount; ++index) {
++        OctreeDebugNode &node = decodedNodes[index];
++        const u8 *record = nodeData.data + index * nodeBytes;
++        node.triangleOffset = archiveU32(record);
++        node.triangleCount = archiveU32(record + 4);
++        if (node.triangleOffset > indexCount || node.triangleCount > indexCount - node.triangleOffset) {
++            return;
++        }
++        for (std::size_t axis = 0; axis < 6; ++axis) {
++            node.bounds[axis] = archiveFloat(record + 8 + axis * 4);
++        }
++        for (std::size_t slot = 0; slot < 8; ++slot) {
++            const u32 child = archiveU32(record + 32 + slot * 4);
++            if (child == 0xffffffffu) {
++                node.children[slot] = nullptr;
++            } else {
++                // Parent nodes precede their children in these archives.
++                if (child <= index || child >= nodeCount) {
++                    return;
++                }
++                node.children[slot] = decodedNodes.get() + child;
++            }
++        }
++    }
++
++    for (u32 index = 0; index < diskTriangleCount; ++index) {
++        OctreeTriangle &triangle = decodedTriangles[index];
++        const u8 *record = triangleData.data + index * triangleBytes;
++        for (std::size_t corner = 0; corner < 3; ++corner) {
++            triangle.vertex[corner] = archiveU16(record + corner * 2);
++            if (triangle.vertex[corner] >= diskVertexCount) {
++                return;
++            }
++        }
++        triangle.color = archiveU16(record + 6);
++    }
++
++    for (u32 index = 0; index < diskVertexCount; ++index) {
++        Vector3 &vertex = decodedVertices[index];
++        const u8 *record = vertexData.data + index * vertexBytes;
++        vertex.x = archiveFloat(record);
++        vertex.y = archiveFloat(record + 4);
++        vertex.z = archiveFloat(record + 8);
++    }
++    for (std::size_t index = 0; index < indexCount; ++index) {
++        decodedIndices[index] = archiveU16(indexData.data + index * sizeof(u16));
++        if (decodedIndices[index] >= diskTriangleCount) {
++            return;
++        }
++    }
++
++    nodeStorage.swap(decodedNodes);
++    triangleStorage.swap(decodedTriangles);
++    vertexStorage.swap(decodedVertices);
++    indexStorage.swap(decodedIndices);
++    nodes = nodeStorage.get();
++    triangles = triangleStorage.get();
++    vertices = vertexStorage.get();
++    triangleIndices = indexStorage.get();
++    triangleCount = diskTriangleCount;
++    vertexCount = diskVertexCount;
++}
++
++Octree::~Octree()
++{
++    renderer.reset();
+@@ -33,0 +144 @@
++    : current(nullptr), end(nullptr), triangles(tree->triangleTable()), vertices(tree->vertexTable())
+@@ -35,7 +146,4 @@
+-    triangles = tree->triangleTable();
+-    vertices = tree->vertexTable();
+-    unsigned short *leafIndex = tree->indexTable();
+-    leafIndex += node->triangleOffset;
+-    current = leafIndex;
+-    leafIndex += node->triangleCount;
+-    end = leafIndex;
++    if (node->triangleCount != 0) {
++        current = tree->indexTable() + node->triangleOffset;
++        end = current + node->triangleCount;
++    }
+@@ -44 +151,0 @@
+-// drawNode calls this before each triangle; expose its vertices and debug color index.
+@@ -48,2 +155 @@
+-    if (current >= end) return false;
+-    // Leaf entries index the shared triangle table, whose records index the vertex table.
++    if (current == end) return false;
+@@ -54 +160 @@
+-    color = (unsigned short)triangle->color;
++    color = triangle->color;

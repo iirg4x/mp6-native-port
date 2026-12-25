@@ -178,6 +178,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 
 @binding(1) @group(3) var g_outNormalmap_0 : texture_storage_2d<r32uint, write>;
 
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
+
 fn XeGTAO_ScreenSpaceToViewSpaceDepth_0( screenDepth_0 : f32,  consts_0 : ptr<function, GTAOConstants_std140_0>) -> f32
 {
     return (*consts_0).DepthUnpackConsts_0.x / ((*consts_0).DepthUnpackConsts_0.y - screenDepth_0);
@@ -246,11 +252,11 @@ fn XeGTAO_FLOAT3_to_R11G11B10_UNORM_0( unpackedInput_0 : vec3<f32>) -> u32
 @workgroup_size(8, 8, 1)
 fn CSGenerateNormals(@builtin(global_invocation_id) pixCoord_1 : vec3<u32>)
 {
-    var pixCoord_2 : vec2<u32> = pixCoord_1.xy;
-    var _S25 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
-    var _S26 : vec3<f32> = XeGTAO_ComputeViewspaceNormal_0(pixCoord_2, &(_S25), g_srcRawDepthNormals_0, g_samplerPointClamp_0);
-    var _S27 : vec3<f32> = vec3<f32>(0.5f);
-    textureStore((g_outNormalmap_0), (pixCoord_2), vec4<u32>((XeGTAO_FLOAT3_to_R11G11B10_UNORM_0(saturate(_S26 * _S27 + _S27))), 0, 0, 1));
+    var _S25 : vec2<u32> = pixCoord_1.xy + xegtao_dispatch_origin_0();
+    var _S26 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
+    var _S27 : vec3<f32> = XeGTAO_ComputeViewspaceNormal_0(_S25, &(_S26), g_srcRawDepthNormals_0, g_samplerPointClamp_0);
+    var _S28 : vec3<f32> = vec3<f32>(0.5f);
+    textureStore((g_outNormalmap_0), (_S25), vec4<u32>((XeGTAO_FLOAT3_to_R11G11B10_UNORM_0(saturate(_S27 * _S28 + _S28))), 0, 0, 1));
     return;
 }
 
@@ -296,6 +302,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(3) @group(2) var g_outWorkingAOTerm_0 : texture_storage_2d<r32uint, write>;
 
 @binding(4) @group(2) var g_outWorkingEdges_0 : texture_storage_2d<r32float, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn xegtao_spatiotemporal_noise_0( pixCoord_0 : vec2<u32>,  temporalIndex_0 : u32) -> vec2<f32>
 {
@@ -460,11 +472,11 @@ fn XeGTAO_MainPass_0( _S9 : vec2<u32>,  _S10 : f32,  _S11 : f32,  _S12 : vec2<f3
 @workgroup_size(8, 8, 1)
 fn CSGTAOLow(@builtin(global_invocation_id) pixCoord_1 : vec3<u32>)
 {
-    var pixCoord_2 : vec2<u32> = pixCoord_1.xy;
-    var _S38 : vec2<f32> = xegtao_spatiotemporal_noise_0(pixCoord_2, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
-    var _S39 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(pixCoord_2));
-    var _S40 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
-    XeGTAO_MainPass_0(pixCoord_2, 1.0f, 2.0f, _S38, _S39, &(_S40), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
+    var _S38 : vec2<u32> = pixCoord_1.xy + xegtao_dispatch_origin_0();
+    var _S39 : vec2<f32> = xegtao_spatiotemporal_noise_0(_S38, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
+    var _S40 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(_S38));
+    var _S41 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
+    XeGTAO_MainPass_0(_S38, 1.0f, 2.0f, _S39, _S40, &(_S41), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
     return;
 }
 
@@ -510,6 +522,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(3) @group(2) var g_outWorkingAOTerm_0 : texture_storage_2d<r32uint, write>;
 
 @binding(4) @group(2) var g_outWorkingEdges_0 : texture_storage_2d<r32float, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn xegtao_spatiotemporal_noise_0( pixCoord_0 : vec2<u32>,  temporalIndex_0 : u32) -> vec2<f32>
 {
@@ -674,11 +692,11 @@ fn XeGTAO_MainPass_0( _S9 : vec2<u32>,  _S10 : f32,  _S11 : f32,  _S12 : vec2<f3
 @workgroup_size(8, 8, 1)
 fn CSGTAOMedium(@builtin(global_invocation_id) pixCoord_1 : vec3<u32>)
 {
-    var pixCoord_2 : vec2<u32> = pixCoord_1.xy;
-    var _S38 : vec2<f32> = xegtao_spatiotemporal_noise_0(pixCoord_2, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
-    var _S39 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(pixCoord_2));
-    var _S40 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
-    XeGTAO_MainPass_0(pixCoord_2, 2.0f, 2.0f, _S38, _S39, &(_S40), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
+    var _S38 : vec2<u32> = pixCoord_1.xy + xegtao_dispatch_origin_0();
+    var _S39 : vec2<f32> = xegtao_spatiotemporal_noise_0(_S38, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
+    var _S40 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(_S38));
+    var _S41 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
+    XeGTAO_MainPass_0(_S38, 2.0f, 2.0f, _S39, _S40, &(_S41), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
     return;
 }
 
@@ -724,6 +742,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(3) @group(2) var g_outWorkingAOTerm_0 : texture_storage_2d<r32uint, write>;
 
 @binding(4) @group(2) var g_outWorkingEdges_0 : texture_storage_2d<r32float, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn xegtao_spatiotemporal_noise_0( pixCoord_0 : vec2<u32>,  temporalIndex_0 : u32) -> vec2<f32>
 {
@@ -888,11 +912,11 @@ fn XeGTAO_MainPass_0( _S9 : vec2<u32>,  _S10 : f32,  _S11 : f32,  _S12 : vec2<f3
 @workgroup_size(8, 8, 1)
 fn CSGTAOHigh(@builtin(global_invocation_id) pixCoord_1 : vec3<u32>)
 {
-    var pixCoord_2 : vec2<u32> = pixCoord_1.xy;
-    var _S38 : vec2<f32> = xegtao_spatiotemporal_noise_0(pixCoord_2, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
-    var _S39 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(pixCoord_2));
-    var _S40 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
-    XeGTAO_MainPass_0(pixCoord_2, 3.0f, 3.0f, _S38, _S39, &(_S40), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
+    var _S38 : vec2<u32> = pixCoord_1.xy + xegtao_dispatch_origin_0();
+    var _S39 : vec2<f32> = xegtao_spatiotemporal_noise_0(_S38, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
+    var _S40 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(_S38));
+    var _S41 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
+    XeGTAO_MainPass_0(_S38, 3.0f, 3.0f, _S39, _S40, &(_S41), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
     return;
 }
 
@@ -938,6 +962,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(3) @group(2) var g_outWorkingAOTerm_0 : texture_storage_2d<r32uint, write>;
 
 @binding(4) @group(2) var g_outWorkingEdges_0 : texture_storage_2d<r32float, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn xegtao_spatiotemporal_noise_0( pixCoord_0 : vec2<u32>,  temporalIndex_0 : u32) -> vec2<f32>
 {
@@ -1102,11 +1132,11 @@ fn XeGTAO_MainPass_0( _S9 : vec2<u32>,  _S10 : f32,  _S11 : f32,  _S12 : vec2<f3
 @workgroup_size(8, 8, 1)
 fn CSGTAOUltra(@builtin(global_invocation_id) pixCoord_1 : vec3<u32>)
 {
-    var pixCoord_2 : vec2<u32> = pixCoord_1.xy;
-    var _S38 : vec2<f32> = xegtao_spatiotemporal_noise_0(pixCoord_2, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
-    var _S39 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(pixCoord_2));
-    var _S40 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
-    XeGTAO_MainPass_0(pixCoord_2, 9.0f, 3.0f, _S38, _S39, &(_S40), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
+    var _S38 : vec2<u32> = pixCoord_1.xy + xegtao_dispatch_origin_0();
+    var _S39 : vec2<f32> = xegtao_spatiotemporal_noise_0(_S38, u32(GTAOConstantBuffer_0.g_GTAOConsts_0.NoiseIndex_0));
+    var _S40 : vec3<f32> = xegtao_load_normal_0(vec2<i32>(_S38));
+    var _S41 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
+    XeGTAO_MainPass_0(_S38, 9.0f, 3.0f, _S39, _S40, &(_S41), g_srcWorkingDepthMain_0, g_samplerPointClamp_0);
     return;
 }
 
@@ -1148,6 +1178,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(1) @group(0) var g_samplerPointClamp_0 : sampler;
 
 @binding(4) @group(3) var g_outFinalAOTerm_0 : texture_storage_2d<r32uint, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn XeGTAO_DecodeGatherPartial_0( packedValue_0 : vec4<u32>,  outDecoded_0 : ptr<function, array<f32, i32(4)>>)
 {
@@ -1409,7 +1445,7 @@ fn XeGTAO_Denoise_0( _S5 : vec2<u32>,  _S6 : ptr<function, GTAOConstants_std140_
 @workgroup_size(8, 8, 1)
 fn CSDenoisePass(@builtin(global_invocation_id) dispatchThreadID_0 : vec3<u32>)
 {
-    var pixCoordBase_0 : vec2<u32> = dispatchThreadID_0.xy * vec2<u32>(u32(2), u32(1));
+    var pixCoordBase_0 : vec2<u32> = dispatchThreadID_0.xy * vec2<u32>(u32(2), u32(1)) + xegtao_dispatch_origin_0();
     var _S35 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
     XeGTAO_Denoise_0(pixCoordBase_0, &(_S35), g_srcWorkingAOTerm_0, g_srcWorkingEdges_0, g_samplerPointClamp_0, false);
     return;
@@ -1453,6 +1489,12 @@ struct SLANG_ParameterGroup_GTAOConstantBuffer_std140_0
 @binding(1) @group(0) var g_samplerPointClamp_0 : sampler;
 
 @binding(4) @group(3) var g_outFinalAOTerm_0 : texture_storage_2d<r32uint, write>;
+
+fn xegtao_dispatch_origin_0() -> vec2<u32>
+{
+    var packed_0 : u32 = u32(GTAOConstantBuffer_0.g_GTAOConsts_0.Padding0_0);
+    return vec2<u32>((packed_0 & (u32(4095))), (packed_0 >> (u32(12)))) * vec2<u32>(u32(16), u32(8));
+}
 
 fn XeGTAO_DecodeGatherPartial_0( packedValue_0 : vec4<u32>,  outDecoded_0 : ptr<function, array<f32, i32(4)>>)
 {
@@ -1714,7 +1756,7 @@ fn XeGTAO_Denoise_0( _S5 : vec2<u32>,  _S6 : ptr<function, GTAOConstants_std140_
 @workgroup_size(8, 8, 1)
 fn CSDenoiseLastPass(@builtin(global_invocation_id) dispatchThreadID_0 : vec3<u32>)
 {
-    var pixCoordBase_0 : vec2<u32> = dispatchThreadID_0.xy * vec2<u32>(u32(2), u32(1));
+    var pixCoordBase_0 : vec2<u32> = dispatchThreadID_0.xy * vec2<u32>(u32(2), u32(1)) + xegtao_dispatch_origin_0();
     var _S35 : GTAOConstants_std140_0 = GTAOConstantBuffer_0.g_GTAOConsts_0;
     XeGTAO_Denoise_0(pixCoordBase_0, &(_S35), g_srcWorkingAOTerm_0, g_srcWorkingEdges_0, g_samplerPointClamp_0, true);
     return;

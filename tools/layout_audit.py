@@ -44,6 +44,7 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build  # noqa: E402
+import native_cpp_overlays  # noqa: E402
 
 TARGET_32 = 'x86-windows-gnu'  # GameCube-like: 4-byte pointers, int BOOL, 8-byte double alignment
 # Windows x64, and Android's layout (BOOL is bool there; dolphin/types.h).
@@ -91,26 +92,54 @@ def parse_layouts(text):
     return records
 
 
-def dump(rel, flags, target, android=None):
+def compiler_input(rel, flags, target, android=None):
+    """Use the build's C++ wrapper and dialect for recovered C++ RELs."""
+    cpp = native_cpp_overlays.owner(flags) is not None
+    source = (native_cpp_overlays.prepare_source(rel, flags) if cpp
+              else build.resolve_source(rel))
     if target == ANDROID:
-        compiler = [android[0], *android[1]]
+        driver = android[0].replace('clang.exe', 'clang++.exe') if cpp else android[0]
+        compiler = [driver, *(build.rel_cpp_flags(android[1]) if cpp else android[1])]
     else:
         common = list(build.COMMON_FLAGS)
         common[common.index('-target') + 1] = target
-        compiler = [build.ZIG, 'cc', *common]
+        compiler = [build.ZIG, 'c++' if cpp else 'cc',
+                    *(build.rel_cpp_flags(common) if cpp else common)]
+    return compiler, source
+
+
+def game_layouts(records, flags):
+    """Exclude host-library internals, retaining engine and owning REL records."""
+    owner = native_cpp_overlays.owner(flags)
+    if owner is None:
+        return records
+    namespace = f'mp6_rel_{owner}::'
+    return {name: layout for name, layout in records.items()
+            if '::' not in name or name.split(' ', 1)[1].startswith(namespace)}
+
+
+def dump(rel, flags, target, android=None):
+    compiler, source = compiler_input(rel, flags, target, android)
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+        # The NDK's clang crashes dumping every complete libc++ record, so Android C++
+        # units dump the records they lay out (the ones their code uses).
+        used_only = target == ANDROID and native_cpp_overlays.owner(flags) is not None
         cmd = [*compiler, *flags, '-fsyntax-only', '-Xclang',
-               '-fdump-record-layouts-complete', build.resolve_source(rel)]
+               '-fdump-record-layouts' if used_only else '-fdump-record-layouts-complete', source]
         cmd = build.transport_long_defines(cmd, str(Path(temporary) / 'unit.o'))
         out = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
     # zig cc exits non-zero after -fsyntax-only (no object written); judge by output.
-    errors = [line for line in out.stderr.splitlines() if ': error:' in line and 'FileNotFound' not in line]
-    return parse_layouts(out.stdout), errors
+    errors = [line for line in out.stderr.splitlines()
+              if re.search(r': (?:fatal )?error:', line) and 'FileNotFound' not in line]
+    return game_layouts(parse_layouts(out.stdout), flags), errors
 
 
-BYTE_CAST = re.compile(r'\((?:const )?(?:u8|s8|char|unsigned char|signed char) ?\*\)')
+BYTE_CAST = re.compile(r'(?:\(|(?:reinterpret_cast|static_cast)\s*<)'
+                       r'(?:const )?(?:u8|s8|char|unsigned char|signed char) ?\*\s*[)>]')
 BYTE_TYPES = {'u8 *', 's8 *', 'char *', 'unsigned char *', 'signed char *', 'const u8 *', 'const s8 *',
               'const char *'}
+CAST_KINDS = {'CStyleCastExpr', 'CXXReinterpretCastExpr', 'CXXStaticCastExpr', 'CXXConstCastExpr'}
+RECORD_KINDS = ('struct ', 'union ', 'class ')
 
 
 def _strip(node):
@@ -124,12 +153,32 @@ _TYPEDEFS = threading.local()  # typedef name -> 'struct X' for the TU being rea
 
 def _typedefs(ast):
     out = {}
-    for node in ast.get('inner', ()):
-        if node.get('kind') == 'TypedefDecl':
+    aliases = []
+
+    def visit(node, scope=()):
+        kind = node.get('kind')
+        name = node.get('name')
+        if kind == 'NamespaceDecl' and name:
+            scope = (*scope, name)
+        if kind in ('RecordDecl', 'CXXRecordDecl') and name and not node.get('isImplicit'):
+            qualified = '::'.join((*scope, name))
+            record = node.get('tagUsed', 'struct') + ' ' + qualified
+            out[qualified] = record
+            # C++ ASTs sometimes print the short injected class name.
+            out[name] = record
+            scope = (*scope, name)
+        if kind in ('TypedefDecl', 'TypeAliasDecl') and name:
             t = node.get('type', {})
             q = t.get('desugaredQualType', t.get('qualType', ''))
-            if q.startswith(('struct ', 'union ')):
-                out[node['name']] = q
+            aliases.append(('::'.join((*scope, name)), name, q))
+        for child in node.get('inner', ()):
+            visit(child, scope)
+
+    visit(ast)
+    for qualified, name, q in aliases:
+        record = q if q.startswith(RECORD_KINDS) else out.get(q)
+        if record:
+            out[qualified] = out[name] = record
     return out
 
 
@@ -139,7 +188,7 @@ def _qual(t):
     base = q.rstrip(' *')
     stars = q[len(base):]
     names = getattr(_TYPEDEFS, 'map', {})
-    if not base.startswith(('struct ', 'union ')) and base in names:
+    if not base.startswith(RECORD_KINDS) and base in names:
         return names[base] + stars
     return q
 
@@ -147,7 +196,7 @@ def _qual(t):
 def _pointee(node):
     t = node.get('type', {})
     q = _qual(t)
-    return q[:-2] if q.endswith(' *') and q.startswith(('struct ', 'union ')) else None
+    return q[:-2] if q.endswith(' *') and q.startswith(RECORD_KINDS) else None
 
 
 def _assigned_records(ast):
@@ -160,7 +209,7 @@ def _assigned_records(ast):
 
     def ref(node):
         node = _strip(node)
-        if node.get('kind') == 'CStyleCastExpr' and node.get('inner'):
+        if node.get('kind') in CAST_KINDS and node.get('inner'):
             node = _strip(node['inner'][0])
         return node['referencedDecl']['id'] if node.get('kind') == 'DeclRefExpr' else None
 
@@ -185,7 +234,7 @@ def _assigned_records(ast):
         if kind == 'VarDecl' and value.get('inner') and value.get('init'):
             t = value.get('type', {})
             q = _qual(t)
-            record = q[:-2] if q.endswith(' *') and q.startswith(('struct ', 'union ')) else None
+            record = q[:-2] if q.endswith(' *') and q.startswith(RECORD_KINDS) else None
             pair(value['id'], record, value['inner'][0])
         elif kind == 'BinaryOperator' and value.get('opcode') == '=' and len(value.get('inner', ())) == 2:
             lhs = _strip(value['inner'][0])
@@ -208,17 +257,17 @@ def _record_of(node, assigned):
     """'struct X' when the node is a pointer to a record, &record, or a
     void/byte pointer that was assigned one."""
     node = _strip(node)
-    if node.get('kind') == 'CStyleCastExpr' and node.get('inner'):
+    if node.get('kind') in CAST_KINDS and node.get('inner'):
         node = _strip(node['inner'][0])
     if node.get('kind') == 'DeclRefExpr' and node['referencedDecl'].get('id') in assigned and not _pointee(node):
         return assigned[node['referencedDecl']['id']]
     if node.get('kind') == 'UnaryOperator' and node.get('opcode') == '&' and node.get('inner'):
         t = node['inner'][0].get('type', {})
         q = _qual(t)
-        return q if q.startswith(('struct ', 'union ')) and not q.endswith(']') else None
+        return q if q.startswith(RECORD_KINDS) and not q.endswith(']') else None
     t = node.get('type', {})
     q = _qual(t)
-    if q.endswith(' *') and q.startswith(('struct ', 'union ')):
+    if q.endswith(' *') and q.startswith(RECORD_KINDS):
         return q[:-2]
     return None
 
@@ -233,14 +282,18 @@ def _constant(node):
 def byte_offsets(rel, flags):
     """[(line, record, offset)]: constant byte offsets applied to struct
     pointers (`(u8 *)p + N`, `((u8 *)p)[N]`), read from clang's AST."""
+    compiler, source = compiler_input(rel, flags, build.TARGET)
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
-        cmd = [build.ZIG, 'cc', *build.COMMON_FLAGS, *flags, '-fsyntax-only', '-Xclang', '-ast-dump=json',
-               build.resolve_source(rel)]
+        cmd = [*compiler, *flags, '-fsyntax-only', '-Xclang', '-ast-dump=json', source]
+        cpp_owner = native_cpp_overlays.owner(flags)
+        if cpp_owner:
+            cmd += ['-Xclang', '-ast-dump-filter=mp6_rel_' + cpp_owner]
         cmd = build.transport_long_defines(cmd, str(Path(temporary) / 'unit.o'))
         out = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if not out.stdout.lstrip().startswith('{'):
         return []
     main = os.path.basename(build.resolve_source(rel))
+    cpp = native_cpp_overlays.owner(flags) is not None
     found = []
     state = {'file': None, 'line': None}
 
@@ -269,7 +322,7 @@ def byte_offsets(rel, flags):
                 (kind == 'ArraySubscriptExpr' or value.get('opcode') == '+'):
             base, index = value['inner']
             base = _strip(base)
-            if base.get('kind') == 'CStyleCastExpr' and base.get('type', {}).get('qualType') in BYTE_TYPES:
+            if base.get('kind') in CAST_KINDS and base.get('type', {}).get('qualType') in BYTE_TYPES:
                 record = _record_of(base['inner'][0], assigned) if base.get('inner') else None
                 offset = _constant(index)
                 if record and offset is not None:
@@ -277,13 +330,16 @@ def byte_offsets(rel, flags):
         for key, child in value.items():
             if key == 'range' and candidate:
                 walk(child.get('begin', {}))
-                if state['file'] is None or os.path.basename(state['file']) == main:
+                file = (state['file'] or '').replace('\\', '/')
+                if state['file'] is None or os.path.basename(file) == main or \
+                        (cpp and '/include/REL/' in file):
                     found.append((state['line'], candidate[0], candidate[1]))
                 walk(child.get('end', {}))
                 continue
             walk(child)
 
-    ast = json.loads(out.stdout)
+    ast = (native_cpp_overlays.namespace_ast(out.stdout, f'mp6_rel_{cpp_owner}')
+           if cpp_owner else json.loads(out.stdout))
     _TYPEDEFS.map = _typedefs(ast)
     assigned = _assigned_records(ast)
     walk(ast)
@@ -305,7 +361,9 @@ def collect(jobs, only=()):
     targets = [t for t in NATIVE_TARGETS if t != ANDROID or android]
     if not android:
         print('[note] no NDK or Android build tree: checking the Windows layout only')
-    units = [u for u in sources() if not only or any(o in u[0] for o in only)]
+    units = [u for u in sources() if not only or any(
+        o in u[0] or native_cpp_overlays.prefix(o) == native_cpp_overlays.owner(u[1])
+        for o in only)]
 
     def layouts(unit):
         rel, flags = unit
@@ -319,8 +377,9 @@ def collect(jobs, only=()):
     by_target = {target: {} for target in targets}
     failures, offsets = [], []
     with ThreadPoolExecutor(jobs) as pool:
-        scanned = [u for u in units if BYTE_CAST.search(Path(build.resolve_source(u[0])).read_text(
-            encoding='utf-8', errors='replace'))]
+        scanned = [u for u in units if native_cpp_overlays.owner(u[1]) is not None or
+                   BYTE_CAST.search(Path(build.resolve_source(u[0])).read_text(
+                       encoding='utf-8', errors='replace'))]
         for unit, found in zip(scanned, pool.map(lambda u: byte_offsets(*u), scanned)):
             offsets += [(unit[0], line, record, offset) for line, record, offset in found]
         for rel, l32, natives, errors in pool.map(layouts, units):
@@ -375,9 +434,17 @@ PAD = re.compile(r'^(u8|s8|char|unsigned char|signed char|uint8_t|int8_t)\[\d+\]
 
 def module_of(rec):
     """REL module directory; shared game code pairs only within one file."""
+    cpp = cpp_module_of(rec)
+    if cpp:
+        return cpp
     unit = sorted(rec['units'])[0]
     parts = unit.split('/')
     return parts[2] if len(parts) > 3 and parts[1] == 'REL' else unit
+
+
+def cpp_module_of(rec):
+    match = re.match(r'(?:struct|union|class) mp6_rel_(\w+)::', rec['name'])
+    return match.group(1) if match else None
 
 
 def is_pointer(ftype):
@@ -464,6 +531,49 @@ def pad_view_pairs(records):
     return pairs
 
 
+# An anonymous C record's identity includes its declaration file. Do not use
+# an absolute build output path or a line number as an identity.
+ANONYMOUS_REL_RECORD = re.compile(
+    r'^struct \((?:unnamed|anonymous) at (?:.*/)?((?:src|include)/REL/[^:]+):\d+:\d+\)$'
+)
+
+# These pairs have distinct storage owners and distinguishing typed fields.
+DISTINCT_TYPED_OWNER_PAIRS = (
+    # The HSF loader allocates attributes and materials as separate tables.
+    frozenset((('struct HsfAttribute_s', 'bitmap', 'pointer'),
+               ('struct HsfMaterial_s', 'attr', 'pointer'))),
+    # The ground quad owns its draw model. The emitter owns a separate particle
+    # model whose particle work points back to the emitter.
+    frozenset((('struct mp6_rel_m610::GroundSprite', 'animation', 'pointer'),
+               ('struct mp6_rel_m610::ParticleEmitterState', 'hookData', 'pointer'))),
+    # m620 stores arena bounds in lbl_1_bss_338 (secondary registration state
+    # 11). The overlaid actor view operates on separate live registrations.
+    frozenset((('struct M620CollisionActor_s', 'collisionCallback', 'pointer'),
+               ('struct M620MotionSettings_s', 'direction', 'int'))),
+    # m666's selection/timer state at lbl_1_bss_DF0 and obstacle array at
+    # lbl_1_bss_604 are separate globals.
+    frozenset((('src/REL/m666dll/scene.c', 'secondaryActor', 'pointer'),
+               ('include/REL/m666dll/state.h', 'microphonePlayerWon', 'short'))),
+    # m679's controller (an anonymous record in maze.c) and its player array
+    # are separate BSS allocations, not alternate views: the player array ends
+    # at the controller's original BSS address (0x7E6C). Each player points to
+    # the controller through `owner`; OMOBJ.data only points to players.
+    frozenset((('src/REL/m679dll/maze.c', 'player', 'pointer'),
+               ('struct M679PlayerWork_s', 'owner', 'pointer'))),
+)
+
+
+def record_identity(name):
+    source = ANONYMOUS_REL_RECORD.fullmatch(name.replace('\\', '/'))
+    return source.group(1) if source else name
+
+
+def distinct_typed_owners(a, b):
+    fields = {(record_identity(rec['name']), name, canonical(field_type)) for rec in (a, b)
+              for name, field_type, _, _ in rec['fields']}
+    return any(pair <= fields for pair in DISTINCT_TYPED_OWNER_PAIRS)
+
+
 def mismatches(records):
     """[(view, owner, field, off32, view off64, owner field, owner off64)]"""
     by_lead = defaultdict(list)
@@ -478,6 +588,11 @@ def mismatches(records):
                     pairs.add((a, b))
     found = []
     for a, b in sorted(pairs):
+        cpp_a, cpp_b = cpp_module_of(records[a]), cpp_module_of(records[b])
+        if cpp_a and cpp_b and cpp_a != cpp_b:
+            continue  # separately linked REL classes cannot be alternate object views
+        if distinct_typed_owners(records[a], records[b]):
+            continue
         fa, fb = records[a]['fields'], records[b]['fields']
         shared = shared_prefix(fa, fb)
         at_b = {f[2]: f for f in fb[shared:] if not PAD.match(f[1])}
@@ -519,7 +634,7 @@ def main():
           f'({len(moved)} moved), {len(failures)} unit(s) failed to compile')
     if args.json:
         Path(args.json).write_text(json.dumps({'mismatches': found, 'moved': moved}, indent=1), encoding='utf-8')
-    return 1 if found or moved else 0
+    return 1 if found or moved or failures else 0
 
 
 if __name__ == '__main__':

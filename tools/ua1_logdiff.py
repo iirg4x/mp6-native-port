@@ -2,8 +2,8 @@
 """ua1_logdiff.py -- game-flow log comparison: proves a Windows headless
 600-tick boot log and the Android device log describe the IDENTICAL game
 flow, by normalizing exactly the platform-legitimate representation
-differences and byte-comparing the rest. Used by the Windows headless gate
-and tools/gate_android.py's device-smoke tier (docs/TESTING.md).
+differences and byte-comparing the rest. Used by the headless log gate
+(docs/TESTING.md).
 
 The acceptance criterion: every GAME-FLOW line -- everything
 the game itself prints (objman/process/dvd/boot-sequence/[SDK]/[HEAPTRACE]/

@@ -1,0 +1,18 @@
+--- a/src/REL/m623DLL/item_effects.cpp
++++ b/src/REL/m623DLL/item_effects.cpp
+@@ -95,1 +94,0 @@
+-    std::printf("TYPE %d\n", type);
+@@ -102,1 +100,0 @@
+-        std::printf("coin %f %f %f\n", position.x, position.y, position.z);
+@@ -111,1 +108,0 @@
+-        std::printf("dollar %f %f %f\n", position.x, position.y, position.z);
+@@ -120,1 +116,0 @@
+-        std::printf("togezo %f %f %f\n", position.x, position.y, position.z);
+@@ -177,1 +173,1 @@
+-    std::vector<PlaneRecord> results;
++    PlaneList results;
+@@ -551,0 +548,1 @@
++            GXEnd();
+@@ -557,1 +554,1 @@
+-Point3d lbl_1_bss_4DC[33];
++Point3d lbl_1_bss_4DC[33] = {};

@@ -1,0 +1,12 @@
+--- a/include/REL/m622DLL/score_display_owner.h
++++ b/include/REL/m622DLL/score_display_owner.h
+@@ -8 +8,3 @@
+-struct MgScore_s;
++extern "C" {
++#include "game/mg/score.h"
++}
+@@ -13 +15 @@
+-    struct MgScore_s *score;
++    MGSCORE *score;
+@@ -21,0 +24 @@
++    MP6_REL_ALLOCATORS

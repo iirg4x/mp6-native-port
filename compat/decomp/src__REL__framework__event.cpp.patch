@@ -1,0 +1,20 @@
+--- a/src/REL/framework/event.cpp
++++ b/src/REL/framework/event.cpp
+@@ -92,1 +92,1 @@
+-typedef std::priority_queue<EventEntry> EventQueue;
++typedef RelPriorityQueue<EventEntry> EventQueue;
+@@ -95,1 +95,1 @@
+-typedef std::set<EventCallback *> EventReceivers;
++typedef RelSet<EventCallback *> EventReceivers;
+@@ -101,1 +101,2 @@
+-struct CEventBroadcaster : std::map<int, EventReceivers> {
++struct CEventBroadcaster : RelMap<int, EventReceivers> {
++    MP6_REL_ALLOCATORS
+@@ -196,1 +196,0 @@
+-    std::printf("CEventBroadcaster::WARNING\nlistener not found in ch.%d\n", packet.channel);
+@@ -239,1 +239,1 @@
+-void sendEvent(int channel, unsigned long value, void *context, float delay)
++void sendEvent(int channel, u32 value, void *context, float delay)
+@@ -249,1 +249,1 @@
+-void sendEvent(int channel, unsigned long value, float delay)
++void sendEvent(int channel, u32 value, float delay)

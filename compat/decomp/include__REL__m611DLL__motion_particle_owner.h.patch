@@ -1,0 +1,4 @@
+--- a/include/REL/m611DLL/motion_particle_owner.h
++++ b/include/REL/m611DLL/motion_particle_owner.h
+@@ -20,0 +21 @@
++    MP6_REL_ALLOCATORS

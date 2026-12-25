@@ -20,8 +20,8 @@ const API_LATEST = `https://api.github.com/repos/${OWNER}/${REPO}/releases/lates
 export const RELEASES_PAGE = `https://github.com/${OWNER}/${REPO}/releases/latest`;
 
 const ASSET_PATTERNS = {
-    win: /win.*\.zip$|\.zip$/i,
-    android: /\.apk$/i,
+    win: /-win-x64\.zip$/i,
+    android: /-android-arm64\.apk$/i,
 };
 
 function pickAsset(assets, platform) {

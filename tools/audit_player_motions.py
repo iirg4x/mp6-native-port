@@ -72,11 +72,11 @@ def inventory(patched=True):
     records = []
     source_root = Path(build.DECOMP)
     for path in sorted((source_root / 'src').rglob('*.c')):
-        source = path.read_text(encoding='utf-8')
+        source = path.read_text(encoding='utf-8', errors='surrogateescape')
         relative = path.relative_to(source_root)
-        patch = ROOT / 'compat/decomp' / (relative.as_posix() + '.patch')
+        patch = ROOT / 'compat/decomp' / (relative.as_posix().replace('/', '__') + '.patch')
         if patched and patch.exists():
-            source = apply_patches.apply_unified_diff(source, patch.read_text(encoding='utf-8'))
+            source = apply_patches.apply_unified_diff(source, patch.read_text(encoding='utf-8', errors='surrogateescape'))
         for call in calls(source):
             records.append({'file': relative.as_posix(), **call})
     return records

@@ -1,0 +1,15 @@
+--- a/include/REL/m610DLL/playing_piece.h
++++ b/include/REL/m610DLL/playing_piece.h
+@@ -13,0 +14,6 @@
++
++struct PiecePlayerInfo : PlayerInfo
++{
++    MP6_REL_ALLOCATORS
++    explicit PiecePlayerInfo(int playerNo) : PlayerInfo(playerNo) {}
++};
+@@ -39 +45 @@
+-    OwnedPointer<PlayerInfo> player;
++    OwnedPointer<PiecePlayerInfo> player;
+@@ -52 +58 @@
+-                PlayerInfo *player, ParticleEmitterState *child);
++                PiecePlayerInfo *player, ParticleEmitterState *child);

@@ -1,0 +1,9 @@
+--- a/include/REL/m672DLL/player.h
++++ b/include/REL/m672DLL/player.h
+@@ -32,0 +33 @@
++    MP6_REL_ALLOCATORS
+@@ -85,2 +86,2 @@
+-    std::vector<s16> motionIds;
+-    std::vector<VectorElement> materialColors;
++    RelVector<s16> motionIds;
++    RelVector<VectorElement> materialColors;

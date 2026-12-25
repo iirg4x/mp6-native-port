@@ -1,0 +1,25 @@
+--- a/src/REL/mikeactdll/stage_setup.c
++++ b/src/REL/mikeactdll/stage_setup.c
+@@ -25 +25 @@
+-#include "include/game/gamework.h"
++#include "game/gamework.h"
+@@ -107 +107 @@
+-        return;
++        return 0;
+@@ -110 +110 @@
+-        return;
++        return 0;
+@@ -137 +137 @@
+-        return;
++        return 0;
+@@ -140 +140 @@
+-        return;
++        return 0;
+@@ -144 +144 @@
+-        return;
++        return 0;
+@@ -181 +181 @@
+-        return;
++        return 0;
+@@ -225,0 +226 @@
++    return 0;

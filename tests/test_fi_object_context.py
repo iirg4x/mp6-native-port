@@ -15,12 +15,13 @@ import tempfile
 import unittest
 
 from tools import build
+from tests.build_profiles import PROFILES, compiler_flags
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_SOURCE = ROOT / "src" / "hsf" / "mp6_fi_model.c"
 MODEL_HEADER = ROOT / "include" / "mp6_fi_model.h"
-HSF_PATCH = ROOT / "compat" / "decomp" / "src" / "game" / "hsfdraw.c.patch"
+HSF_PATCH = ROOT / "compat" / "decomp" / "src__game__hsfdraw.c.patch"
 FOLIAGE_HEADER = ROOT / "include" / "mp6_ao_foliage_draw.h"
 
 
@@ -36,6 +37,7 @@ STUB_HU3D_H = r"""
 #define HU3D_CAM_MAX 4
 #define HU3D_LAYER_HOOK_MAX 2
 #define HU3D_ATTR_HOOKFUNC (1u << 4)
+#define HSF_OBJ_MESH 2
 
 typedef struct { float x, y, z; } Vec;
 typedef struct { float time, speed, start, end; } Hu3dMotWork;
@@ -46,17 +48,26 @@ typedef struct {
     Vec pos, up, target;
 } HU3D_CAMERA;
 typedef struct HSF_OBJECT_s {
+    int type;
     uint32_t marker[4];
+    const char *name;
 } HSF_OBJECT;
 typedef struct HSF_DATA_s {
     HSF_OBJECT *object;
     int objectNum;
+    int cenvNum;
+    int bitmapNum;
 } HSF_DATA;
 typedef struct HU3D_MODEL_s {
     uint32_t tick;
     uint32_t attr;
     Hu3dMotWork motWork, motOvlWork, motShiftWork, motShapeWork;
     HSF_DATA *hsf;
+    void (*timingHook)(void);
+    void (*hookFunc)(void);
+    void *hookData;
+    int layerNo;
+    void (*matHook)(void);
     Vec pos, rot, scale;
 } HU3D_MODEL;
 
@@ -74,6 +85,9 @@ FIXTURE_C = r"""
 
 #include "game/hu3d.h"
 #include "mp6_fi_model.h"
+
+void mp6_rt_flush(void) {}
+
 
 static HU3D_MODEL g_models[HU3D_MODEL_MAX];
 static HU3D_CAMERA g_cameras[HU3D_CAM_MAX];
@@ -183,8 +197,10 @@ static void test_invalid_hint_is_a_consumed_invalid_load(void) {
 
 static void test_context_boundaries_and_unknown_shadow(void) {
     begin_visible();
+    assert(mp6_fi_capture_root_model() == 3);
     mp6_fi_capture_object_matrix(3, 0);
     mp6_fi_capture_model_end();
+    assert(mp6_fi_capture_root_model() == -1);
     next_expect(0, 0, 0, 0, 0, NULL);
 
     begin_visible();
@@ -236,7 +252,9 @@ static void test_deferred_and_auxiliary_namespaces(void) {
     mp6_fi_capture_defer_reset();
     mp6_fi_capture_defer_push(0);
     mp6_fi_capture_defer_push(1);
+    mp6_fi_capture_model_end();
     mp6_fi_capture_defer_begin(0);
+    assert(mp6_fi_capture_root_model() == 3);
     next_expect(1, 2, 3, 0u, 0, NULL);
     mp6_fi_capture_defer_begin(1);
     next_expect(1, 2, 3, 1u, 0, NULL);
@@ -254,6 +272,40 @@ static void test_deferred_and_auxiliary_namespaces(void) {
     next_expect(0, 0, 0, 0, 0, NULL);
 }
 
+static void character_timing(void) {}
+
+/* The answer is the one recorded when a tick is sealed (mp6_fi_model_snapshot),
+ * so each change below is followed by a seal. */
+static void test_skinned_turn_requires_live_authored_character_mesh(void) {
+    const uint32_t generation = mp6_fi_model_generation(3);
+    g_hsf.cenvNum = 1;
+    g_objects[1].type = HSF_OBJ_MESH;
+    mp6_fi_model_snapshot();
+    assert(!mp6_fi_model_skinned_turn(3, generation, 1));
+    g_models[3].timingHook = character_timing;
+    /* Not until the tick that made it a character is sealed. */
+    assert(!mp6_fi_model_skinned_turn(3, generation, 1));
+    mp6_fi_model_snapshot();
+    assert(mp6_fi_model_skinned_turn(3, generation, 1));
+    assert(!mp6_fi_model_skinned_turn(-1, generation, 1));
+    assert(!mp6_fi_model_skinned_turn(HU3D_MODEL_MAX, generation, 1));
+    assert(!mp6_fi_model_skinned_turn(3, 0, 1));
+    assert(!mp6_fi_model_skinned_turn(3, generation, 0));
+    assert(!mp6_fi_model_skinned_turn(3, generation, 3));
+    g_hsf.cenvNum = 0;
+    mp6_fi_model_snapshot();
+    assert(!mp6_fi_model_skinned_turn(3, generation, 1));
+    g_hsf.cenvNum = 1;
+    g_models[3].attr = HU3D_ATTR_HOOKFUNC;
+    mp6_fi_model_snapshot();
+    assert(!mp6_fi_model_skinned_turn(3, generation, 1));
+    g_models[3].attr = 0;
+    mp6_fi_model_identity_new(3);
+    mp6_fi_model_snapshot();
+    assert(!mp6_fi_model_skinned_turn(3, generation, 1));
+    assert(mp6_fi_model_skinned_turn(3, mp6_fi_model_generation(3), 1));
+}
+
 int main(void) {
     setup_model();
     test_object_index_bounds_and_alignment();
@@ -262,6 +314,7 @@ int main(void) {
     test_context_boundaries_and_unknown_shadow();
     test_generation_reuse_and_model_reset();
     test_deferred_and_auxiliary_namespaces();
+    test_skinned_turn_requires_live_authored_character_mesh();
     puts("FI object-context checks passed");
     return 0;
 }
@@ -282,7 +335,7 @@ class FiObjectContextTests(unittest.TestCase):
             # pulling in the unrelated engine/link surface.  This is the same
             # source-extraction pattern used by the camera-cache CPU test.
             start = source.index("typedef struct {\n    int valid;")
-            end = source.index("static int animlog_enabled(void)")
+            end = source.index("\n}", source.index("void mp6_fi_model_reset(")) + 2
             constants = source[source.index("#define FI_CAM_TRANSLATION_CUT"):start]
             context = source[start:end]
             # The CPU-deformed buffer registry needs the real HSF types; it
@@ -291,27 +344,31 @@ class FiObjectContextTests(unittest.TestCase):
             context = constants + context[:deformed] + context[context.index("void mp6_fi_model_reset"):]
             fixture.write_text(
                 "#include <math.h>\n"
+                "#include <stdio.h>\n"
                 "#include <stdlib.h>\n"
                 "#include <string.h>\n"
                 "#include \"game/hu3d.h\"\n"
+                "#include \"mp6_build.h\"\n"
                 "#include \"mp6_fi_model.h\"\n\n"
                 + context + "\n" + FIXTURE_C,
                 encoding="utf-8",
             )
             exe = directory / "fi-object-context-selftest.exe"
-            result = subprocess.run(
-                [build.ZIG, "cc", "-std=c11", "-O2", "-UNDEBUG",
-                 "-I" + str(directory), "-I" + str(ROOT / "include"),
-                 str(fixture), "-lm", "-o", str(exe)],
-                cwd=ROOT, capture_output=True, text=True, timeout=90,
-            )
-            self.assertEqual(result.returncode, 0,
-                             result.stdout + result.stderr)
-            result = subprocess.run([str(exe)], cwd=ROOT,
-                                    capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 0,
-                             result.stdout + result.stderr)
-            self.assertIn("FI object-context checks passed", result.stdout)
+            for developer in PROFILES:
+                with self.subTest(developer=developer):
+                    result = subprocess.run(
+                        [build.ZIG, "cc", "-std=c11", "-O2", "-UNDEBUG", *compiler_flags(developer),
+                         "-I" + str(directory), "-I" + str(ROOT / "include"),
+                         str(fixture), "-lm", "-o", str(exe)],
+                        cwd=ROOT, capture_output=True, text=True, timeout=90,
+                    )
+                    self.assertEqual(result.returncode, 0,
+                                     result.stdout + result.stderr)
+                    result = subprocess.run([str(exe)], cwd=ROOT,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0,
+                                     result.stdout + result.stderr)
+                    self.assertIn("FI object-context checks passed", result.stdout)
 
     def test_production_wiring_reserves_domains_and_validates_both_load_sites(self):
         header = MODEL_HEADER.read_text(encoding="utf-8")

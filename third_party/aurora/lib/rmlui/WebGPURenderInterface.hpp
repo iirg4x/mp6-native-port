@@ -121,6 +121,11 @@ private:
     bool valid = false;
   };
 
+  struct TextDraw {
+    Rml::CompiledGeometryHandle geometry;
+    Rml::Vector2f translation;
+  };
+
   static constexpr uint32_t UniformCacheCapacity = 8;
   static constexpr size_t PipelineCacheCapacity = 24;
   static constexpr size_t TextureBindGroupCacheCapacity = 32;
@@ -151,6 +156,7 @@ private:
 
   Rml::Vector2i m_windowSize{};
   Rml::Matrix4f m_translationMatrix = Rml::Matrix4f::Identity();
+  bool m_identityTransform = true;
   Rml::Rectanglei m_scissorRegion{};
 
   float m_gamma = 0.0f;
@@ -159,6 +165,39 @@ private:
   bool m_frameActive = false;
   bool m_passActive = false;
   bool m_frameRenderingStarted = false;
+  // [MP6] What this frame drew, in target pixels (DrawnBounds): the union of
+  // its geometry, or everything when something cannot be bounded (a
+  // transform, a filter, the scene as backdrop).
+  float m_drawnMin[2] = {0.f, 0.f};
+  float m_drawnMax[2] = {0.f, 0.f};
+  bool m_drawnAny = false;
+  bool m_drawnEverywhere = false;
+  void NoteDrawn(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation) noexcept;
+
+  // [MP6] The deferred frame (BeginDeferredFrame): its operations so far,
+  // their signature, and what BeginFrame is to be called with.
+  struct DeferredOp {
+    enum class Type : uint8_t { Geometry, Shader, ClipMask, EnableClipMask, EnableScissor, Scissor, Transform };
+    Type type;
+    bool flag = false;
+    Rml::ClipMaskOperation clipOperation{};
+    Rml::CompiledGeometryHandle geometry = 0;
+    Rml::CompiledShaderHandle shader = 0;
+    Rml::TextureHandle texture = 0;
+    Rml::Vector2f translation{};
+    Rml::Rectanglei region{};
+    Rml::Matrix4f matrix{};
+  };
+  bool m_deferring = false;
+  bool m_deferredVolatile = false; // something in it changes without the calls changing
+  uint64_t m_deferredSignature = 0;
+  std::vector<DeferredOp> m_deferred;
+  webgpu::TextureWithSampler m_deferredTarget, m_deferredSceneTarget;
+  BaseLayerContent m_deferredBase = BaseLayerContent::Transparent;
+  void Sign(uint64_t value) noexcept;
+  void SignBytes(const void* data, size_t size) noexcept;
+  // Starts the frame for real and draws what was listed; drawing goes on directly.
+  void PromoteDeferredFrame();
   uint32_t m_stencilRef = 0;
   uint64_t m_deviceGeneration = 0;
   uintptr_t m_deviceIdentity = 0;
@@ -172,6 +211,15 @@ private:
   size_t m_textureBindGroupCacheNext = 0;
   gfx::BindGroupRef m_uniformBindGroupRef = 0;
   gfx::BindGroupRef m_transformPaletteBindGroupRef = 0;
+  std::vector<TextDraw> m_textDraws;
+  std::vector<Rml::Vertex> m_textBatchVertices;
+  std::vector<uint32_t> m_textBatchIndices;
+  size_t m_textVertexCount = 0;
+  size_t m_textIndexCount = 0;
+  Rml::TextureHandle m_textTexture = 0;
+  gfx::PipelineRef m_textPipeline = 0;
+
+  void FlushTextBatch();
 
   gfx::Range SetupRenderState(const Rml::Vector2f& translation, bool opaqueScene = false, float maskMode = 0.f);
   void ResetUniformCache() noexcept;
@@ -245,6 +293,17 @@ public:
   void BeginFrame(const webgpu::TextureWithSampler& target, const webgpu::TextureWithSampler& scene_target,
                   BaseLayerContent baseLayerContent);
   bool EndFrame();
+  // [MP6] A frame that is rendered only if it differs from the last one.
+  // Between these two calls the simple operations are listed, not drawn.
+  // FinishDeferredFrame(reusable, signature): `signature` is the last
+  // rendered frame's on entry (when `reusable`) and this frame's on return.
+  enum class FrameOutcome { Empty, Rendered, Unchanged };
+  void BeginDeferredFrame(const webgpu::TextureWithSampler& target, const webgpu::TextureWithSampler& scene_target,
+                          BaseLayerContent baseLayerContent);
+  FrameOutcome FinishDeferredFrame(bool reusable, uint64_t& signature);
+  // [MP6] The rectangle the last frame drew in (x, y, width, height in target
+  // pixels, clamped to the target); false when it may have drawn anywhere.
+  bool DrawnBounds(uint32_t out[4]) const noexcept;
   void SetWindowSize(const Rml::Vector2i& window_size) { m_windowSize = window_size; }
   void SetRenderTargetFormat(wgpu::TextureFormat render_target_format) {
     if (m_renderTargetFormat != render_target_format) {

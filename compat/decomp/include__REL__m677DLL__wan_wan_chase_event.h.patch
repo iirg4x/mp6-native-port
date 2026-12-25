@@ -1,0 +1,8 @@
+--- a/include/REL/m677DLL/wan_wan_chase_event.h
++++ b/include/REL/m677DLL/wan_wan_chase_event.h
+@@ -24 +24 @@
+-    std::vector<Vec> route;
++    RelVector<Vec> route;
+@@ -26 +26 @@
+-    std::vector<Vec> unk20; // No code names this field.
++    RelVector<Vec> unk20; // No code names this field.

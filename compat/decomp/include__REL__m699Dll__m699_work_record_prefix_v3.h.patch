@@ -1,0 +1,5 @@
+--- a/include/REL/m699Dll/m699_work_record_prefix_v3.h
++++ b/include/REL/m699Dll/m699_work_record_prefix_v3.h
+@@ -75 +75 @@
+-    s32 (*callback)(struct M699MotionCallbackView *motion, struct M699MotionEventView *event);
++    s32 (*callback)(void *motion, void *event);

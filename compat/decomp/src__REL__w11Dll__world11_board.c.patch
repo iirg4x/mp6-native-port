@@ -1,0 +1,11 @@
+--- a/src/REL/w11Dll/world11_board.c
++++ b/src/REL/w11Dll/world11_board.c
+@@ -0,0 +1 @@
++#include "mp6_board.h"
+@@ -265 +266 @@
+-    mbWinInsertMesSet(windowId, (u32)"4", 1);
++    mp6_board_window_insert_text(windowId, "4", 1);
+@@ -642,0 +644,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

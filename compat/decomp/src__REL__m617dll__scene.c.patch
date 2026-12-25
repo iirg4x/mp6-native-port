@@ -1,0 +1,23 @@
+--- a/src/REL/m617dll/scene.c
++++ b/src/REL/m617dll/scene.c
+@@ -2,0 +3,2 @@
++#include <stdio.h>
++#include "game/frand.h"
+@@ -211,1 +213,1 @@
+-    actorParam.correctHook = (void (*)(MGACTOR *, int))fn_1_788C;
++    actorParam.correctHook = (MGACTOR_CORRECT_HOOK)fn_1_788C;
+@@ -267,1 +269,1 @@
+-s16 fn_1_A3BC() {
++s16 fn_1_A3BC(void) {
+@@ -277,1 +279,1 @@
+-s16 fn_1_A3FC() {
++s16 fn_1_A3FC(void) {
+@@ -629,1 +630,0 @@
+-    printf("pattern %d rot%d\n", layout, (s16)rotation);
+@@ -656,3 +656,0 @@
+-    for (outerIndex = 0; outerIndex < 9; outerIndex++)
+-        printf("%d ", selectedNodes[outerIndex]);
+-    printf("\n");
+@@ -947,1 +945,1 @@
+-s32 fn_1_16990(void *, s16);
++s16 fn_1_16990(M617PlayerStateData *participant, s16 advanceAfterChase);

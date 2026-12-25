@@ -1,0 +1,4 @@
+--- a/include/REL/m623DLL/circle_entry.h
++++ b/include/REL/m623DLL/circle_entry.h
+@@ -6,0 +7 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,23 @@
+--- a/src/REL/m603DLL/singleton_lifetime.cpp
++++ b/src/REL/m603DLL/singleton_lifetime.cpp
+@@ -18,0 +19,3 @@
++#include "mp6_widescreen.h"
++
++
+@@ -87,1 +89,0 @@
+-            printf("Create %d\n", cameraIndex);
+@@ -104,0 +107,4 @@
++        /* PC: these are the players' gameplay views. A wider view would show
++         * Goombas a 4:3 player cannot see, so they keep the 4:3 framing and
++         * the four panes sit centred as one 4:3 block. */
++        mp6_widescreen_camera_native_centered(viewportCameraBits[cameraIndex], 1);
+@@ -418,0 +425,2 @@
++    /* PC: the opening and results shots are full-screen views, wide again. */
++    mp6_widescreen_camera_native_centered(1, 0);
+@@ -653,5 +661,1 @@
+-    Vec projected;
+-
+-    Hu3D3Dto2D(position, (s16)viewportCameraBits[index], &projected);
+-    printf("center %f\n", projected.x);
+-}
++}

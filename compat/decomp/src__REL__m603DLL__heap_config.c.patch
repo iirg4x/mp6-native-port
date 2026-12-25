@@ -1,0 +1,5 @@
+--- a/src/REL/m603DLL/heap_config.c
++++ b/src/REL/m603DLL/heap_config.c
+@@ -5 +5 @@
+-const s32 heapSize = 0xC0000;
++extern const s32 heapSize = 0xC0000;

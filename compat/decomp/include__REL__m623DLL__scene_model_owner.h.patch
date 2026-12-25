@@ -1,0 +1,4 @@
+--- a/include/REL/m623DLL/scene_model_owner.h
++++ b/include/REL/m623DLL/scene_model_owner.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS

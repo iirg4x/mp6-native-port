@@ -1,0 +1,40 @@
+--- a/src/board/player.c
++++ b/src/board/player.c
+@@ -1,0 +2 @@
++#include "mp6_diag.h" /* MP6_TEST_CAPSULE_SWEEP */
+@@ -32,0 +34 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -167,0 +170 @@
++#ifdef __MWERKS__
+@@ -182,0 +186,5 @@
++#else
++    dstP->x = srcP->x * scaleP->x;
++    dstP->y = srcP->y * scaleP->y;
++    dstP->z = srcP->z * scaleP->z;
++#endif
+@@ -653,0 +662,9 @@
++    { /* MP6_TEST_CAPSULE_SWEEP (src/diag/test_capsule_sweep.c): hold the swept capsule. */
++        const int mp6SweepCapsule = mp6_test_capsule_sweep_pick(playerNo, GwSystem.turnNo);
++        if (mp6SweepCapsule >= 0 && GwPlayer[playerNo].comF && GwPlayer[playerNo].capsuleUse == -1) {
++            while (mbPlayerCapsuleNumGet(playerNo) > 0) {
++                mbPlayerCapsuleRemove(playerNo, 0);
++            }
++            mbPlayerCapsuleAdd(playerNo, mp6SweepCapsule);
++        }
++    }
+@@ -1060,0 +1078,6 @@
++    /* [MP6] Quick Party: walking, jumping and climbing between spaces take
++     * 1/scale as many frames, and the run animation keeps pace with them. */
++    if (mp6_quick_play_scale_ticks(maxTime) != maxTime && maxTime > 0) {
++        motSpeed *= (float)maxTime / (float)mp6_quick_play_scale_ticks(maxTime);
++        maxTime = (s16)mp6_quick_play_scale_ticks(maxTime);
++    }
+@@ -1208,0 +1232,2 @@
++    /* [MP6] Quick Party: board turns-on-the-spot run at the board time scale. */
++    maxTime = (s16)mp6_quick_play_scale_ticks(maxTime);
+@@ -2455,0 +2481,2 @@
++            /* omDelObjEx frees a non-null payload a second time. */
++            objP->data = NULL;
+@@ -2996,0 +3024,2 @@
++            /* Keep the original release order and relinquish ownership. */
++            objP->data = NULL;

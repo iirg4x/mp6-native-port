@@ -1,0 +1,4 @@
+--- a/src/REL/m677DLL/togezoh_falls_event.cpp
++++ b/src/REL/m677DLL/togezoh_falls_event.cpp
+@@ -19,0 +20 @@
++    MP6_REL_ALLOCATORS

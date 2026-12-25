@@ -61,22 +61,24 @@ class StorybookSemanticAnimationTests(unittest.TestCase):
         self.assertIn("mLayer==Layer::Night&&tile.uv.x==0.f", view)
         self.assertIn("if(oppositeSolidMargin)continue;", view)
 
-    def test_invisible_native_footer_does_not_generate_a_blur_texture(self):
+    def test_only_native_painter_draws_the_footer_and_no_document_effects(self):
         css = (ROOT / "res/rml/settings.rcss").read_text(encoding="utf-8")
-        self.assertIn("#window.native-storybook settings-footer { box-shadow: none; }", css)
-        self.assertIn("#window.native-storybook settings-footer * { opacity: 0; pointer-events: none; }", css)
+        self.assertNotIn("settings-footer", css)
+        shell = css.split("window.party-settings {", 1)[1].split("}", 1)[0]
+        for effect in ("backdrop-filter", "filter", "box-shadow", "transform", "transition"):
+            self.assertIn(f"{effect}: none;", shell)
+        self.assertIn("background-color: transparent;", shell)
 
     def test_hidden_startup_layout_uses_the_runtime_font_size(self):
-        source = (ROOT / "src/gx/ui/settings.cpp").read_text(encoding="utf-8")
-        start = source.index("void SettingsWindow::preload_resources()")
-        end = source.index("SettingsWindow::SettingsWindow(", start)
-        preload = source[start:end]
+        source = (ROOT / "src/gx/ui/settings_window.cpp").read_text(encoding="utf-8")
+        preload = (ROOT / "src/gx/ui/settings_preload.cpp").read_text(encoding="utf-8")
+        start = source.index("SettingsWindow::SettingsWindow(")
         self.assertIn("aurora::window::get_window_size()", preload)
         self.assertIn("context->SetDimensions(originalDimensions)", preload)
         self.assertLess(preload.index("native_fb_width"), preload.index("StorybookView::preload_resources"))
-        constructor = source[end:source.index("void SettingsWindow::build_shell()", end)]
-        self.assertIn("mFontPixels=settings_font_pixels(", constructor)
-        self.assertLess(constructor.index("mFontPixels=settings_font_pixels("), constructor.index("build_shell();"))
+        constructor = source[start:source.index("void SettingsWindow::build_shell()", start)]
+        self.assertLess(constructor.index("update_layout();"), constructor.index("build_shell();"))
+        self.assertIn('mRoot->SetProperty("font-size",', source)
         self.assertIn("warmup.mDocument->UpdateDocument();", preload)
         self.assertLess(preload.index("warmup.mDocument->UpdateDocument();"),
                         preload.index("context->Update();"))
@@ -85,7 +87,7 @@ class StorybookSemanticAnimationTests(unittest.TestCase):
             self.assertNotIn(forbidden, preload)
 
     def test_live_preview_has_only_one_layout_owner(self):
-        source = (ROOT / "src/gx/ui/settings.cpp").read_text(encoding="utf-8")
+        source = (ROOT / "src/gx/ui/settings_window.cpp").read_text(encoding="utf-8")
         header = (ROOT / "src/gx/ui/settings.hpp").read_text(encoding="utf-8")
         view = compact_source((ROOT / "src/gx/ui/storybook_view.hpp").read_text(encoding="utf-8"))
         # The obsolete display:none preview always measures zero. Retrying
@@ -98,36 +100,19 @@ class StorybookSemanticAnimationTests(unittest.TestCase):
         self.assertIn("++mPhotoRevision", view)
         self.assertIn("mp6scene://live", view)
 
-    def test_native_hidden_branches_disable_only_legacy_motion(self):
+    def test_hidden_controls_support_focus_without_painting_or_animating(self):
         css = (ROOT / "res/rml/settings.rcss").read_text(encoding="utf-8")
-        start = css.index("#window.native-storybook story-backdrop,")
-        end = css.index(".native-storybook content pane.settings-detail", start)
-        suppression = css[start:end]
-
-        for selector in (
-            "story-backdrop",
-            "story-book",
-            "story-decoration",
-            "story-cast",
-            "chapter-heading",
-            ".chapter-emblem",
-            "story-preview",
-            "controller-guide",
-            "settings-guide",
-            "tab-bar",
-            "settings-footer",
-            "content pane.settings-list",
-        ):
-            self.assertIn(f"#window.native-storybook {selector}", suppression)
-
-        self.assertRegex(
-            suppression,
-            r"\{\s*animation:\s*none;\s*transition:\s*none;\s*\}",
-        )
-        # Native rendering and the DOM-rendered detail pane retain their own
-        # motion semantics; neither is covered by the suppression selector.
-        self.assertNotIn("storybook-view", suppression)
-        self.assertNotIn("pane.settings-detail", suppression)
+        start = css.index("#window.native-storybook tab-bar,")
+        selectors, rules = css[start:].split("}", 1)[0].split("{")
+        for element in ("tab-bar", "content"):
+            self.assertIn(f"#window.native-storybook {element}", selectors)
+            self.assertIn(f"#window.native-storybook {element} *", selectors)
+        self.assertNotIn("storybook-view", selectors)
+        self.assertNotIn("display: none", rules)
+        self.assertIn("opacity: 0;", rules)
+        for prop in ("pointer-events", "animation", "transition", "filter", "box-shadow", "transform"):
+            self.assertIn(f"{prop}: none;", rules)
+        self.assertNotIn("pane.settings-detail", css)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,4 @@
+--- a/include/REL/m671DLL/particle_owner.h
++++ b/include/REL/m671DLL/particle_owner.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,6 @@
+--- a/include/REL/game_gravity.h
++++ b/include/REL/game_gravity.h
+@@ -7 +7,2 @@
+-static float gravityPerFrame = (1.0 / 60.0) * ((1.0 / 60.0) * gravityAcceleration);
++/* Use the initial acceleration value so both mutable defaults are initialized before REL reset. */
++static float gravityPerFrame = (1.0 / 60.0) * ((1.0 / 60.0) * 980.665f);

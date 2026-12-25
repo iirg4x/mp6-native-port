@@ -1,0 +1,224 @@
+--- a/src/REL/bootDll/opening.c
++++ b/src/REL/bootDll/opening.c
+@@ -17,0 +18,2 @@
++#include "mp6_widescreen.h" /* widescreen support */
++#include "mp6_ambient_occlusion.h" /* authored page artwork is not scene geometry */
+@@ -139 +141,35 @@
+-static void EventCreate(void (*callback)(void), s32 eventArg0, s32 eventArg1);
++/* Keep native pointers and dispatch each event with its declared signature. */
++typedef struct {
++    enum { OPEN_ONCE, OPEN_TIMED, OPEN_PAIR, OPEN_FOCUS } kind;
++    union {
++        void (*once)(void);
++        void (*timed)(u32);
++        void (*pair)(s32, s32);
++        void (*focus)(u32, s32);
++    } call;
++    s32 first, second;
++} OpeningEvent;
++
++static void EventCreate(OpeningEvent event);
++
++static void EventOnce(void (*callback)(void))
++{
++    EventCreate((OpeningEvent){ .kind = OPEN_ONCE, .call.once = callback });
++}
++
++static void EventTimed(void (*callback)(u32), u32 frames)
++{
++    EventCreate((OpeningEvent){ .kind = OPEN_TIMED, .call.timed = callback, .first = (s32)frames });
++}
++
++static void EventPair(void (*callback)(s32, s32), s32 first, s32 second)
++{
++    EventCreate((OpeningEvent){ .kind = OPEN_PAIR, .call.pair = callback, .first = first, .second = second });
++}
++
++static void EventFocus(void (*callback)(u32, s32), u32 selector, s32 frames)
++{
++    EventCreate((OpeningEvent){ .kind = OPEN_FOCUS, .call.focus = callback,
++                                .first = (s32)selector, .second = frames });
++}
++
+@@ -167,0 +204 @@
++    mp6_widescreen_extrude_model(OpeningMdlId[0]);
+@@ -400,5 +437,5 @@
+-    EventCreate(OpeningBgUpdate, 0, 0);
+-    EventCreate((void (*)(void))RotateGuide, 1050, 0);
+-    EventCreate((void (*)(void))CharWaitEvent, 990, 0);
+-    EventCreate((void (*)(void))BlinkGuide, 1010, 0);
+-    EventCreate(ObjStarExec, 0, 0);
++    EventOnce(OpeningBgUpdate);
++    EventTimed(RotateGuide, 1050);
++    EventTimed(CharWaitEvent, 990);
++    EventTimed(BlinkGuide, 1010);
++    EventOnce(ObjStarExec);
+@@ -413,2 +450,2 @@
+-    EventCreate((void (*)(void))GuideCharFocus, 10, 60);
+-    EventCreate(CharFocusLeft, 0, 0);
++    EventFocus(GuideCharFocus, 10, 60);
++    EventOnce(CharFocusLeft);
+@@ -422 +459 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
+@@ -424 +461 @@
+-    EventCreate(CharFocusRight, 0, 0);
++    EventOnce(CharFocusRight);
+@@ -426 +463 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
+@@ -428 +465 @@
+-    EventCreate(CharFocusLeft, 0, 0);
++    EventOnce(CharFocusLeft);
+@@ -432 +469 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
+@@ -434 +471 @@
+-    EventCreate(CharFocusRight, 0, 0);
++    EventOnce(CharFocusRight);
+@@ -438 +475 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
+@@ -440 +477 @@
+-    EventCreate(CharFocusLeft, 0, 0);
++    EventOnce(CharFocusLeft);
+@@ -444 +481 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
+@@ -446 +483 @@
+-    EventCreate(CharFocusRight, 0, 0);
++    EventOnce(CharFocusRight);
+@@ -450 +487 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
+@@ -452 +489 @@
+-    EventCreate(CharFocusLeft, 0, 0);
++    EventOnce(CharFocusLeft);
+@@ -458 +495 @@
+-    EventCreate((void (*)(void))GuideCharFocus,
++    EventFocus(GuideCharFocus,
+@@ -461 +498 @@
+-    EventCreate((void (*)(void))GuideCharFocus,
++    EventFocus(GuideCharFocus,
+@@ -464 +501 @@
+-    EventCreate((void (*)(void))CharFocusRandom, 600, 0);
++    EventTimed(CharFocusRandom, 600);
+@@ -472 +509 @@
+-    EventCreate((void (*)(void))CharObjLightStart, 20, 0);
++    EventTimed(CharObjLightStart, 20);
+@@ -490 +527 @@
+-    EventCreate((void (*)(void))CharObjLightEnd, 20, 0);
++    EventTimed(CharObjLightEnd, 20);
+@@ -493 +530 @@
+-    EventCreate((void (*)(void))CharObjStarStart, 30, 0);
++    EventTimed(CharObjStarStart, 30);
+@@ -497 +534 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_A,
+@@ -499 +536 @@
+-    EventCreate((void (*)(void)) GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
++    EventFocus(GuideCharFocus, GUIDE_FOCUS_SELECTOR_ALT_BIT | GUIDE_FOCUS_CHAR_B,
+@@ -506 +543 @@
+-    EventCreate((void (*)(void))CharHappyEvent, 200, 0);
++    EventTimed(CharHappyEvent, 200);
+@@ -508 +545 @@
+-    EventCreate((void (*)(void))CharObjStarEnd, 20, 0);
++    EventTimed(CharObjStarEnd, 20);
+@@ -517 +554 @@
+-    EventCreate((void (*)(void))CharHappyEvent, 390, 0);
++    EventTimed(CharHappyEvent, 390);
+@@ -521 +558 @@
+-    EventCreate((void (*)(void))ObjStarStart, 30, 0);
++    EventTimed(ObjStarStart, 30);
+@@ -530 +567 @@
+-    EventCreate(ObjStarEnd, 0, 0);
++    EventOnce(ObjStarEnd);
+@@ -544,0 +582,6 @@
++    /* The character cutouts are painted page content captured by PostDrawHook.
++     * Do not bake scene AO into that illustration. Its post-layer depth clear
++     * starts a new eligible segment for the actual 3D book on layer 1. */
++    mp6_ao_camera_exclude(Hu3DCameraNo);
++    /* Page contents target the authored 640x320 texture, not the window. */
++    mp6_widescreen_camera_native_target(OPENING_CAMERA_BIT, 1);
+@@ -560,0 +604,2 @@
++    /* The book and scene around it are on-screen, unlike the page capture. */
++    mp6_widescreen_camera_native_target(OPENING_CAMERA_BIT, 0);
+@@ -678 +723 @@
+-                EventCreate((void (*)(void))MoveGuide, 11, -150);
++                EventPair(MoveGuide, 11, -150);
+@@ -681 +726 @@
+-                EventCreate((void (*)(void))MoveGuide, 10, -210);
++                EventPair(MoveGuide, 10, -210);
+@@ -1321 +1366 @@
+-    EventCreate((void (*)(void))SwapAnimFrameEvent, animIndex, frameIndex);
++    EventPair(SwapAnimFrameEvent, animIndex, frameIndex);
+@@ -1370 +1415 @@
+-    EventCreate(BookOpenEvent, 0, 0);
++    EventOnce(BookOpenEvent);
+@@ -1436 +1480,0 @@
+-// EventCreate starts this child process to invoke a callback with its two stored values.
+@@ -1438,0 +1483,26 @@
++    const OpeningEvent *event = fn_8000DD9C()->property;
++    switch (event->kind) {
++        case OPEN_ONCE:
++            event->call.once();
++            break;
++        case OPEN_TIMED:
++            event->call.timed((u32)event->first);
++            break;
++        case OPEN_PAIR:
++            event->call.pair(event->first, event->second);
++            break;
++        case OPEN_FOCUS:
++            event->call.focus((u32)event->first, event->second);
++            break;
++    }
++    HuPrcEnd();
++}
++
++static void EventDestroy(void)
++{
++    HuMemDirectFree(fn_8000DD9C()->property);
++}
++
++static void EventCreate(OpeningEvent event)
++{
++    OpeningEvent *work = HuMemDirectMalloc(HEAP_HEAP, sizeof(*work));
+@@ -1440,23 +1510,3 @@
+-    s32 *work;
+-
+-    process = fn_8000DD9C();
+-    work = process->property;
+-    ((void (*)(s32, s32))work[0])(work[1], work[2]);
+-    HuPrcEnd();
+-}
+-
+-// The event process destructor releases the callback data allocated by EventCreate.
+-static void EventDestroy(void)
+-{
+-    HUPROCESS *process;
+-
+-    process = fn_8000DD9C();
+-    HuMemDirectFree(process->property);
+-}
+-
+-// Opening routines use this helper to run a callback asynchronously with two integer values.
+-static void EventCreate(void (*callback)(void), s32 eventArg0, s32 eventArg1)
+-{
+-    HUPROCESS *process;
+-    s32 *work;
+-
++    if (!work) {
++        return;
++    }
+@@ -1464 +1514,5 @@
+-    work = HuMemDirectMalloc(HEAP_HEAP, sizeof(*work) * 3);
++    if (!process) {
++        HuMemDirectFree(work);
++        return;
++    }
++    *work = event;
+@@ -1467,3 +1520,0 @@
+-    work[0] = (s32)callback;
+-    work[1] = eventArg0;
+-    work[2] = eventArg1;

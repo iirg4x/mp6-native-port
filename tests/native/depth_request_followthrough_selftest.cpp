@@ -13,11 +13,12 @@ Clock::time_point g_nextSnapshotTime{};
 #include "subject.inc"
 int main() {
     using namespace std::chrono_literals;
-    assert(!needs_frame_snapshot());
+    assert(!has_pending_snapshot() && !needs_frame_snapshot());
     g_snapshotRequested=true;
     assert(needs_frame_snapshot() && g_snapshotRequested); // non-consuming
     g_nextSnapshotTime=Clock::now()+100ms;
     assert(!needs_frame_snapshot() && g_snapshotRequested); // throttled, not lost
+    assert(has_pending_snapshot()); // The whole frame still has a reader.
     Clock::current+=100ms;assert(needs_frame_snapshot());
     g_enabled=false;assert(!needs_frame_snapshot() && g_snapshotRequested);
     g_enabled=true;g_snapshotRequested=false;

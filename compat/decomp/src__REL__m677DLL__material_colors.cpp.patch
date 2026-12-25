@@ -1,0 +1,15 @@
+--- a/src/REL/m677DLL/material_colors.cpp
++++ b/src/REL/m677DLL/material_colors.cpp
+@@ -46 +46 @@
+-                                        const std::vector<const char *> &names)
++                                        const RelVector<const char *> &names)
+@@ -54,2 +54,2 @@
+-        std::vector<const char *>::const_iterator name = names.begin();
+-        std::vector<const char *>::const_iterator end = names.end();
++        RelVector<const char *>::const_iterator name = names.begin();
++        RelVector<const char *>::const_iterator end = names.end();
+@@ -74,2 +74,2 @@
+-    std::vector<MaterialColor>::iterator color = colors.begin();
+-    std::vector<MaterialColor>::iterator colorEnd = colors.end();
++    RelVector<MaterialColor>::iterator color = colors.begin();
++    RelVector<MaterialColor>::iterator colorEnd = colors.end();

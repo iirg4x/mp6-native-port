@@ -91,7 +91,7 @@ void fn_1_60F8(Vec *interpolatedPosition, const Vec *beforeStart, const Vec *sta
 
 /* math */
 s32 fn_1_E378(Point3d *direction, Point3d *unitDirection);
-void fn_1_E4D0(f32 angleX, f32 angleY, f32 angleZ, const Vec *source, Vec *destination);
+void fn_1_E4D0(f32 angleX, f32 angleY, f32 angleZ, Vec source, Vec *destination);
 
 /* preview */
 HU3D_MODELID fn_1_0(s16 gameNo, s16 timeOfDay, Point3d *position);

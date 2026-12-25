@@ -1,0 +1,63 @@
+--- a/src/REL/framework/debug_geometry.cpp
++++ b/src/REL/framework/debug_geometry.cpp
+@@ -5,2 +5,3 @@
+ #include "types.h"
++#include "mp6_gxarray_registry.h"
+ #include "dolphin/gx.h"
+@@ -13,4 +14,2 @@
+ #include "REL/framework/singleton.h"
+-#include <algorithm>
+-#include <functional>
+ #include <memory>
+@@ -38,3 +37,4 @@
+ {
+-    colors.push_back(*reinterpret_cast<const GXColor *>(&color));
++    colors.push_back(GXColor{static_cast<u8>(color >> 24), static_cast<u8>(color >> 16),
++                             static_cast<u8>(color >> 8), static_cast<u8>(color)});
+     return colors.size() - 1;
+@@ -233,6 +233,6 @@
+ 
+-    std::for_each(object->cylinders.begin(), object->cylinders.end(),
+-                  std::bind1st(std::mem_fun(&GeometryOwner::fn_1_15F5C), object));
+-    std::for_each(object->spheres.begin(), object->spheres.end(),
+-                  std::bind1st(std::mem_fun(&GeometryOwner::fn_1_15B38), object));
++    for (const Cylinder &cylinder : object->cylinders)
++        object->fn_1_15F5C(cylinder);
++    for (const SphereShape &sphere : object->spheres)
++        object->fn_1_15B38(sphere);
+ 
+@@ -241,5 +241,8 @@
+     GXSetVtxDesc(GX_VA_CLR0, GX_INDEX16);
+-    GXSetArray(GX_VA_POS, &object->points[0], sizeof(Vec));
+-    GXSetArray(GX_VA_CLR0, &object->colors[0], sizeof(GXColor));
+-    DCStoreRangeNoSync(&object->points[0], object->points.size() * sizeof(Vec));
++    if (!object->triangles.empty() || !object->lines.empty()) {
++        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
++        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
++        mp6_gxarray_bind_span(GX_VA_POS, object->points.data(), object->points.size() * sizeof(Vec), sizeof(Vec));
++        mp6_gxarray_bind_span(GX_VA_CLR0, object->colors.data(), object->colors.size() * sizeof(GXColor), sizeof(GXColor));
++    }
+     GXSetChanCtrl(GX_COLOR0A0, GX_TRUE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT0, GX_DF_CLAMP, GX_AF_NONE);
+@@ -247,13 +250,15 @@
+ 
+-    if (object->triangles.size() != 0)
++    if (!object->triangles.empty())
+     {
+         GXBegin(GX_TRIANGLES, GX_VTXFMT0, object->triangles.size() * 3);
+-        std::for_each(object->triangles.begin(), object->triangles.end(),
+-                      std::bind1st(std::mem_fun(&GeometryOwner::fn_1_159C8), object));
+-    }
+-    if (object->lines.size() != 0)
++        for (const Triangle &triangle : object->triangles)
++            object->fn_1_159C8(triangle);
++        GXEnd();
++    }
++    if (!object->lines.empty())
+     {
+         GXBegin(GX_LINES, GX_VTXFMT0, object->lines.size() * 2);
+-        std::for_each(object->lines.begin(), object->lines.end(),
+-                      std::bind1st(std::mem_fun(&GeometryOwner::fn_1_157DC), object));
++        for (const Line &line : object->lines)
++            object->fn_1_157DC(line);
++        GXEnd();
+     }

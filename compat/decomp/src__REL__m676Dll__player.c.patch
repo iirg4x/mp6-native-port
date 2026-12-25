@@ -1,0 +1,27 @@
+--- a/src/REL/m676Dll/player.c
++++ b/src/REL/m676Dll/player.c
+@@ -9,7 +9,7 @@
+-#include "include/game/charman.h"
+-#include "include/game/memory.h"
+-#include "include/game/audio.h"
+-#include "include/game/gamework.h"
+-#include "include/game/pad.h"
+-#include "include/game/frand.h"
+-#include "include/string.h"
++#include "game/charman.h"
++#include "game/memory.h"
++#include "game/audio.h"
++#include "game/gamework.h"
++#include "game/pad.h"
++#include "game/frand.h"
++#include <string.h>
+@@ -246 +246 @@
+-    state = HuMemDirectMallocNum(HEAP_HEAP, 448, 0x10000000);
++    state = HuMemDirectMallocNum(HEAP_HEAP, sizeof(*state), 0x10000000);
+@@ -248 +248 @@
+-    memset(state, 0, 448);
++    memset(state, 0, sizeof(*state));
+@@ -420,2 +420 @@
+-        /* No value is returned on this path. */
+-        return;
++        return done;

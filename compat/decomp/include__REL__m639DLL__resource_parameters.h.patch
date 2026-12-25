@@ -1,0 +1,7 @@
+--- a/include/REL/m639DLL/resource_parameters.h
++++ b/include/REL/m639DLL/resource_parameters.h
+@@ -6,0 +7 @@
++    MP6_REL_ALLOCATORS
+@@ -9 +10 @@
+-    long textureIndex;
++    s32 textureIndex;

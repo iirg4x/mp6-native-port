@@ -1,0 +1,6 @@
+--- a/src/REL/m639DLL/participant_owner.cpp
++++ b/src/REL/m639DLL/participant_owner.cpp
+@@ -229 +229,2 @@
+-extern "C" { int lbl_1_bss_84 = (int)secondsToFrames(0.2); }
++/* PC: secondsToFrames(0.2) written out so the value is constant-initialized. */
++extern "C" { int lbl_1_bss_84 = (int)(60 * 0.2); }

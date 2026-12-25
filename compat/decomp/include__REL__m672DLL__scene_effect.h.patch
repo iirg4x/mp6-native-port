@@ -1,0 +1,4 @@
+--- a/include/REL/m672DLL/scene_effect.h
++++ b/include/REL/m672DLL/scene_effect.h
+@@ -16,0 +17 @@
++    MP6_REL_ALLOCATORS

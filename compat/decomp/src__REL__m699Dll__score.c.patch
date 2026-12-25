@@ -1,0 +1,340 @@
+--- a/src/REL/m699Dll/score.c
++++ b/src/REL/m699Dll/score.c
+@@ -90,2 +90,89 @@
+-#include "include/game/gamework.h"
+-
++#include "game/gamework.h"
++
++
++/* One allocation, in console member order. Pointer fields and the following
++ * members grow together on native targets; no view encodes console offsets.
++ * The unused sprite image slots are real elements of each four-image entry. */
++typedef struct M699ScoreDisplayWork {
++    s32 state;
++    f32 transparency;
++    s32 time;
++    s16 scoreBox;
++    s16 spriteGroup;
++    MGSCORE *hours;
++    MGSCORE *minutes;
++    MGSCORE *seconds;
++} M699ScoreDisplayWork;
++
++typedef struct M699ScoreItem {
++    s32 value;
++    s16 boxId;
++    MGSCORE *score;
++} M699ScoreItem;
++
++typedef struct M699EffectLayoutWork {
++    s16 effectIds[3];
++    f32 heights[3];
++    f32 centerX;
++    f32 centerY;
++    f32 velocityX;
++    f32 velocityY;
++    f32 horizontalScale;
++    f32 verticalScale;
++    f32 alpha;
++    f32 angle;
++} M699EffectLayoutWork;
++
++typedef struct M699RankEntry {
++    s32 displayIds[4];
++} M699RankEntry;
++
++typedef struct M699RankLayout {
++    s32 phase;
++    u32 frame;
++    u32 pulseFrame;
++    u32 previousScores[2]; /* Bit-preserving view; exact setter takes s32. */
++    u32 scores[2];
++    u32 changedPlayer;
++    M699EffectLayoutWork displays[4];
++    M699RankEntry digitEntries[3][30];
++    M699RankEntry extraEntry;
++} M699RankLayout;
++
++typedef struct M699ScoreWork {
++    s32 phase;
++    f32 transitionAlpha;
++    M699ScoreDisplayWork timer;
++    M699ScoreItem items[2];
++    M699RankLayout rank;
++} M699ScoreWork;
++
++/* Existing function-local view names share the actual owner/member types. */
++typedef M699ScoreWork M699DualScoreDisplayWork;
++typedef M699ScoreWork M699SpriteWork;
++typedef M699ScoreWork M699RankOwner;
++typedef M699ScoreItem M699ScoreDisplayItem;
++typedef M699ScoreDisplayWork M699ScoreSetupWork;
++typedef M699ScoreDisplayWork M699SequenceWork;
++typedef M699RankLayout M699SpriteLayoutWork;
++typedef M699RankLayout M699ScoreTransition;
++typedef M699RankEntry M699SpriteDisplaySlot;
++typedef M699EffectLayoutWork M699SpriteClearGroup;
++typedef M699EffectLayoutWork M699RankDisplay;
++
++_Static_assert(sizeof(M699ScoreDisplayWork) ==
++    (sizeof(void *) == 8 ? 0x28 : 0x1C), "m699 score timer layout");
++_Static_assert(sizeof(M699ScoreItem) ==
++    (sizeof(void *) == 8 ? 0x10 : 0xC), "m699 score item stride");
++_Static_assert(sizeof(M699EffectLayoutWork) == 0x34,
++    "m699 score effect stride");
++_Static_assert(sizeof(M699RankEntry) == 0x10, "m699 score sprite entry stride");
++_Static_assert(offsetof(M699ScoreWork, timer) == 8, "m699 score timer order");
++_Static_assert(offsetof(M699ScoreWork, items) ==
++    offsetof(M699ScoreWork, timer) + sizeof(M699ScoreDisplayWork),
++    "m699 score items follow all timer pointers");
++_Static_assert(offsetof(M699ScoreWork, rank) ==
++    offsetof(M699ScoreWork, items) + 2 * sizeof(M699ScoreItem),
++    "m699 score animation follows both score pointers");
++_Static_assert(sizeof(M699ScoreWork) ==
++    (sizeof(void *) == 8 ? 0x6F0 : 0x6DC), "m699 complete score allocation");
+@@ -100 +187 @@
+-    void *data;
++    M699ScoreWork *data;
+@@ -104 +191 @@
+-    data = HuMemDirectMallocNum(HEAP_HEAP, 0x6DC, 0x10000000);
++    data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(*data), 0x10000000);
+@@ -106 +193 @@
+-    memset(data, 0, 0x6DC);
++    memset(data, 0, sizeof(*data));
+@@ -140,23 +226,0 @@
+-
+-typedef struct M699ScoreItem {
+-    s32 value;
+-    s16 boxId;
+-    u8 unk_6[2]; /* No code names this field. */
+-    MGSCORE *score;
+-} M699ScoreItem;
+-
+-typedef struct M699ScoreTransition {
+-    s32 active;
+-    u8 unk_4[8]; /* No code names this field. */
+-    s32 previousScoreA;
+-    s32 previousScoreB;
+-    s32 scoreA;
+-    s32 scoreB;
+-    s32 changedPlayer;
+-} M699ScoreTransition;
+-
+-typedef struct M699ScoreWork {
+-    u8 unk_0[0x24]; /* No code names this field. */
+-    M699ScoreItem items[2];
+-    M699ScoreTransition transition;
+-} M699ScoreWork;
+@@ -198,14 +261,0 @@
+-typedef struct M699ScoreDisplayItem {
+-    s32 value;
+-    s16 boxId;
+-    u8 unk_6[2]; /* No code names this field. */
+-    MGSCORE *score;
+-} M699ScoreDisplayItem;
+-
+-typedef struct M699DualScoreDisplayWork {
+-    s32 phase;
+-    f32 transitionAlpha;
+-    u8 unk_8[0x1C]; /* No code names this field. */
+-    M699ScoreDisplayItem items[2];
+-} M699DualScoreDisplayWork;
+-
+@@ -264,26 +313,0 @@
+-
+-typedef struct M699SpriteDisplaySlot {
+-    s32 displayIds[2];
+-    u8 unk_8[8]; /* No code names this field. */
+-} M699SpriteDisplaySlot;
+-
+-typedef struct M699SpriteClearGroup {
+-    s16 values[3];
+-    u8 unk_6[0x2E]; /* No code names this field. */
+-} M699SpriteClearGroup;
+-
+-typedef struct M699SpriteLayoutWork {
+-    u8 unk_0[0x20]; /* No code names this field. */
+-    M699SpriteClearGroup clearGroups[2];
+-    s16 thirdDisplayEffectIds[3];
+-    u8 unk_8E[0x2E]; /* No code names this field. */
+-    s16 fourthDisplayEffectIds[3];
+-    u8 unk_C2[0x2E]; /* No code names this field. */
+-    M699SpriteDisplaySlot slots[3][30];
+-    s32 extraDisplayIds[2];
+-} M699SpriteLayoutWork;
+-
+-typedef struct M699SpriteWork {
+-    u8 unk_0[0x3C]; /* No code names this field. */
+-    M699SpriteLayoutWork layout;
+-} M699SpriteWork;
+@@ -314 +338 @@
+-    layout = &work->layout;
++    layout = &work->rank;
+@@ -319 +343 @@
+-                    layout->slots[group][entry].displayIds[slot] =
++                    layout->digitEntries[group][entry].displayIds[slot] =
+@@ -321,2 +345,2 @@
+-                    espAttrSet((s16)layout->slots[group][entry].displayIds[slot], 8);
+-                    espDispOff((s16)layout->slots[group][entry].displayIds[slot]);
++                    espAttrSet((s16)layout->digitEntries[group][entry].displayIds[slot], 8);
++                    espDispOff((s16)layout->digitEntries[group][entry].displayIds[slot]);
+@@ -324 +348 @@
+-                    layout->slots[group][entry].displayIds[slot] = -1;
++                    layout->digitEntries[group][entry].displayIds[slot] = -1;
+@@ -331,3 +355,3 @@
+-            layout->extraDisplayIds[slot] = espEntry(lbl_1_data_EEC[10].imageIds[slot], 0x31, 0);
+-            espAttrSet((s16)layout->extraDisplayIds[slot], 8);
+-            espDispOff((s16)layout->extraDisplayIds[slot]);
++            layout->extraEntry.displayIds[slot] = espEntry(lbl_1_data_EEC[10].imageIds[slot], 0x31, 0);
++            espAttrSet((s16)layout->extraEntry.displayIds[slot], 8);
++            espDispOff((s16)layout->extraEntry.displayIds[slot]);
+@@ -335 +359 @@
+-            layout->extraDisplayIds[slot] = -1;
++            layout->extraEntry.displayIds[slot] = -1;
+@@ -340 +364 @@
+-            layout->clearGroups[group].values[slot] = -1;
++            layout->displays[group].effectIds[slot] = -1;
+@@ -344,2 +368,2 @@
+-        layout->thirdDisplayEffectIds[slot] = -1;
+-        layout->fourthDisplayEffectIds[slot] = -1;
++        layout->displays[2].effectIds[slot] = -1;
++        layout->displays[3].effectIds[slot] = -1;
+@@ -349,14 +372,0 @@
+-
+-typedef struct M699EffectLayoutWork {
+-    s16 effectIds[3];
+-    u8 unk_6[2]; /* No code names this field. */
+-    f32 heights[3];
+-    f32 centerX;
+-    f32 centerY;
+-    f32 velocityX;
+-    f32 velocityY;
+-    f32 horizontalScale;
+-    f32 verticalScale;
+-    f32 alpha;
+-    f32 angle;
+-} M699EffectLayoutWork;
+@@ -388,8 +397,0 @@
+-typedef struct M699RankEntry {
+-    s32 value;
+-    s32 secondValue;
+-    u8 unk_8[8]; /* No code names this field. */
+-} M699RankEntry;
+-
+-typedef M699EffectLayoutWork M699RankDisplay;
+-
+@@ -407 +409 @@
+-        display->effectIds[0] = (s16)entries[ones].value;
++        display->effectIds[0] = (s16)entries[ones].displayIds[0];
+@@ -412,2 +414,2 @@
+-        display->effectIds[0] = (s16)entries[10 + tens].value;
+-        display->effectIds[1] = (s16)entries[ones].value;
++        display->effectIds[0] = (s16)entries[10 + tens].displayIds[0];
++        display->effectIds[1] = (s16)entries[ones].displayIds[0];
+@@ -418,3 +420,3 @@
+-        display->effectIds[0] = (s16)entries[20 + hundreds].value;
+-        display->effectIds[1] = (s16)entries[10 + tens].value;
+-        display->effectIds[2] = (s16)entries[ones].value;
++        display->effectIds[0] = (s16)entries[20 + hundreds].displayIds[0];
++        display->effectIds[1] = (s16)entries[10 + tens].displayIds[0];
++        display->effectIds[2] = (s16)entries[ones].displayIds[0];
+@@ -431,17 +432,0 @@
+-
+-typedef struct M699RankLayout {
+-    s32 phase;
+-    u32 frame;
+-    u32 pulseFrame;
+-    u32 previousScores[2]; /* Bit-preserving view; exact setter takes s32. */
+-    u32 scores[2];
+-    u32 changedPlayer;
+-    M699EffectLayoutWork displays[4];
+-    M699RankEntry digitEntries[3][30];
+-    M699RankEntry extraEntry;
+-} M699RankLayout;
+-
+-typedef struct M699RankOwner {
+-    u8 precedingWork[0x3C]; /* Other score/time UI; not reconstructed by this packet. */
+-    M699RankLayout rank;
+-} M699RankOwner;
+@@ -612 +597 @@
+-            if ((s32) entry->value >= 0)
++            if ((s32) entry->displayIds[0] >= 0)
+@@ -614 +599 @@
+-                espDispOff((s16) entry->value);
++                espDispOff((s16) entry->displayIds[0]);
+@@ -616 +601 @@
+-            if ((s32) entry->secondValue >= 0)
++            if ((s32) entry->displayIds[1] >= 0)
+@@ -618 +603 @@
+-                espDispOff((s16) entry->secondValue);
++                espDispOff((s16) entry->displayIds[1]);
+@@ -623 +608 @@
+-    if ((s32) entry->value >= 0)
++    if ((s32) entry->displayIds[0] >= 0)
+@@ -625,3 +610,3 @@
+-        espDispOff((s16) entry->value);
+-    }
+-    if ((s32) entry->secondValue >= 0)
++        espDispOff((s16) entry->displayIds[0]);
++    }
++    if ((s32) entry->displayIds[1] >= 0)
+@@ -629 +614 @@
+-        espDispOff((s16) entry->secondValue);
++        espDispOff((s16) entry->displayIds[1]);
+@@ -651,22 +635,0 @@
+-
+-typedef struct M699ScoreDisplayWork {
+-    u8 unk_0[8]; /* No code names this field. */
+-    s32 state;
+-    f32 transparency;
+-    s32 time;
+-    s16 scoreBox;
+-    s16 spriteGroup;
+-    MGSCORE *hours;
+-    MGSCORE *minutes;
+-    MGSCORE *seconds;
+-} M699ScoreDisplayWork;
+-
+-typedef struct M699ScoreSetupWork {
+-    u8 unk_0[0x10]; /* No code names this field. */
+-    s32 gameDuration;
+-    s16 scoreBox;
+-    s16 spriteGroup;
+-    MGSCORE *hours;
+-    MGSCORE *minutes;
+-    MGSCORE *seconds;
+-} M699ScoreSetupWork;
+@@ -684 +647 @@
+-    work = object->data;
++    work = &((M699ScoreWork *)object->data)->timer;
+@@ -699 +662 @@
+-    work->gameDuration = gameDuration;
++    work->time = gameDuration;
+@@ -748 +711 @@
+-    work = object->data;
++    work = &((M699ScoreWork *)object->data)->timer;
+@@ -841,6 +804,6 @@
+-    transition = &displayWork->transition;
+-    transition->active = 1;
+-    transition->previousScoreA = transition->scoreA;
+-    transition->previousScoreB = transition->scoreB;
+-    transition->scoreA = scoreA;
+-    transition->scoreB = scoreB;
++    transition = &displayWork->rank;
++    transition->phase = 1;
++    transition->previousScores[0] = transition->scores[0];
++    transition->previousScores[1] = transition->scores[1];
++    transition->scores[0] = scoreA;
++    transition->scores[1] = scoreB;
+@@ -873 +836 @@
+-    work = (M699SequenceWork *)object->data;
++    work = &((M699ScoreWork *)object->data)->timer;
+@@ -875,4 +838,4 @@
+-        work->gameTimeRemaining = 0;
+-    }
+-    return work->gameTimeRemaining;
+-}
++        work->time = 0;
++    }
++    return work->time;
++}

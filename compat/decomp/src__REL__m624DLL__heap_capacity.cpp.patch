@@ -1,0 +1,8 @@
+--- a/src/REL/m624DLL/heap_capacity.cpp
++++ b/src/REL/m624DLL/heap_capacity.cpp
+@@ -4 +4,4 @@
+-extern const s32 heapSize = 0x20000;
++/* PC: twice the GameCube size. SequenceOwner's HandleAllocator(0x1000) alone takes
++ * 4097 slots of three pointers (32 bytes natively, 16 on the GameCube), which no
++ * longer fits in 0x20000 next to the game objects. */
++extern const s32 heapSize = 0x40000;

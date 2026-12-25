@@ -1,0 +1,35 @@
+--- a/src/REL/framework/free.cpp
++++ b/src/REL/framework/free.cpp
+@@ -6 +6 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
+@@ -13 +13 @@
+-    long originalSize;
++    std::ptrdiff_t originalSize;
+@@ -18 +18 @@
+-        allocationHeader = (HeapNode *)data - 2;
++        allocationHeader = reinterpret_cast<HeapNode *>(static_cast<char *>(data) - heapBlockHeaderBytes);
+@@ -59 +59 @@
+-void MemoryManager::initializeBlocks(void *memory, unsigned long byteCount)
++void MemoryManager::initializeBlocks(void *memory, std::size_t byteCount)
+@@ -63,3 +63,3 @@
+-    region.first = (HeapNode *)(((unsigned long)region.original + 31UL) & ~31UL);
+-    byteCount -= (unsigned long)region.first - (unsigned long)region.original;
+-    byteCount &= ~31UL;
++    region.first = reinterpret_cast<HeapNode *>((reinterpret_cast<std::uintptr_t>(region.original) + 31) & ~std::uintptr_t(31));
++    byteCount -= reinterpret_cast<std::uintptr_t>(region.first) - reinterpret_cast<std::uintptr_t>(region.original);
++    byteCount &= ~std::size_t(31);
+@@ -76 +76 @@
+-void *MemoryManager::allocate(unsigned long byteCount)
++void *MemoryManager::allocate(std::size_t byteCount)
+@@ -78 +78,3 @@
+-    unsigned long rounded = ((byteCount + 31) & ~31UL) + 32;
++    if (byteCount > static_cast<std::size_t>(PTRDIFF_MAX) - 31 - heapBlockHeaderBytes)
++        return 0;
++    std::size_t rounded = ((byteCount + 31) & ~std::size_t(31)) + heapBlockHeaderBytes;
+@@ -84 +86 @@
+-HeapNode *MemoryManager::findFreeBlock(unsigned long byteCount)
++HeapNode *MemoryManager::findFreeBlock(std::size_t byteCount)
+@@ -89 +91 @@
+-        int remaining = node->size - byteCount;
++        std::ptrdiff_t remaining = node->size - static_cast<std::ptrdiff_t>(byteCount);

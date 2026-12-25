@@ -24,6 +24,7 @@ if NATIVE_ROOT not in sys.path:
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 
+import aurora_deps  # noqa: E402
 import build  # noqa: E402
 import fetch_nod  # noqa: E402
 import release_android  # noqa: E402
@@ -38,7 +39,7 @@ class PortLocalAssetPathTests(unittest.TestCase):
         env.update(overrides)
         script = (
             "import json; from tools import build; "
-            "print(json.dumps([build.DECOMP, build.DECOMP_INC_DATA, "
+            "print(json.dumps([build.DECOMP, "
             "build.MP6_DVD_FILES_ROOT, build.MP6_DVD_FST_PATH, "
             "build.COMMON_FLAGS, build.android_common_flags()]))"
         )
@@ -49,44 +50,70 @@ class PortLocalAssetPathTests(unittest.TestCase):
         ))
 
     def test_explicit_port_local_asset_paths(self):
-        decomp, includes, files, fst, windows_flags, android_flags = self._paths({
+        decomp, files, fst, windows_flags, android_flags = self._paths({
             "MP6_DISC_ROOT": "build/disc cache/orig/GP6E01",
             "MP6_DECOMP_INC_DATA": "build/disc cache/split/include",
         })
         local = pathlib.Path(NATIVE_ROOT, "build", "disc cache")
-        self.assertEqual(includes, str(local / "split" / "include"))
+        includes = str(local / "split" / "include")
         self.assertEqual(files, (local / "orig" / "GP6E01" / "files").as_posix())
         self.assertEqual(fst, (local / "orig" / "GP6E01" / "sys" / "fst.bin").as_posix())
-        self.assertIn(includes, windows_flags)
-        self.assertIn(includes, android_flags)
+        self.assertNotIn(includes, windows_flags)
+        self.assertNotIn(includes, android_flags)
         self.assertIn("-DMP6_DVD_ROOT_EXPLICIT=1", windows_flags)
         self.assertNotIn("-DMP6_DVD_ROOT_EXPLICIT=1", android_flags)
         self.assertEqual(decomp, common.DECOMP_DIR)
 
     def test_default_asset_paths_are_unchanged(self):
-        decomp, includes, files, fst, windows_flags, _ = self._paths({})
-        self.assertEqual(includes, str(pathlib.Path(decomp, "build", "GP6E01", "include")))
+        decomp, files, fst, windows_flags, _ = self._paths({})
+        self.assertNotIn(str(pathlib.Path(decomp, "build", "GP6E01", "include")), windows_flags)
         self.assertEqual(files, pathlib.Path(decomp, "orig", "GP6E01", "files").as_posix())
         self.assertEqual(fst, pathlib.Path(decomp, "orig", "GP6E01", "sys", "fst.bin").as_posix())
         self.assertIn("-DMP6_DVD_ROOT_EXPLICIT=0", windows_flags)
 
 
 class AuroraArtifactIntegrityTests(unittest.TestCase):
-    def test_zig_link_uses_real_system_com_support(self):
+    def test_zig_link_uses_registry_for_cpu_model(self):
         items = build._resolve_aurora_link_items()
         self.assertNotIn("-lcomsuppw", items)
         self.assertIn("-loleaut32", items)
         self.assertIn("-lole32", items)
-        self.assertIn("-lwbemuuid", items)
+        self.assertNotIn("-lwbemuuid", items)
+        self.assertIn("-ladvapi32", items)
+        recipe = pathlib.Path(NATIVE_ROOT, "third_party/aurora/cmake/aurora_core.cmake").read_text()
+        self.assertIn("advapi32.lib", recipe)
+        self.assertNotIn("wbemuuid.lib", recipe)
 
-    def test_checkout_commit_mismatch_is_rejected(self):
-        results = [
-            subprocess.CompletedProcess([], 0, stdout="a" * 40 + "\n", stderr=""),
-            subprocess.CompletedProcess([], 0, stdout="b" * 40 + "\n", stderr=""),
-        ]
-        with mock.patch.object(step_aurora.subprocess, "run", side_effect=results):
-            with self.assertRaisesRegex(RuntimeError, "checkout is at"):
-                step_aurora.verified_checkout_commit("pinned-ref")
+    def test_vendored_source_change_rejects_stamped_archives(self):
+        with tempfile.TemporaryDirectory() as root:
+            aurora = pathlib.Path(root, "aurora")
+            aurora.mkdir()
+            source = aurora / "unit.cpp"
+            source.write_bytes(b"int old;\n")
+            zig = pathlib.Path(root, "zig.exe")
+            zig.touch()
+            archive = pathlib.Path(root, "libaurora_gx.a")
+            archive.write_bytes(b"archived object")
+            zig_tree = {"fixture": "Zig tree identity"}
+            build_module = mock.Mock(WINDOWS_CONFIGURATION="debug", AURORA_ARTIFACT_STAMP=None,
+                                     _VERIFIED_ZIG_TREE_IDENTITY=zig_tree)
+            with (
+                mock.patch.object(common, "AURORA_DIR", str(aurora)),
+                mock.patch.object(step_aurora, "read_aurora_pin", return_value="abc1234"),
+                mock.patch.object(step_toolchain, "zig_exe_path", return_value=str(zig)),
+                mock.patch.object(step_aurora, "_profile_paths", return_value=[archive]),
+            ):
+                stamp = {
+                    "artifact_stamp_version": step_aurora.ARTIFACT_STAMP_VERSION,
+                    "fingerprint": step_aurora.build_fingerprint(zig_tree=zig_tree),
+                    "profiles": {"windows": step_aurora._artifact_manifest([archive])},
+                }
+                with mock.patch.object(step_aurora, "read_stamp", return_value=stamp):
+                    self.assertEqual(step_aurora.verify_link_inputs("windows", build_module), [])
+                    source.write_bytes(b"int new;\n")
+                    problems = step_aurora.verify_link_inputs("windows", build_module)
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn("Aurora source/Zig fingerprint mismatch", problems[0])
 
     def test_archive_mutation_with_restored_mtime_breaks_stamp_manifest(self):
         with tempfile.TemporaryDirectory() as root:
@@ -105,6 +132,8 @@ class AuroraArtifactIntegrityTests(unittest.TestCase):
         with (
             mock.patch.object(step_aurora.common, "AURORA_DIR", r"C:\work with spaces\aurora"),
             mock.patch.object(step_aurora.common, "NATIVE_ROOT", r"C:\work with spaces\port"),
+            mock.patch.object(aurora_deps, "apply") as apply_deps,
+            mock.patch.object(sys, "path", sys.path.copy()),
             mock.patch.object(
                 step_aurora.common,
                 "run",
@@ -116,11 +145,10 @@ class AuroraArtifactIntegrityTests(unittest.TestCase):
                 r"C:\work with spaces\aurora\build",
                 r"C:\work with spaces\tools\zig-cc-wrappers",
                 False,
-                mock.Mock(),
-                [],
             )
 
         configure, build_command = commands
+        apply_deps.assert_called_once_with(os.path.join(r"C:\work with spaces\aurora\build", "_deps"))
         self.assertEqual(configure[0], "C:/Program Files/CMake/bin/cmake.exe")
         self.assertIn(
             "-DCMAKE_RC_COMPILER=C:/work with spaces/tools/zig-cc-wrappers/zigrc.bat",
@@ -171,6 +199,8 @@ class AuroraArtifactIntegrityTests(unittest.TestCase):
 
     def test_manual_aurora_recipe_quotes_paths_with_spaces(self):
         output = io.StringIO()
+        plain = "C:/workspace with spaces/port/build/aurora-debug"
+        rmlui = "C:/workspace with spaces/port/build/aurora-debug-rmlui"
         with (
             mock.patch.object(
                 step_aurora.common,
@@ -187,16 +217,15 @@ class AuroraArtifactIntegrityTests(unittest.TestCase):
                 "NATIVE_ROOT",
                 r"C:\workspace with spaces\port",
             ),
-            mock.patch.object(step_aurora, "read_aurora_pin", return_value="abc123"),
+            mock.patch.object(step_aurora, "_load_build_module", return_value=mock.Mock(
+                AURORA_BUILD=plain, AURORA_BUILD_RMLUI=rmlui,
+            )),
             contextlib.redirect_stdout(output),
         ):
             step_aurora._print_manual_recipe(["test problem"])
-            expected = step_aurora._configure_args(
-                "cmake",
-                "C:/workspace with spaces/aurora/build",
-                "C:/workspace with spaces/toolchain/zig-cc-wrappers",
-                False,
-            )
+            expected = [step_aurora._configure_args(
+                "cmake", tree, "C:/workspace with spaces/toolchain/zig-cc-wrappers", enabled,
+            ) for tree, enabled in ((plain, False), (rmlui, True))]
 
         recipe = output.getvalue()
         self.assertIn('-S "C:/workspace with spaces/aurora"', recipe)
@@ -206,19 +235,23 @@ class AuroraArtifactIntegrityTests(unittest.TestCase):
             recipe,
         )
         self.assertIn(
-            subprocess.list2cmdline([next(arg for arg in expected if arg.startswith("-DCMAKE_C_FLAGS="))]),
+            subprocess.list2cmdline([next(arg for arg in expected[0] if arg.startswith("-DCMAKE_C_FLAGS="))]),
             recipe,
         )
-        if os.name == "nt":
-            # Exercise cmd.exe and the real Windows argv parser, not only the
-            # printed spelling: the nested quotes must reach CMake intact.
-            printed = recipe.split("       cmake -S", 1)[1].split("\n       cmake --build", 1)[0]
-            printed = "-S" + printed.replace(" ^\n         ", " ")
-            probe = subprocess.list2cmdline([
-                sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))",
-            ]) + " " + printed
-            result = subprocess.run(probe, shell=True, check=True, capture_output=True, text=True)
-            self.assertEqual(json.loads(result.stdout), expected[1:])
+        blocks = recipe.split("       cmake -S")[1:]
+        for block, tree, argv in zip(blocks, (plain, rmlui), expected, strict=True):
+            configure, patch_and_build = block.split("\n       python tools/aurora_deps.py", 1)
+            self.assertTrue(patch_and_build.startswith(f' --apply "{tree}/_deps"\n'
+                                                       f'       cmake --build "{tree}"'))
+            if os.name == "nt":
+                # Exercise cmd.exe and the real Windows argv parser so nested
+                # quotes reach CMake intact for both build profiles.
+                printed = "-S" + configure.replace(" ^\n         ", " ")
+                probe = subprocess.list2cmdline([
+                    sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv[1:]))",
+                ]) + " " + printed
+                result = subprocess.run(probe, shell=True, check=True, capture_output=True, text=True)
+                self.assertEqual(json.loads(result.stdout), argv[1:])
 
 
 class AndroidNativeBuildProfileTests(unittest.TestCase):
@@ -844,6 +877,35 @@ class ReleaseIntegrityTests(unittest.TestCase):
 
 
 class IncrementalBuildTests(unittest.TestCase):
+    def test_zig_resolves_a_new_header_shadow_on_rebuild(self):
+        if not os.path.isfile(build.ZIG):
+            self.skipTest("the native compiler is required")
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(build, "NATIVE_ROOT", temp), \
+                mock.patch.object(build, "OBJ_DIR", temp):
+            root = pathlib.Path(temp)
+            patches = root / "compat" / "decomp"
+            patches.mkdir(parents=True)
+            upstream, shadow = root / "upstream", root / "shadow"
+            upstream.mkdir()
+            shadow.mkdir()
+            (upstream / "value.h").write_text("#define VALUE 1\n")
+            source = root / "value.c"
+            source.write_text("#include <value.h>\nint value(void) { return VALUE; }\n")
+            unit = (str(source), [], "value.o", "common")
+            with mock.patch.object(build, "COMMON_FLAGS", ["-I", str(shadow), "-I", str(upstream)]):
+                for directory in (upstream, shadow):
+                    if directory == shadow:
+                        (patches / "include__value.h.patch").touch()
+                        (shadow / "value.h").write_text("#define VALUE 2\n")
+                    build._reset_fingerprint_caches()
+                    _, _, ok, diagnostic, skipped = build.compile_one(unit)
+                    self.assertTrue(ok, diagnostic)
+                    self.assertFalse(skipped)
+                    record = json.loads((root / "value.o.cmd.json").read_text())
+                    headers = [pathlib.Path(dep["path"]) for dep in record["dependencies"]]
+                    self.assertIn(directory / "value.h", headers)
+
     def _seed(self, root):
         compiler = os.path.join(root, "fake compiler.exe")
         source = os.path.join(root, "source.c")
@@ -899,7 +961,7 @@ class IncrementalBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(build, "NATIVE_ROOT", root):
             _compiler, source, _header, obj, cmd = self._seed(root)
             self.assertFalse(build.needs_rebuild(source, obj, cmd))
-            shadow = pathlib.Path(root, "compat/decomp/include/game/shared.h.patch")
+            shadow = pathlib.Path(root, "compat/decomp/include__game__shared.h.patch")
             shadow.parent.mkdir(parents=True)
             shadow.write_text("new native header layout")
             self.assertTrue(build.needs_rebuild(source, obj, cmd))
@@ -979,6 +1041,25 @@ class IncrementalBuildTests(unittest.TestCase):
 
 
 class ArtifactStagingTests(unittest.TestCase):
+    def test_dist_stages_only_a_fresh_windowed_raytracing_helper(self):
+        with tempfile.TemporaryDirectory() as root:
+            build_dir = pathlib.Path(root, "build")
+            build_dir.mkdir()
+            built_after = time.time() - 1
+            (build_dir / "selected.exe").write_bytes(b"exe")
+            helper = build_dir / "mp6_rt.dll"
+            helper.write_bytes(b"ray tracing helper")
+            items = [("selected.exe", "exe")]
+            with mock.patch.object(step_build, "required_artifacts", return_value=items):
+                dist = pathlib.Path(step_build.assemble_dist(root, built_after=built_after))
+                self.assertEqual((dist / helper.name).read_bytes(), helper.read_bytes())
+                step_build.assemble_dist(root, windowed=False, built_after=built_after)
+                self.assertFalse((dist / helper.name).exists())
+                stale_time = built_after - 60
+                os.utime(helper, (stale_time, stale_time))
+                step_build.assemble_dist(root, built_after=built_after)
+                self.assertFalse((dist / helper.name).exists())
+
     def test_dist_stages_only_the_selected_executables_pdb(self):
         with tempfile.TemporaryDirectory() as root:
             build_dir = pathlib.Path(root, "build")

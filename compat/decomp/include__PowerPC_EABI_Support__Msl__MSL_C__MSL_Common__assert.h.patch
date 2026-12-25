@@ -1,0 +1,14 @@
+--- a/include/PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h
++++ b/include/PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h
+@@ -4,0 +5,3 @@
++#include <stdio.h>
++#include <stdlib.h>
++
+@@ -8 +11,6 @@
+-void __msl_assertion_failed(const char *expression, const char *file, int line);
++// The host C runtime has no MSL assertion report; the port supplies it here.
++static inline void __msl_assertion_failed(const char *expression, const char *file, int line)
++{
++    fprintf(stderr, "%s:%d: assertion failed: %s\n", file, line, expression);
++    abort();
++}

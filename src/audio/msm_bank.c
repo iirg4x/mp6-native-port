@@ -16,6 +16,7 @@
 static char g_msmPath[512];
 int g_msmReady;
 uint32_t g_msmFileSize;
+int g_msmSurroundF; /* MSM_INFO.surroundF: Surround output is allowed when nonzero */
 MsmSeDef *g_seDefs;
 int g_seDefCount;
 MsmGrpInfo *g_grpInfo;
@@ -26,10 +27,6 @@ int g_baseGrpIdx[32];
 int g_baseGrpNum;
 static s32 g_sampSizeMaxBase;     /* max base-group sampSize == real sys.sampSize */
 static s32 g_sampSizeMaxDyn;      /* max NON-base sampSize == real sys.sampSizeBase */
-
-static int g_grpLoadMode;         /* msmSysSetGroupLoadMode value -- recorded + logged;
-                                     this port's flat slot table behaves identically in
-                                     both modes (no ARAM stack layout to juggle) */
 
 MsmSeGroup g_seGroups[MP6_MSM_MAX_SE_GROUPS];
 static int g_grpLoadCounter = 1;
@@ -87,17 +84,11 @@ BOOL msm_read_sample(uint16_t gid, int grpIdx, uint32_t poolFileOfs, uint32_t of
 }
 
 /* =======================================================================
- * Sound-effect decode-ahead.
- *
- * Starting a sound decodes its whole sample on the game thread; a long one
- * (a board event's 4 s sting is 131k samples) took up to 3.9 ms on the S22+
- * at the moment it played. Once a group's sample pool is in memory, its
- * samples of at least MP6_SE_DECODE_AHEAD_MIN frames are decoded ahead, a
- * slice of MP6_SE_DECODE_AHEAD_SLICE ADPCM frames per tick, into
- * MsmSeGroup.decoded; msmSePlay copies a decoded sample instead of decoding
- * it. Shorter samples decode at play time as before (well under 0.5 ms).
- * Same decoder, same zero starting history, so the PCM is identical. About
- * 12 MB for the five base groups.
+ * SE decode-ahead: a long sample decoded at play time took up to 3.9 ms on the
+ * S22+. Once a group's pool is in memory, samples of at least
+ * MP6_SE_DECODE_AHEAD_MIN frames decode ahead, MP6_SE_DECODE_AHEAD_SLICE ADPCM
+ * frames per tick, into MsmSeGroup.decoded, and msmSePlay copies them. Same
+ * decoder and history, so the PCM is identical (~12 MB for the base groups).
  * ======================================================================= */
 #define MP6_SE_DECODE_AHEAD_MIN 32768u
 #define MP6_SE_DECODE_AHEAD_SLICE 2048u
@@ -253,7 +244,7 @@ BOOL msm_group_span(MsmSeGroup *grp, uint64_t offset, uint64_t size, const char 
  * per recovered field: the two structs carry the same facts, and a scalar
  * list this long is where a mis-ordered pair of same-typed flags hides. */
 static BOOL add_fx_entry(MsmSeGroup *grp, uint16_t fxId, uint16_t sampleId,
-                         const MsmMacroScan *life)
+                         uint8_t maxVoices, const MsmMacroScan *life)
 {
     MsmFxEntry *e;
     if (grp->fxCount >= grp->fxCap) {
@@ -300,13 +291,9 @@ static BOOL add_fx_entry(MsmSeGroup *grp, uint16_t fxId, uint16_t sampleId,
     e->fxId = fxId;
     e->sampleId = sampleId;
     e->lifeMs = life->lifeMs;
-    e->lifeWhy = life->why;
-    e->lifeTicks = life->ticks;
-    e->lifeSmpEnd = life->smpEnd;
     e->keyGroup = life->keyGroup;
     e->keyGroupKill = life->keyGroupKill;
-    e->hasAdsr = life->hasAdsr;
-    e->envWhy = life->envWhy;
+    e->maxVoices = maxVoices;
     grp->fxCount++;
     return TRUE;
 }
@@ -353,18 +340,9 @@ BOOL msm_find_group_data(MsmSeGroup *grp, uint16_t targetGid, uint32_t *outOff)
     }
 }
 
-/* MEM_DATA singly-linked pool lists @ blob+poolOfs+POOL_DATA.<which>Off --
- * nextOff is SELF-relative here (adds to the CURRENT node's own offset; a
- * genuinely different scheme than GROUP_DATA's base-relative one above,
- * per src/musyx/runtime/s_data.c's GetPoolAddr). Handles all four pool
- * lists (POOL_DATA is 4 u32 offsets: macroOff@+0 curveOff@+4 keymapOff@+8
- * layerOff@+0xC, include/musyx/synthdata.h) because fx table entries can
- * name KEYMAP (0x4000-tagged) and LAYER (0x8000-tagged) objects, not just
- * macros -- see msm_resolve_first_sample below. listOfsField is one of
- * 0/4/8/0xC; a 0 stored offset means "this group has no such list" (e.g.
- * gid 176's keymapOff/curveOff are both 0). Node ids are stored WITH
- * their type tag (s_data.c's InsertData does `id |= 0x4000/0x8000` before
- * the lookup). */
+/* MEM_DATA pool lists at poolOfs + POOL_DATA.<which>Off (macro 0, curve 4,
+ * keymap 8, layer 0xC; 0 = no such list). nextOff is self-relative here
+ * (GetPoolAddr). Node ids carry their type tag (0x4000 keymap, 0x8000 layer). */
 const uint8_t *msm_pool_find_node(MsmSeGroup *grp, uint32_t listOfsField, uint16_t nodeId)
 {
     const uint8_t *poolBase;
@@ -400,64 +378,19 @@ const uint8_t *msm_pool_find_node(MsmSeGroup *grp, uint32_t listOfsField, uint16
     }
 }
 
-/* Scans a macro node's MSTEP array for the first StartSample (0x10)
- * opcode; *outSampleId receives (para[0]>>8)&0xffff from that step.
+/* First StartSample (0x10) in a macro's MSTEPs: sample id = (para[0] >> 8) &
+ * 0xffff. *outLifeMs is the authored note length: the Wait (0x04) / WaitMs
+ * (0x07) steps after it, up to EndOfMacro (0x00) or Stop (0x01), the opcodes
+ * that free the voice. A wait's duration is (u16)(para[1] >> 16), bit 8 of
+ * para[1] selects ms over ticks, 0xFFFF waits for keyoff. Anything not exactly
+ * reproducible (keyoff or tick waits, branches, no end in range) leaves 0.
  *
- * *outLifeMs receives the macro's AUTHORED NOTE LENGTH -- see MsmFxEntry's
- * own lifeMs comment for why this port needs it at all. It is the sum of
- * the Wait (0x04) / WaitMs (0x07) steps that follow StartSample, up to the
- * macro's EndOfMacro (0x00) / Stop (0x01) -- the two opcodes whose handlers
- * (synthmacros.c mcmdEndOfMacro/mcmdStop) call voiceFree().
- *
- * WAIT STEP ENCODING, straight from synthmacros.c's mcmdWait: the duration
- * is `(u16)(para[1] >> 16)`; `(para[1] >> 8) & 1` selects milliseconds over
- * sequencer ticks (mcmdWaitMs forces that bit); and 0xFFFF means "wait
- * indefinitely", i.e. until keyoff.
- *
- * DELIBERATELY CONSERVATIVE. *outLifeMs is left 0 -- "unknown, keep the
- * previous loop-until-stopped behavior" -- for anything this straight-line
- * reader cannot account for exactly: an indefinite wait, a TICK-based wait
- * (sndConvertTicks scales by the live sequencer tempo, which is not knowable
- * here), any branch/conditional/call opcode, or a macro that never reaches
- * its own end within the scanned window. Only a fully linear, purely
- * millisecond-timed macro yields a number.
- *
- * `outLife->why` additionally records what the scan SAW (MP6_LIFEWHY_*) --
- * diagnostic only, so the census can attribute an "unbounded" verdict to a
- * specific opcode class rather than lumping every failure together.
- *
- * THE VOLUME ENVELOPE rides on this exact same walk, because it needs the
- * exact same clock: the ms-timed Wait steps between the StartSample and the
- * macro's end ARE the time axis the authored volume moves sit on. It is
- * compiled into `outLife->env` under the same discipline as lifeMs -- every
- * feature this straight-line reader cannot reproduce EXACTLY drops the whole
- * program (segCount 0) instead of approximating it, with the reason recorded
- * in `outLife->envWhy`. msm_safe.h's "AUTHORED MACRO VOLUME ENVELOPE" comment
- * lists what is modelled and what is refused; the refusals enforced here on
- * top of the per-opcode ones are:
- *
- *   - any 0x0c/0x16/0x21 anywhere (a real ADSR/DLS state machine),
- *   - any branch/loop/goto/gosub after the StartSample (macro time stops
- *     being a straight sum of Waits, and a backward jump could re-run a
- *     volume move at a time this reader never sees),
- *   - a volume RAMP before the StartSample (it would already be mid-move when
- *     the sample begins; an instantaneous SET before it is fine, and becomes
- *     the program's own move at time zero),
- *   - a volume move once macro time is no longer a known millisecond count,
- *   - more moves than MP6_MSM_SE_ENV_MAX_SEGS, or two that overlap in time.
- *
- * A 0x11 StopSample / 0x12 KeyOff after the StartSample is NOT in that list --
- * it is recorded (MP6_ENVWHY_KEYOFF) and otherwise ignored. It looks like it
- * should matter, because keyoff is what drives an ADSR's RELEASE phase, and
- * refusing on it was the draft's first instinct. It is wrong for this bank: a
- * volume ADSR exists only where mcmdSetADSR/mcmdSetADSRFromCtrl called
- * hwSetADSR, and MP6_AUDIO_SE_ENV_CENSUS over all 115 groups finds 0x0c/0x16/
- * 0x21 in ZERO of the 2330 resolvable fx. With no ADSR ever established,
- * hwKeyOff has no volume envelope to release, and 0x11/0x12 move no volume at
- * all -- they are the universal `Wait 0xFFFF; StopSample; EndOfMacro` tail,
- * present in every single one of those 2330 fx. Refusing on them refused the
- * entire bank.
- */
+ * The volume envelope compiles on the same walk and clock. Besides the
+ * per-opcode rules in msm_safe.h it is dropped (segCount 0) for: any 0x0c/0x16/0x21 (ADSR/DLS), branches after StartSample, a ramp
+ * before StartSample (an instant set is fine), a move after time stops being
+ * known, more than MP6_MSM_SE_ENV_MAX_SEGS moves or overlapping ones. StopSample
+ * and KeyOff (0x11/0x12) are ignored: no fx in the bank sets an ADSR, so they
+ * move no volume, and every fx ends with them. */
 static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
                                     uint16_t *outSampleId, MsmMacroScan *outLife)
 {
@@ -498,10 +431,7 @@ static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
              * perfectly loadable group just because a macro's step array
              * runs to the very end of the blob. Stop quietly instead --
              * the fx entry is already earned, only lifeMs is lost. */
-            if (stepOff > grp->blobSize || (uint64_t)8 > (uint64_t)grp->blobSize - stepOff) {
-                sc.why |= MP6_LIFEWHY_NOEND;
-                break;
-            }
+            if (stepOff > grp->blobSize || (uint64_t)8 > (uint64_t)grp->blobSize - stepOff) break;
         } else if (!msm_group_span(grp, stepOff, 8, "macro MSTEP")) {
             return FALSE;
         }
@@ -523,7 +453,6 @@ static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
                 float mTo = 1.0f;
                 if (!mp6_msm_env_mul_from_vol(curVol, &mTo)) {
                     envUsable = 0;
-                    sc.envWhy |= MP6_ENVWHY_UNMODELLED;
                 } else {
                     Mp6MsmEnvSeg *seg = &env.seg[env.segCount++];
                     seg->startMs = 0;
@@ -541,14 +470,10 @@ static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
             uint32_t w = (p1 >> 16) & 0xFFFFu;
             /* mcmdWait's own "random duration" bit: the real wait is
              * sndRand() % w, so the authored number is an UPPER bound, not
-             * the duration. Recorded, never silently trusted. */
+             * the duration. */
             int randWait = ((p0 >> 16) & 1u) != 0;
-            if (randWait) sc.why |= MP6_LIFEWHY_RANDWAIT;
             if (w == 0xFFFFu) {
                 lifeUsable = 0; /* held -- resumed by keyoff and/or sample end */
-                sc.why |= MP6_LIFEWHY_KEYOFFWAIT;
-                if ((p0 >> 8) & 1u) sc.why |= MP6_LIFEWHY_WAITKEYOFF;
-                if (((p0 >> 24) & 1u) && started) sc.smpEnd = 1;
                 envTimeKnown = 0; /* resumes at an unknowable moment */
             } else if (opcode == 0x7 || ((p1 >> 8) & 1u)) {
                 if (started) lifeMs += w;
@@ -563,74 +488,50 @@ static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
                 }
             } else {
                 lifeUsable = 0; /* tempo-scaled tick wait -- not knowable here */
-                sc.why |= MP6_LIFEWHY_TICKWAIT;
-                if (started) sc.ticks += w;
                 envTimeKnown = 0;
             }
         } else if (opcode == 0x2 || opcode == 0x3 || opcode == 0x5 ||
                    opcode == 0x6 || opcode == 0x8 || opcode == 0xA ||
                    opcode == 0x13 || opcode == 0x24 || opcode == 0x25) {
             lifeUsable = 0; /* conditional / loop / goto / call -- not linear */
-            sc.why |= MP6_LIFEWHY_BRANCH;
-            if (started) {
-                /* A backward jump can re-run a volume move at a time this
-                 * straight-line reader never visits, so the program is not
-                 * merely incomplete past this point -- it is wrong. */
-                envUsable = 0;
-                sc.envWhy |= MP6_ENVWHY_BRANCH;
-            }
-        } else if (opcode == 0x11 && started) {
-            sc.why |= MP6_LIFEWHY_STOPSAMPLE; /* mcmdStopSample -> hwBreak */
-            sc.envWhy |= MP6_ENVWHY_KEYOFF;   /* recorded, NOT a refusal -- see below */
-        } else if (opcode == 0x12 && started) {
-            sc.why |= MP6_LIFEWHY_KEYOFFCMD;  /* mcmdKeyOff */
-            sc.envWhy |= MP6_ENVWHY_KEYOFF;
+            /* A backward jump can re-run a volume move at a time this
+             * straight-line reader never visits, so the program is not
+             * merely incomplete past this point -- it is wrong. */
+            if (started) envUsable = 0;
         } else if (opcode == 0x59) {
             /* mcmdSetKeyGroup -- see MsmFxEntry.keyGroup. */
             sc.keyGroup = (uint8_t)((p0 >> 8) & 0xFFu);
             sc.keyGroupKill = (uint8_t)(((p0 >> 16) & 0xFFu) != 0);
         } else if (opcode == 0x0C || opcode == 0x16 || opcode == 0x21) {
-            sc.hasAdsr = 1; /* SetADSR / SetADSRFromCtrl / ScaleVolumeDLS */
-            envUsable = 0;  /* a real ADSR state machine, not a linear move */
-            sc.envWhy |= MP6_ENVWHY_ADSR;
+            /* SetADSR / SetADSRFromCtrl / ScaleVolumeDLS: a real ADSR state
+             * machine, not a linear move. */
+            envUsable = 0;
         } else if (opcode == 0x0D || opcode == 0x0F || opcode == 0x14) {
             uint32_t vFrom = 0, vTo = 0, durMs = 0;
-            sc.envWhy |= MP6_ENVWHY_SAW_VOLOP;
             if (!mp6_msm_env_vol_step(opcode, p0, p1, curVol, MP6_MSM_ENV_UNITY,
                                       &vFrom, &vTo, &durMs)) {
-                envUsable = 0;
-                sc.envWhy |= MP6_ENVWHY_UNMODELLED;
+                envUsable = 0; /* bias byte, real curve, or tick-timed ramp */
             } else if (!started) {
                 /* Before the sample exists an instantaneous set only moves the
                  * running level, which the StartSample step above then emits
                  * as the program's move at time zero; a RAMP would still be
                  * moving when the sample begins, which is not expressible as
                  * a segment measured from the StartSample. */
-                if (durMs != 0) {
-                    envUsable = 0;
-                    sc.envWhy |= MP6_ENVWHY_PRESTART;
-                } else {
-                    curVol = vTo;
-                }
-            } else if (!envTimeKnown) {
+                if (durMs != 0) envUsable = 0;
+                else curVol = vTo;
+            } else if (!envTimeKnown || env.segCount >= MP6_MSM_SE_ENV_MAX_SEGS) {
                 envUsable = 0;
-                sc.envWhy |= MP6_ENVWHY_TIMEUNKNOWN;
-            } else if (env.segCount >= MP6_MSM_SE_ENV_MAX_SEGS) {
-                envUsable = 0;
-                sc.envWhy |= MP6_ENVWHY_TOOMANY;
             } else if (envMs < envPrevEndMs) {
                 /* The engine would restart this move from wherever the
                  * previous ramp had actually got to (synth.c keeps ramping
                  * envCurrent while the macro runs on), a value this reader
                  * does not compute. */
                 envUsable = 0;
-                sc.envWhy |= MP6_ENVWHY_OVERLAP;
             } else {
                 float mFrom = 1.0f, mTo = 1.0f;
                 if (!mp6_msm_env_mul_from_vol(vFrom, &mFrom) ||
                     !mp6_msm_env_mul_from_vol(vTo, &mTo)) {
                     envUsable = 0;
-                    sc.envWhy |= MP6_ENVWHY_UNMODELLED;
                 } else {
                     Mp6MsmEnvSeg *seg = &env.seg[env.segCount++];
                     seg->startMs = envMs;
@@ -643,35 +544,18 @@ static BOOL find_macro_first_sample(MsmSeGroup *grp, uint16_t macroId,
             }
         }
     }
-    /* Falling out of the 64-step window without an explicit terminator is the
-     * same "no duration, but the sample is real" verdict as running past the
-     * blob: the loop's own exits set NOEND / lifeMs, this only covers running
-     * the counter out. */
-    if (i >= 64) sc.why |= MP6_LIFEWHY_NOEND;
     if (envUsable && env.segCount > 0) sc.env = env;
     if (outLife) *outLife = sc;
     return started ? TRUE : FALSE;
 }
 
-/* Full object-id dispatch for an FX_TAB.macro field -- the id's top 2
- * bits select the object TABLE, exactly src/musyx/runtime/synth.c's own
- * dispatch (StartLayer's `switch (l->id & 0xC000)`: 0 -> macStart, 0x4000
- * -> StartKeymap, 0x8000 -> StartLayer):
- *   0x0000: a plain macro -- resolve its first StartSample.
- *   0x4000: a KEYMAP -- 128 x 8-byte KEYMAP entries (one per MIDI key,
- *     include/musyx/synthdata.h); pick entry [key & 0x7f], apply its
- *     transpose, recurse on ITS id (which may be a macro or a layer --
- *     never another keymap, per StartKeymap's own `!= 0x4000` guard).
- *   0x8000: a LAYER -- u32 num + num x 12-byte LAYER rows (id/keyLow/
- *     keyHigh/transpose/volume/prioOffset/panning); the real engine
- *     starts EVERY row covering the key (that's what layering means --
- *     e.g. gid 176's layer 0x8021, seId 1180, is a 2-row stack of
- *     samples 1357+1358). This port resolves the FIRST covering row only
- *     -- one voice per SE, matching msmSePlay's existing single-voice
- *     shape -- and logs the rows it skips, loudly, so the simplification
- *     is visible per-load.
- * `key` starts as FX_TAB.key. depth guards recursion (real data here is
- * at most layer->macro; keymap->layer->macro is the deepest legal chain). */
+/* FX_TAB.macro's top two bits pick the object table, as synth.c does:
+ *   0x0000 a macro: its first StartSample.
+ *   0x4000 a keymap: 128 8-byte entries; take [key & 0x7f], apply its
+ *          transpose and recurse (a macro or a layer, never a keymap).
+ *   0x8000 a layer: num, then 12-byte rows; the engine starts every row
+ *          covering the key, this starts the first only and logs the rest.
+ * depth bounds recursion (keymap -> layer -> macro at most). */
 BOOL msm_resolve_first_sample(MsmSeGroup *grp, uint16_t objId, int key, int depth,
                           uint16_t *outSampleId, MsmMacroScan *outLife)
 {
@@ -702,7 +586,6 @@ BOOL msm_resolve_first_sample(MsmSeGroup *grp, uint16_t objId, int key, int dept
     case 0x8000: { /* LAYER */
         const uint8_t *m = msm_pool_find_node(grp, 0xC /* POOL_DATA.layerOff */, objId);
         uint32_t num, i;
-        int matched = 0;
         BOOL resolved = FALSE;
         if (!m) return FALSE;
         if (!msm_group_span(grp, (uint64_t)(m - grp->blob), 12, "LAYER header")) return FALSE;
@@ -719,16 +602,10 @@ BOOL msm_resolve_first_sample(MsmSeGroup *grp, uint16_t objId, int key, int dept
             uint8_t keyLow = row[2], keyHigh = row[3];
             int8_t transpose = (int8_t)row[4];
             if (subId == 0xFFFF || key < keyLow || key > keyHigh) continue;
-            matched++;
             if (!resolved) {
                 resolved = msm_resolve_first_sample(grp, subId, key + transpose, depth - 1,
                                                outSampleId, outLife);
             }
-        }
-        if (matched > 1) {
-            printf("[AUDIO] resolve_first_sample: layer %#x covers key %d with %d rows -- "
-                   "single-voice port plays the FIRST row only (see the layer scope note)\n",
-                   (unsigned)objId, key, matched);
         }
         return resolved;
     }
@@ -773,81 +650,34 @@ static void resolve_fx_table(MsmSeGroup *grp, uint32_t groupDataOff)
         MsmMacroScan life;
         memset(&life, 0, sizeof(life));
         if (msm_resolve_first_sample(grp, objId, key, 4, &sampleId, &life)) {
-            if (!add_fx_entry(grp, fid, sampleId, &life)) return;
+            if (!add_fx_entry(grp, fid, sampleId, e[4], &life)) return;
         }
     }
 }
 
-/* A/B switch for the authored VOLUME ENVELOPE, diagnostics only:
- * MP6_AUDIO_NO_MACRO_ENV=1 restores the pre-fix behavior (flat gain for the
- * whole voice) in the SAME binary, so "before" and "after" are one build and
- * one method. Same shape and same reason as MP6_AUDIO_NO_MACRO_LIFE below.
- * Latched on first use: msmSePlay reads it per start, and a value that changed
- * mid-run would make two voices of the same seId disagree. */
-int mp6_se_macro_env_disabled(void)
-{
-    static int s_disabled = -1;
-    if (s_disabled < 0) {
-        const char *e = getenv("MP6_AUDIO_NO_MACRO_ENV");
-        s_disabled = (e != NULL && *e != '\0' && *e != '0') ? 1 : 0;
-    }
-    return s_disabled;
-}
-
-/* Resolve an fx's compiled envelope onto a voice about to start, or leave
- * `out` neutral (segCount 0 -- the mixer never touches that voice's gain).
- *
- * THE LOOP GATE is the load-bearing part. The mixer reads the envelope at the
- * voice's SAMPLE INDEX, which is only a faithful clock for elapsed time while
- * the index advances monotonically from zero; a voice that still LOOPS rewinds
- * its index on every wrap and would replay a timed move forever. So a TIMED
- * program is installed only once the voice is a one-shot -- which is usually
- * already true here, because a macro linear enough to compile a timed program
- * is usually also linear enough for mp6_se_authored_note_frames to have
- * flattened its loop, and that is exactly why msmSePlay calls this AFTER the
- * flattening rather than before.
- *
- * A CONSTANT program (mp6_msm_env_is_constant) has no timed move to replay and
- * is therefore installed on looping voices too. That is not a nicety: MP6's
- * muted fx are authored precisely that way -- one instantaneous ScaleVolume
- * before the StartSample, then a loop-flagged sample held until keyoff -- so
- * gating them out would leave the loudest wrong sound in the bank untouched. */
+/* Put an fx's envelope on a starting voice, or leave it neutral. A timed
+ * program needs a monotonic sample index, so it is installed only on
+ * one-shots (msmSePlay calls this after flattening loops). A constant program
+ * also goes on looping voices: the bank's muted fx are one ScaleVolume before
+ * a looping sample. */
 void mp6_se_install_env(const Mp6MsmSeEnv *env, const MsmSampleInfo *info,
                         int loopMode, Mp6MsmEnvPlan *out)
 {
     uint32_t rate;
     memset(out, 0, sizeof(*out));
-    if (mp6_se_macro_env_disabled() || env == NULL || env->segCount == 0) return;
+    if (env == NULL || env->segCount == 0) return;
     if (loopMode != 0 && !mp6_msm_env_is_constant(env)) return;
     rate = info->sampleRateHz ? info->sampleRateHz : MP6_MSM_OUT_RATE;
     if (!mp6_msm_env_plan(env, rate, out)) memset(out, 0, sizeof(*out));
 }
 
-/* THE AUTHORED NOTE LENGTH, in the sample's own native frames, or 0 for
- * "no cap -- play the sample/loop exactly as before".
- *
- * Non-zero only for a LOOP-FLAGGED sample whose macro carries a usable
- * linear duration (MsmFxEntry.lifeMs): a one-shot sample already ends at
- * its own length, and a keyoff-held macro really does sound until the game
- * calls msmSeStop. msmSePlay uses this to flatten the loop into a finite
- * one-shot; the savestate position validator uses it to compute the same
- * bound, so the two can never disagree about how long a voice may be. */
-uint32_t mp6_se_authored_note_frames(const MsmSampleInfo *info, uint32_t lifeMs,
-                                     int loopMode, uint32_t loopEndFrame)
+/* Authored note length in native frames for a loop-flagged sample with a
+ * linear macro duration, else 0 (play as before). msmSePlay flattens the loop
+ * with it, and the savestate validator uses the same bound. */
+uint32_t mp6_se_authored_note_frames(const MsmSampleInfo *info, uint32_t lifeMs, int loopMode)
 {
     uint32_t rate;
     uint64_t frames;
-    /* A/B switch, diagnostics only: MP6_AUDIO_NO_MACRO_LIFE=1 restores the
-     * pre-fix behavior (loop until the game stops it) in the SAME build, so
-     * "before" and "after" can be measured with one binary and one method. */
-    static int s_disabled = -1;
-    if (s_disabled < 0) {
-        const char *e = getenv("MP6_AUDIO_NO_MACRO_LIFE");
-        s_disabled = (e != NULL && *e != '\0' && *e != '0') ? 1 : 0;
-    }
-    if (s_disabled) return 0;
-
-    (void)loopEndFrame;
     if (loopMode <= 0 || lifeMs == 0 || info == NULL) return 0;
     rate = info->sampleRateHz ? info->sampleRateHz : MP6_MSM_OUT_RATE;
     frames = ((uint64_t)lifeMs * rate + 999u) / 1000u;
@@ -966,46 +796,19 @@ static BOOL validate_sdir(MsmSeGroup *grp)
 }
 
 /* =======================================================================
- * DYNAMIC GROUPS -- the load/unload core the game-facing
- * msmSysLoadGroup/msmSysDelGroupAll/... API (further below) and the
- * init-time base-group loads both run through.
+ * Dynamic groups: the load/unload core behind msmSysLoadGroup & co. and the
+ * base-group loads.
  *
- * GAME-SIDE FLOW this implements (matching the real decomp code exactly):
- * game/audio.c's HuAudSndGrpSetSet(grpSet) does msmSysDelGroupAll() ->
- * msmSysGetSampSize(grpSet) -> HuMemDirectMalloc a STAGING buffer ->
- * msmSysLoadGroup(grpSet, buf, FALSE) -> HuMemDirectFree (the buffer is a
- * DVD->ARAM staging area on real hardware, freed right after the load --
- * this port reads straight from the .msm into its own malloc'd blobs and
- * ignores `buf` entirely, so the game's malloc/free round-trip is
- * preserved but never dereferenced). Callers: src/REL/bootDll/boot.c:
- * 167/312 (MSM_GRP_MENU at boot -- BEFORE OpeningExec, which is what
- * makes the opening-storybook seIds 1200..1204 = gid 176 resolve) and
- * game/objmain.c's omWatchOverlayProc -> HuAudDllSndGrpSet(overlay) on
- * every scene/overlay switch (openingdll/mdseldll -> MSM_GRP_MENU=9 ->
- * gid 176, fileseldll -> MSM_GRP_FILESEL=8 -> gid 184 -- seIds
- * 1163/1164/1167 are gid 184, 1180/1188..1194/1200..1204 are gid 176).
+ * HuAudSndGrpSetSet does DelGroupAll, GetSampSize, mallocs a staging buffer,
+ * LoadGroup, then frees it; the buffer is ignored here (ARAM staging on
+ * hardware). Boot loads MSM_GRP_MENU before the opening, and every overlay
+ * switch sets its own group (omWatchOverlayProc -> HuAudDllSndGrpSet).
  *
- * grpId UNIT: a grpInfo-table INDEX (include/msm_grp.h's MSM_GRP_*), NOT a
- * gid and NOT a "set" id -- this disc's grpSet table is EMPTY
- * (MSM_HEADER.grpSetSize == 0), and the real msmSysLoadGroup indexes
- * sys.grpInfo[grpId] directly (src/msm/msmsys.c).
- *
- * WHAT LOADING MEANS HERE: malloc + read the group's metadata blob
- * (GRP_HEAD/GROUP_DATA/FX_DATA/POOL macros/SDIR -- everything msmSePlay's
- * existing resolution walks), resolve its FX_DATA into the group's OWN
- * fx->sample index, and record where its sample pool lives in the .msm
- * (samples themselves stay on disk; msmSePlay reads + decodes per play,
- * exactly as it always has for base groups). Unloading frees the blob +
- * fx index -- nothing else in the process references them (voices carry
- * their own decoded PCM copies), enforced by g_grpLock (see its comment).
- *
- * The real engine's grpLoadMode/stack-A-B machinery (msmSysLoadGroupSub's
- * pop/re-push dance) exists to manage a FIXED ARAM window; this port has
- * flat host RAM, so both modes behave identically here: find a free slot,
- * load, done. The shipped game boots into MSM_GROUP_LOAD_AUTO (boot.c:311
- * msmSysSetGroupLoadMode(TRUE)) -- the real engine's own simple
- * find-a-free-slot path, i.e. the semantics below match the mode the game
- * actually runs in, not just approximate it.
+ * grpId is a grpInfo index (MSM_GRP_*), not a gid; this disc's grpSet table is
+ * empty. Loading reads the metadata blob, builds the group's fx-to-sample
+ * index and records where its samples live; unloading frees them (voices
+ * carry their own PCM). The engine's ARAM stack modes don't apply to flat host
+ * memory; the game runs MSM_GROUP_LOAD_AUTO, which is find-a-free-slot.
  * ======================================================================= */
 
 /* g_grpLock must be held. Returns the loaded group owning `gid`, or NULL. */
@@ -1018,49 +821,6 @@ MsmSeGroup *msm_se_group_find_by_gid(uint16_t gid)
     return NULL;
 }
 
-/* g_grpLock must be held. Formats "gid,gid,..." of every loaded group into
- * buf (for the msmSePlay unresolved-id diagnostic + load/unload logs). */
-void msm_se_group_loaded_gids_str(char *buf, size_t bufSize)
-{
-    int i;
-    size_t used = 0;
-    buf[0] = '\0';
-    for (i = 0; i < MP6_MSM_MAX_SE_GROUPS; i++) {
-        if (!g_seGroups[i].inUse) continue;
-        used += (size_t)snprintf(buf + used, bufSize - used, "%s%u%s",
-                                 used ? "," : "", (unsigned)g_seGroups[i].gid,
-                                 g_seGroups[i].baseGrpF ? "*" : "");
-        if (used >= bufSize - 8) break;
-    }
-}
-
-/* Every malloc'd host metadata byte one loaded group owns: its data blob, its
- * fx index, and its sparse volume-envelope rows -- i.e. exactly what
- * msm_se_group_unload frees. One helper because three call sites report this
- * number (the load log, msmSysDelGroupAll's freed-bytes total, and
- * msmSysDelGroupBase's) and all three must agree; when the fx entry changed
- * size they were three separate expressions to keep in step. */
-static uint32_t se_group_bytes(const MsmSeGroup *G)
-{
-    return G->blobSize +
-           (uint32_t)G->fxCap * (uint32_t)sizeof(MsmFxEntry) +
-           (uint32_t)G->fxEnvCap * (uint32_t)sizeof(MsmFxEnvRow);
-}
-
-/* g_grpLock must be held. Totals for the memory-discipline logs: count +
- * malloc'd metadata bytes of loaded groups. */
-static void se_group_totals(int *outCount, uint32_t *outBytes)
-{
-    int i, n = 0;
-    uint32_t b = 0;
-    for (i = 0; i < MP6_MSM_MAX_SE_GROUPS; i++) {
-        if (!g_seGroups[i].inUse) continue;
-        n++;
-        b += se_group_bytes(&g_seGroups[i]);
-    }
-    *outCount = n;
-    *outBytes = b;
-}
 
 /* g_grpLock must be held. Frees everything the slot owns. */
 void msm_se_group_unload(MsmSeGroup *G)
@@ -1146,8 +906,7 @@ static s32 se_group_load(int grpIdx, int baseGrpF, int dynBaseF, const char *why
     MsmSeGroup *G;
     MsmSeGroup *existing;
     s32 materializeResult;
-    int slot, count;
-    uint32_t bytes;
+    int slot;
 
     if (grpIdx <= 0 || grpIdx >= g_grpInfoCount) {
         /* index 0 is the reserved/sentinel grpInfo slot on real hardware too
@@ -1167,8 +926,6 @@ static s32 se_group_load(int grpIdx, int baseGrpF, int dynBaseF, const char *why
         if (baseGrpF && !existing->baseGrpF) {
             existing->baseGrpF = 1;
             existing->dynBaseF = dynBaseF;
-            printf("[AUDIO] se_group_load(%s): grpIdx=%d gid=%u already loaded -- PROMOTED to base\n",
-                   why, grpIdx, (unsigned)gi->gid);
         }
         return 0;
     }
@@ -1209,14 +966,8 @@ static s32 se_group_load(int grpIdx, int baseGrpF, int dynBaseF, const char *why
     if (materializeResult != 0) return materializeResult;
     G->loadOrder = g_grpLoadCounter++;
 
-    se_group_totals(&count, &bytes);
-    printf("[AUDIO] msm group LOADED (%s): grpIdx=%d gid=%u%s blob=%u bytes fx=%d sampPool@%#x+%#x "
-           "-- now %d group(s), %u metadata bytes total\n",
-           why, grpIdx, (unsigned)G->gid, baseGrpF ? " BASE" : "", (unsigned)G->blobSize,
-           G->fxCount, (unsigned)G->sampPoolFileOfs, (unsigned)gi->sampSize, count, (unsigned)bytes);
     return 0;
 }
-
 
 /* Parses MP6_SND.msm (header -> MSM_INFO's baseGrp[] -> SE table -> each
  * base group's own data blob -> its FX_DATA -> per-group fx index). Called
@@ -1317,6 +1068,26 @@ void msm_se_bank_init(const char *msmPath)
         return;
     }
     for (i = 0; i < baseGrpNum; i++) baseGrpIdx[i] = infoBuf[41 + i];
+    g_msmSurroundF = (int8_t)infoBuf[11];
+    /* The aux effect presets (msmSysInit reads MSM_INFO.auxParamA/B and the
+     * MSM_HEADER aux table the same way; msm_aux.c). */
+    {
+        uint32_t auxOfs = be32(hdr + 24), auxSize = be32(hdr + 28);
+        uint8_t *auxRaw = NULL;
+        if (auxSize != 0) {
+            if (!mp6_msm_span_valid_u32(g_msmFileSize, auxOfs, auxSize) ||
+                (auxRaw = (uint8_t *)malloc(auxSize)) == NULL || !msm_read_range(auxOfs, auxSize, auxRaw)) {
+                fprintf(stderr, "[AUDIO] msm_se_bank_init: aux parameter table unreadable -- no effects\n");
+                free(auxRaw);
+                auxRaw = NULL;
+                auxSize = 0;
+            }
+        }
+        mp6_lock();
+        (void)mp6_msm_aux_load(auxRaw, auxSize, (int8_t)infoBuf[14], (int8_t)infoBuf[15]);
+        mp6_unlock();
+        free(auxRaw);
+    }
     g_seDefCount = (int)(seSize / 16);
     g_seDefs = (MsmSeDef *)malloc((size_t)g_seDefCount * sizeof(MsmSeDef));
     if (!g_seDefs) {
@@ -1333,10 +1104,18 @@ void msm_se_bank_init(const char *msmPath)
         }
         for (i = 0; i < g_seDefCount; i++) {
             const uint8_t *e = raw + (size_t)i * 16;
+            memset(&g_seDefs[i], 0, sizeof(g_seDefs[i]));
             g_seDefs[i].gid = (uint16_t)be16(e + 0);
             g_seDefs[i].fxId = (uint16_t)be16(e + 2);
             g_seDefs[i].vol = (int8_t)e[4];
             g_seDefs[i].pan = (int8_t)e[5];
+            g_seDefs[i].pitchBend = (int16_t)be16(e + 6);
+            g_seDefs[i].span = e[8];
+            g_seDefs[i].reverb = e[9];
+            g_seDefs[i].chorus = e[10];
+            g_seDefs[i].emitterF = (int8_t)e[11];
+            g_seDefs[i].emiComp = (int8_t)e[12];
+            memcpy(g_seDefs[i].unk_0D, e + 13, sizeof(g_seDefs[i].unk_0D));
         }
         free(raw);
     }
@@ -1349,8 +1128,6 @@ void msm_se_bank_init(const char *msmPath)
         uint8_t *giRaw = (uint8_t *)malloc(grpInfoSize);
         int numGroupsTotal = (int)(grpInfoSize / 32);
         int loadedBase = 0;
-        int baseCount;
-        uint32_t baseBytes;
 
         if (!giRaw || !msm_read_range(grpInfoOfs, grpInfoSize, giRaw)) {
             fprintf(stderr, "[AUDIO] msm_se_bank_init: failed reading group-info table -- SFX stay silent\n");
@@ -1431,7 +1208,6 @@ void msm_se_bank_init(const char *msmPath)
                 loadedBase++;
             }
         }
-        se_group_totals(&baseCount, &baseBytes);
         g_msmReady = (loadedBase == baseGrpNum);
         if (!g_msmReady) {
             for (i = 0; i < MP6_MSM_MAX_SE_GROUPS; i++) {
@@ -1446,17 +1222,8 @@ void msm_se_bank_init(const char *msmPath)
             return;
         }
 
-        printf("[AUDIO] msm_se_bank_init: .msm bank loaded -- %d SE defs, %d/%d base group(s) resident "
-               "(%u metadata bytes), %d grpInfo entries indexed for DYNAMIC loading (real stack caps "
-               "A=%d B=%d), staging maxima base=%#x dyn=%#x -- SFX playback is ACTIVE\n",
-               g_seDefCount, loadedBase, baseGrpNum, (unsigned)baseBytes, g_grpInfoCount,
-               (int)(int8_t)infoBuf[9], (int)(int8_t)infoBuf[10],
-               (unsigned)g_sampSizeMaxBase, (unsigned)g_sampSizeMaxDyn);
     }
 
-    mp6_se_loop_census();
-    mp6_se_env_census();
-    mp6_se_macro_dump();
 }
 
 /* =======================================================================
@@ -1475,10 +1242,7 @@ s32 msmSysLoadGroup(s32 grp, void *buf, BOOL flag)
 {
     s32 result;
 
-    printf("[AUDIO] msmSysLoadGroup(grp=%d, buf=%p, flag=%d)\n", (int)grp, buf, (int)flag);
     if (!g_msmReady) {
-        printf("[AUDIO] msmSysLoadGroup: no .msm bank loaded on this checkout -- no-op (SFX already "
-               "degraded-silent, matching msmSysInit's own never-block-boot policy)\n");
         return 0;
     }
     if (buf == NULL) {
@@ -1494,8 +1258,6 @@ s32 msmSysLoadGroup(s32 grp, void *buf, BOOL flag)
          * this port's base groups are permanently resident, so this is
          * honestly a no-op success (boot.c:309 calls this on the cold-boot
          * path right before HuAudSndGrpSetSet(MSM_GRP_MENU)). */
-        printf("[AUDIO] msmSysLoadGroup: grp=0 (base-group reload) -- base groups are permanently "
-               "resident in this port, nothing to do\n");
         return 0;
     }
 
@@ -1517,23 +1279,17 @@ s32 msmSysLoadGroup(s32 grp, void *buf, BOOL flag)
 
 s32 msmSysDelGroupAll(void)
 {
-    int i, removed = 0, count;
-    uint32_t freedBytes = 0, bytes;
+    int i;
 
     if (!g_msmReady) return 0;
     mp6_grp_lock();
     for (i = 0; i < MP6_MSM_MAX_SE_GROUPS; i++) {
         MsmSeGroup *G = &g_seGroups[i];
         if (G->inUse && !G->baseGrpF) {
-            freedBytes += se_group_bytes(G);
             msm_se_group_unload(G);
-            removed++;
         }
     }
-    se_group_totals(&count, &bytes);
     mp6_grp_unlock();
-    printf("[AUDIO] msmSysDelGroupAll: unloaded %d dynamic group(s), freed %u metadata bytes -- "
-           "%d group(s) remain (%u bytes)\n", removed, (unsigned)freedBytes, count, (unsigned)bytes);
     return 0;
 }
 
@@ -1549,7 +1305,6 @@ s32 msmSysLoadGroupBase(s32 grpId, void *buf)
     s32 result;
 
     (void)buf; /* staging only, same as msmSysLoadGroup -- never dereferenced */
-    printf("[AUDIO] msmSysLoadGroupBase(grpId=%d, buf=%p)\n", (int)grpId, buf);
     if (!g_msmReady) return 0;
     msmSysDelGroupAll();
     mp6_grp_lock();
@@ -1566,9 +1321,7 @@ s32 msmSysLoadGroupBase(s32 grpId, void *buf)
 s32 msmSysDelGroupBase(s32 grpNum)
 {
     int i, dynBaseCount = 0, removed = 0;
-    uint32_t freedBytes = 0;
 
-    printf("[AUDIO] msmSysDelGroupBase(grpNum=%d)\n", (int)grpNum);
     if (!g_msmReady) return 0;
 
     mp6_grp_lock();
@@ -1597,42 +1350,26 @@ s32 msmSysDelGroupBase(s32 grpNum)
             }
         }
         if (!newest) break;
-        freedBytes += se_group_bytes(newest);
         msm_se_group_unload(newest);
         removed++;
     }
     mp6_grp_unlock();
-    printf("[AUDIO] msmSysDelGroupBase: unloaded %d added-base group(s), freed %u metadata bytes\n",
-           removed, (unsigned)freedBytes);
     return 0;
 }
 
-/* Real mapping (msmsys.c:405, names are CONFUSING but transcribed
- * faithfully): baseGrp!=0 -> sys.sampSizeBase == the max sampSize over
- * every NON-base group (the staging size any DYNAMIC load could need --
- * HuAudSndGrpSetSet passes the target grpSet id here, always nonzero);
- * baseGrp==0 -> sys.sampSize == the max over the BASE groups (boot.c:308
- * uses this to stage the grpId-0 base reload). Honest real values so the
- * game's own staging mallocs are sized exactly as on real hardware
- * (0x2b4560 / 0x158400 on this disc -- both well inside the game heaps
- * that real hardware already satisfied). */
+/* As msmsys.c: TRUE -> the largest non-base group's sample size (dynamic
+ * loads), FALSE -> the largest base group's, so the game's staging mallocs
+ * match hardware (0x2b4560 / 0x158400 on this disc). */
 s32 msmSysGetSampSize(BOOL baseGrp)
 {
     s32 v = baseGrp ? g_sampSizeMaxDyn : g_sampSizeMaxBase;
-    printf("[AUDIO] msmSysGetSampSize(baseGrp=%d) -> %#x\n", (int)baseGrp, (unsigned)v);
     return v;
 }
 
 /* Recorded + logged only: both real modes exist to manage a FIXED ARAM
  * window (MANUAL juggles two group stacks; boot.c:311 switches the shipped
  * game to AUTO right after the cold-boot base reload). This port's flat
- * host-RAM slot table behaves identically either way. Signature is
- * include/msm.h's (s8 -- the decomp .c says s32; the header wins here,
- * exactly as it did for the generated stub this replaces). */
-void msmSysSetGroupLoadMode(s8 mode)
+ * host-RAM slot table behaves identically either way. */
+void msmSysSetGroupLoadMode(s32 mode)
 {
-    printf("[AUDIO] msmSysSetGroupLoadMode(%d)%s\n", (int)mode,
-           mode ? " (AUTO -- the real engine's own simple free-slot path, which is also "
-                  "exactly what this port implements)" : " (MANUAL)");
-    g_grpLoadMode = mode;
 }

@@ -1,37 +1,14 @@
-/* MP6 native port -- developer console SAMPLER and stat-panel text.
- *
- * Two jobs, and the split between them is the whole point of this file.
- *
- * 1. SAMPLE what nothing else records. There are exactly two such things: a
- *    ring of per-present timestamps (nothing in this tree computes a 1% or
- *    0.1% low -- every existing line reports avg/max only, which cannot see a
- *    hitch), and a ring of per-tick phase quadruples (aurora_bridge.c
- *    accumulates those into window SUMS and resets them every 5 seconds, so
- *    the individual ticks are gone by the time anyone looks).
- *
- * 2. READ everything else. The counters this port already maintains are not
- *    re-implemented here, and that is a hard rule rather than a preference:
- *    src/gx/frame_interp.c owns a PERMANENT decline census and cost
- *    accounting -- incremented on every path whether or not MP6_FI_DIAG prints
- *    -- and a second copy kept here could disagree with the [MP6-FI-CENSUS]
- *    line about why a window produced no interpolated present. So the
- *    fps/unit panels call mp6_fi_stats_get() and report what that census
- *    already knows. tools/test_console_contract.py asserts this file holds no
- *    decline counter of its own.
- *
- * COST WHEN CLOSED. mp6_console_stats_active is one relaxed int load -- the
- * shape src/gx/framescope.c's mp6_fs_active() and src/gx/
- * frame_dump.c's s_fdEnabled test already use -- and the GX census hook sites
- * read it before calling in. The per-present and per-tick hooks are called
- * unconditionally (60-500/s, immaterial) and return before touching a clock
- * or a ring while the console is closed.
- *
- * BUILD SPLIT. In tools/build.py's PLATFORM_SOURCES_COMMON like frame_dump.c,
- * and split internally by #ifdef MP6_HEADLESS_BUILD for the same reason: the
- * memory/audio/board panels are pure C over probes that exist in both builds
- * (so a headless run can answer them too), while fps/unit/scenerendering need
- * aurora and the GX bridge, and say so plainly when asked headless.
- */
+/* Developer console sampler and stat-panel text.
+ *   1. It samples only what nothing else records: per-present timestamps (for
+ *      1% / 0.1% lows) and per-tick phase samples (aurora_bridge.c only keeps
+ *      5-second sums).
+ *   2. Everything else is read, not recounted: the Unlocked FPS decline census
+ *      comes from mp6_fi_stats_get(), so the panel and [MP6-FI-CENSUS] can't
+ *      disagree (tools/test_console_contract.py checks there's no second
+ *      counter here).
+ * Closed, the hooks cost one relaxed load. Built in both builds; the fps,
+ * unit and scenerendering panels need the windowed build and say so headless. */
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -41,6 +18,7 @@
 
 #include "mp6_console.h"
 #include "mp6_enhancements.h" /* the AO A/B keeps GPU timing armed */
+#include "mp6_perf.h"
 #ifndef MP6_HEADLESS_BUILD
 #include <aurora/aurora.h>
 #endif
@@ -55,7 +33,6 @@
  * HOST_STATE_SECTION_SOURCES; placed AFTER this file's own includes at
  * preprocessor top level, which verify_host_section_sources() enforces. */
 #include "mp6_host_section.h"
-
 
 /* One relaxed load for the hot GX hook sites. Refreshed once per tick from
  * mp6_console_note_tick_phase(), which runs on every tick regardless -- so a
@@ -85,13 +62,65 @@ static unsigned char s_presentReplay[CS_PRESENT_RING];
 static int           s_presentHead;
 static int           s_presentCount;
 
-typedef struct {
-    long long game, endFrame, overlay, seal, viPost, late, slack;
-} CsPhase;
-
-static CsPhase s_phase[CS_PHASE_RING];
+static Mp6PerfTickTiming s_phase[CS_PHASE_RING];
 static int     s_phaseHead;
 static int     s_phaseCount;
+static int     s_profilerPhaseCount;
+
+typedef struct {
+    long long totalNs;
+    long long maxNs;
+    unsigned count;
+} CsDurationSummary;
+
+/* The profiler uses worker and successful surface-present observations from
+ * Aurora's shared drains. Keep only the next refresh's sum and maximum. */
+static CsDurationSummary s_worker, s_shown;
+static long long s_shownPrevNs;
+static unsigned long long s_encodedDrawSeq;
+static unsigned s_encodedDraws;
+
+static struct {
+    double buildMs;
+    double dispatchMs;
+    unsigned measured;
+    unsigned expected;
+} s_dxr;
+
+void mp6_console_note_dxr(double buildMs, double dispatchMs, unsigned measured, unsigned expected)
+{
+    s_dxr.buildMs = buildMs;
+    s_dxr.dispatchMs = dispatchMs;
+    s_dxr.measured = measured;
+    s_dxr.expected = expected;
+}
+
+static void cs_duration_add(CsDurationSummary *summary, long long ns)
+{
+    summary->totalNs += ns;
+    if (ns > summary->maxNs) summary->maxNs = ns;
+    ++summary->count;
+}
+
+void mp6_console_note_worker(long long elapsedNs, long long presentNs)
+{
+    if (elapsedNs > 0) cs_duration_add(&s_worker, elapsedNs);
+    if (presentNs <= s_shownPrevNs) return;
+    if (s_shownPrevNs != 0) {
+        cs_duration_add(&s_shown, presentNs - s_shownPrevNs);
+    }
+    s_shownPrevNs = presentNs;
+}
+
+void mp6_console_note_encoded_draws(unsigned long long seq, unsigned draws, int render)
+{
+    if (render) {
+        s_encodedDrawSeq = seq;
+        s_encodedDraws = draws;
+    } else if (seq == s_encodedDrawSeq && s_encodedDraws != UINT32_MAX) {
+        s_encodedDraws += draws;
+    }
+}
 
 static long s_presentsTotal;
 static long s_replaysTotal;
@@ -125,16 +154,33 @@ void mp6_console_note_present(long begins, long ends)
     if (s_presentCount < CS_PRESENT_RING) s_presentCount++;
 }
 
-void mp6_console_note_tick_phase(long long gameNs, long long endFrameNs,
-                                 long long overlayNs, long long sealNs,
-                                 long long viPostNs, long long lateNs,
-                                 long long slackNs)
+void mp6_console_note_tick_phase(const Mp6PerfTickTiming *timing)
 {
-    CsPhase *p;
+    const int profiler = mp6_console_overlay(MP6_CONSOLE_PANEL_PROFILER);
+    if (!profiler && s_shownPrevNs != 0) {
+        s_shownPrevNs = 0;
+        memset(&s_shown, 0, sizeof(s_shown));
+    }
+    if (!profiler) {
+        if (s_worker.count) memset(&s_worker, 0, sizeof(s_worker));
+        s_encodedDrawSeq = 0;
+        s_dxr.expected = 0;
+        s_profilerPhaseCount = 0;
+    }
 #ifdef AURORA_GPU_STAT_ROWS
-    aurora_gpu_stats_set_enabled(mp6_console_overlay(MP6_CONSOLE_PANEL_GPU) ||
-                                 mp6_console_overlay(MP6_CONSOLE_PANEL_UNIT) ||
-                                 mp6_enh_ao_ab_gpu_timing());
+    {
+#ifdef __ANDROID__
+        /* The GPU Boost Test's GPU durations (src/android/adpf_hint.c). */
+        extern int mp6_gpu_boost_wants_gpu_stats(void);
+        const int gpuBoost = mp6_gpu_boost_wants_gpu_stats();
+#else
+        const int gpuBoost = 0;
+#endif
+        aurora_gpu_stats_set_enabled(profiler ||
+                                     mp6_console_overlay(MP6_CONSOLE_PANEL_GPU) ||
+                                     mp6_console_overlay(MP6_CONSOLE_PANEL_UNIT) ||
+                                     mp6_enh_ao_ab_gpu_timing() || gpuBoost);
+    }
 #endif
     mp6_console_stats_active = mp6_console_stats_armed();
     if (!mp6_console_stats_active) return;
@@ -146,16 +192,10 @@ void mp6_console_note_tick_phase(long long gameNs, long long endFrameNs,
      * sampling point, and it is in the common build because every probe
      * behind them links headless. */
     cs_game_counters_sample();
-    p = &s_phase[s_phaseHead];
-    p->game = gameNs;
-    p->endFrame = endFrameNs;
-    p->overlay = overlayNs;
-    p->seal = sealNs;
-    p->viPost = viPostNs;
-    p->late = lateNs;
-    p->slack = slackNs;
+    s_phase[s_phaseHead] = *timing;
     s_phaseHead = (s_phaseHead + 1) % CS_PHASE_RING;
     if (s_phaseCount < CS_PHASE_RING) s_phaseCount++;
+    if (profiler && s_profilerPhaseCount < CS_PHASE_RING) s_profilerPhaseCount++;
 }
 
 /* mp6_console_stats_armed() -- THE one arming predicate -- used to live here,
@@ -166,15 +206,8 @@ void mp6_console_note_tick_phase(long long gameNs, long long endFrameNs,
  * overlay keeps the sampler armed after the bar closes -- against the real
  * code, with no window and no sampler stubs. */
 
-/* =======================================================================
- * 2. GX census.
- *
- * Per-frame counters, snapshotted into a "last complete frame" set by
- * mp6_console_note_frame_reset() at the point aurora_bridge.c already resets
- * its own per-frame draw index. Reporting the PREVIOUS frame is what
- * MP6_DIAG_DRAWCOUNT does too, and for the same reason: a panel reading the
- * live counters would show a frame caught mid-emission.
- * ======================================================================= */
+/* 2. GX census: per-frame counters, published as the previous complete frame
+ * when aurora_bridge.c resets its draw index (a live frame is half emitted). */
 
 static unsigned s_primCur[8], s_primLast[8];
 static unsigned s_vertsCur, s_vertsLast;
@@ -223,21 +256,10 @@ void mp6_console_note_frame_reset(void)
     if (mp6_console_stats_active) cs_frame_counters_sample();
 }
 
-/* =======================================================================
- * 2b. HuPrc process slices -- `stat game`'s cycle rows.
- *
- * The retail game's "game thread" is the HuPrc process list, so the reference's
- * per-stage breakdown maps onto PER-PROCESS execution time. src/os/
- * process_native.c's DispatchProcessAndWait is the one boundary a process runs
- * across, and it hands each slice here keyed by the process's entry function --
- * the same identity the OM census symbolizes objFuncs with.
- *
- * Rows are keyed by entry POINTER and symbolized lazily, once, at panel build
- * time: mp6_symbolize_addr() goes through dbghelp, which must never run on the
- * dispatcher path. The counters are windowed exactly like the Counters block
- * (cs_window_roll publishes and zeroes), so CallCount is genuinely
- * slices-per-window rather than a total that only ever grows.
- * ======================================================================= */
+/* 2b. HuPrc process slices for `stat game`: the game thread is the process
+ * list, timed in DispatchProcessAndWait and keyed by entry pointer. Symbols are
+ * resolved at panel build time, never on the dispatcher path. Windowed like
+ * the other counters. */
 
 #define CS_PROC_MAX 64
 #define CS_PROC_ROWS 24 /* the reference's row cap; the rest become "[N more]" */
@@ -331,16 +353,7 @@ static void cs_proc_name(CsProcRow *r)
     snprintf(r->name, sizeof(r->name), "%s", sym);
 }
 
-/* =======================================================================
- * 3. Panel record buffer.
- *
- * The grammar (T/G/C/R/M/N, tab-separated) is documented once, in
- * include/mp6_console.h beside mp6_console_panel_text(). Everything here
- * is the emitter for it: cs_put appends without a newline so a row can be
- * assembled cell by cell, and every panel below is written in terms of
- * cs_title, cs_group, cs_cols, cs_row_begin/cs_cell/cs_row_end, cs_more and
- * cs_note rather than laying anything out itself.
- * ======================================================================= */
+/* 3. Panel record emitter for the T/G/C/R/M/N grammar in include/mp6_console.h. */
 
 #define CS_TEXT_MAX 16384
 static char   s_text[CS_TEXT_MAX];
@@ -440,17 +453,9 @@ static void cs_cell(const char *fmt, ...)
 
 static void cs_row_end(void) { cs_nl(); }
 
-/* =======================================================================
- * 3b. Rolling window accumulators.
- *
- * The reference's Counters block is Average | Max | Min over a window, and
- * neither a per-frame snapshot nor a cumulative total can produce a Min. So
- * each counter gets a two-buffer accumulator: samples land in `cur`, and every
- * CS_WINDOW_TICKS ticks `cur` is published into `last` and zeroed. The panel
- * reads `last` -- the previous COMPLETE window -- which is the same discipline
- * the GX census already uses for the previous complete FRAME, and for the same
- * reason: a half-filled window's Min is whatever happened to arrive first.
- * ======================================================================= */
+/* 3b. Windowed accumulators for Average | Max | Min: samples go to `cur`, and
+ * every CS_WINDOW_TICKS ticks `cur` becomes `last` and resets. Panels read
+ * `last`, a complete window. */
 
 typedef struct {
     double sum, mn, mx;
@@ -466,7 +471,6 @@ static void cs_acc_add(CsAcc *a, double v)
 }
 
 static double cs_acc_avg(const CsAcc *a) { return a->n ? a->sum / (double)a->n : 0.0; }
-
 
 /* One Counters row from an accumulator. Empty windows print '-' rather than a
  * zero, because "no sample" and "measured zero" are different answers. */
@@ -491,18 +495,8 @@ static void cs_acc_row(const CsAcc *a, const char *label, const char *unitFmt)
  * label would be claiming window semantics it does not have. */
 #define CS_COUNTER_COLS "Counter\tAverage\tMax\tMin"
 
-/* --- `stat game`'s per-TICK counter set -------------------------------
- *
- * Same two-buffer discipline as the GX counters above, but sampled per TICK
- * from mp6_console_note_tick_phase() and living in the COMMON build, because
- * every probe behind these rows (the scheduler's process list, the OM walk's
- * verdict tallies, the event bus, the mixer) exists headless too.
- *
- * Events are the one derived row: the bus keeps cumulative per-key totals and
- * no global counter, so "events posted" is the DIFFERENCE between consecutive
- * ticks -- which is also the only form with a meaningful Min. A negative delta
- * (a restore rewinding the totals) is clamped to zero rather than reported.
- * ------------------------------------------------------------------- */
+/* `stat game`'s per-tick counters (both builds). Events are the tick-to-tick
+ * difference of the bus's cumulative totals, clamped at zero across a restore. */
 enum {
     CS_G_PROCESSES = 0,
     CS_G_FIBERS,
@@ -620,23 +614,11 @@ static void cs_cycle_emit(CsCycleRow *rows, int n, int cap)
  *    include/mp6_diag_probe.h, which links in both.
  * ======================================================================= */
 
-/* The reference's memory table: UsedMax | Mem% | MemPool | Pool Capacity, ALL
- * rows sorted by usage descending -- pools and categories interleaved, exactly
- * as the reference image shows them, rather than pools-then-categories in
- * source order. That is why every row is built into this array first and
- * emitted afterwards: a sort cannot happen while rows are being printed.
- *
- * POOL rows carry all four columns (used, percent of capacity, pool name,
- * capacity); CATEGORY rows carry UsedMax plus a tag only. A number that is not
- * cheaply available is omitted rather than guessed -- which is why the OS
- * arena rows are categories (a bump heap reports what is LEFT, not a capacity)
- * and why there is no RmlUi-memory row at all.
- *
- * SORT KEY IS ALWAYS BYTES. Every row that appears here has a byte quantity
- * behind it even when its cell is not formatted in MB, which is what makes one
- * ordering meaningful across pools and categories at all; a row with no byte
- * quantity sorts last on a negative key rather than being wedged in at zero
- * beside a genuinely empty heap. */
+/* Memory table: UsedMax | Mem% | MemPool | Pool Capacity, every row sorted by
+ * bytes, pools and categories interleaved, so rows are collected before
+ * printing. Pools fill all four columns; categories only UsedMax (the OS bump
+ * arena reports what's left, not a capacity). Unknown numbers are omitted, and
+ * rows without bytes sort last. */
 #define CS_MEM_COLS "Counter\tUsedMax\tMem%\tMemPool\tPool Capacity"
 #define CS_MEM_ROWS 24
 
@@ -829,22 +811,9 @@ static void cs_panel_gpu(void)
 #endif
 }
 
-/* `stat game` -- the tick broken down by RETAIL PROCESS.
- *
- * The reference's Game group is the game thread's own stage breakdown. This
- * port's game thread IS the HuPrc process list, so the rows are per-process
- * execution time, timed at the one dispatcher boundary a process runs across
- * (src/os/process_native.c) and named by the process's entry symbol.
- *
- * v1 IS FLAT AND SAYS SO. Inclusive would have to include child-process time
- * via the HuPrcChildCreate parentage, and the dispatcher does not nest -- a
- * child is a sibling in processtop that HuPrcCall reaches on its own pass, so
- * a parent's slice genuinely does NOT contain its children's. Attributing them
- * upward needs the parentage walked per slice, which is a change to the
- * scheduler's hot path for a number nobody has asked a question of yet. So
- * Exclusive == Inclusive here, the header says it in the panel rather than in
- * a comment nobody reading the screen can see, and the parentage roll-up is
- * the declared next increment. */
+/* `stat game`: the tick by retail process (timed at the dispatcher, named by
+ * entry symbol). Flat: a child process is a sibling in the list, so a parent's
+ * slice excludes it and Exclusive == Inclusive; the panel says so. */
 static void cs_panel_game(void)
 {
     CsCycleRow rows[CS_PROC_MAX];
@@ -983,13 +952,8 @@ static void cs_panel_audio(void)
     if (a.chansActive == 0) cs_note("(no stream channel is playing)");
 }
 
-#define CS_SEAM_TOP 12
-
 static void cs_panel_board(void)
 {
-    int order[CS_SEAM_TOP];
-    unsigned long counts[CS_SEAM_TOP];
-    int orderN = 0;
     int i, n;
 
     cs_title("Board [STATGROUP_Board]");
@@ -998,42 +962,6 @@ static void cs_panel_board(void)
     cs_row_begin('.', 0); cs_cell("W01 board no"); cs_cell("%d", mp6_diag_board_no()); cs_row_end();
     cs_row_begin('.', 0); cs_cell("board ticks"); cs_cell("%u", mp6_diag_board_ticks()); cs_row_end();
     cs_row_begin('.', 0); cs_cell("board draws"); cs_cell("%u", mp6_diag_board_draws()); cs_row_end();
-
-    /* Seams ranked by call count -- the whole reason the registry exists: a
-     * seam firing every frame and one that fired twice at board open look
-     * identical in the decade-throttled log until the third decade lands.
-     * Straight insertion into a fixed top-N list; the table is bounded and
-     * this runs at the panel refresh rate, not per frame. */
-    n = mp6_diag_seam_count();
-    for (i = 0; i < n; i++) {
-        unsigned long c = 0;
-        int at, j;
-        mp6_diag_seam(i, NULL, NULL, &c);
-        for (at = 0; at < orderN; at++) {
-            if (c > counts[at]) break;
-        }
-        if (at >= CS_SEAM_TOP) continue;
-        for (j = (orderN < CS_SEAM_TOP ? orderN : CS_SEAM_TOP - 1); j > at; j--) {
-            order[j] = order[j - 1];
-            counts[j] = counts[j - 1];
-        }
-        order[at] = i;
-        counts[at] = c;
-        if (orderN < CS_SEAM_TOP) orderN++;
-    }
-    cs_group("Placeholder seams -- %d fired, top %d by call count", n, orderN);
-    cs_cols("Seam\tResult\tCalls");
-    for (i = 0; i < orderN; i++) {
-        const char *sym = "?", *res = "?";
-        unsigned long c = 0;
-        mp6_diag_seam(order[i], &sym, &res, &c);
-        cs_row_begin('.', (orderN > 0 && counts[0] > 0) ? (int)((c * 100ul) / counts[0]) : 0);
-        cs_cell("%s", sym);
-        cs_cell("%s", res);
-        cs_cell("%lu", c);
-        cs_row_end();
-    }
-    cs_more(n - orderN);
 
     n = mp6_diag_event_tail_count();
     cs_group("Event tail -- newest first (%d retained, %d distinct keys)",
@@ -1062,6 +990,7 @@ static void cs_panel_unavailable(const char *name)
 static void cs_panel_fps(void)   { cs_panel_unavailable("FPS"); }
 static void cs_panel_unit(void)  { cs_panel_unavailable("Unit"); }
 static void cs_panel_scene(void) { cs_panel_unavailable("Scene Rendering"); }
+static void cs_panel_profiler(void) { cs_panel_unavailable("Performance Profiler"); }
 static void cs_rates_refresh(void) { }
 static void cs_counters_roll(void) { }
 static void cs_frame_counters_sample(void) { }
@@ -1114,7 +1043,8 @@ extern void mp6_render_res_get(int *winW, int *winH, int *renderW, int *renderH)
 /* --- percentiles ------------------------------------------------------
  * "1% low" is the frame time at the 99th percentile of the retained present
  * intervals -- the worst 1% of the frames the user actually saw, which is
- * where a stutter appears and where an average never does. */
+ * where a stutter appears and where an average never does. With vsync the
+ * intervals are first turned into time on screen (cs_fifo_shown). */
 
 static int cs_cmp_ll(const void *a, const void *b)
 {
@@ -1127,6 +1057,47 @@ typedef struct {
     int    replays;   /* how many of the retained presents were interpolated */
     double avgMs, lowOnePctMs, lowTenthPctMs, maxMs, minMs, spanSec;
 } CsFrameTimes;
+
+/* With vsync the swap chain is FIFO (Fifo or FifoRelaxed): every frame is
+ * shown, for whole refreshes, in order, and when Present RETURNED is not when
+ * the frame reached the screen (the queue absorbs one handed over 1-2 ms
+ * late). Rewrites the n present intervals in place as the time each frame
+ * stayed on screen. behind[k] = refreshes elapsed at present k minus frames
+ * presented (phase follows slow drift); a missed refresh is a lasting step up
+ * in it, a late present with the next one back on the grid is jitter, so steps
+ * come from the lowest value over the next CS_FIFO_AHEAD presents.
+ * tools/perf.py fifo_refreshes_shown is the same reduction. Returns n. */
+#define CS_FIFO_AHEAD 8
+static int cs_fifo_shown(long long *intervals, int n, long long *sum)
+{
+    static int behind[CS_PRESENT_RING];
+    Mp6DisplayInfo di;
+    double refresh, phase = 0.0, t = 0.0;
+    int k, j, prevFloor = 0;
+    if (!mp6_display_info_get(&di) || !di.vsyncOn || di.uncapped || di.refreshMilliHz <= 0) return n;
+    refresh = 1e12 / (double)di.refreshMilliHz;
+    behind[0] = 0;
+    for (k = 1; k <= n; k++) {
+        double slot;
+        t += (double)intervals[k - 1];
+        slot = floor((t - phase) / refresh + 0.5);
+        phase += 0.02 * ((t - phase) - slot * refresh);
+        behind[k] = (int)slot - k;
+    }
+    *sum = 0;
+    for (k = 0; k <= n; k++) {
+        int lowest = behind[k];
+        for (j = k + 1; j <= n && j < k + CS_FIFO_AHEAD; j++)
+            if (behind[j] < lowest) lowest = behind[j];
+        if (k > 0) {
+            const int steps = lowest > prevFloor ? lowest - prevFloor : 0;
+            intervals[k - 1] = (long long)((1 + steps) * refresh + 0.5);
+            *sum += intervals[k - 1];
+        }
+        prevFloor = lowest;
+    }
+    return n;
+}
 
 static void cs_frame_times(CsFrameTimes *out)
 {
@@ -1149,6 +1120,7 @@ static void cs_frame_times(CsFrameTimes *out)
         sum += d;
     }
     if (n == 0) return;
+    n = cs_fifo_shown(scratch, n, &sum);
     out->n = n;
     out->avgMs = (double)sum / (double)n / 1e6;
     out->spanSec = (double)sum / 1e9;
@@ -1161,34 +1133,26 @@ static void cs_frame_times(CsFrameTimes *out)
 
 typedef struct { double avgMs, maxMs; } CsBucket;
 
-static void cs_bucket(size_t offset, CsBucket *out)
+static void cs_bucket(size_t offset, int count, CsBucket *out)
 {
     int i;
     long long sum = 0, mx = 0;
     out->avgMs = 0.0;
     out->maxMs = 0.0;
-    if (s_phaseCount == 0) return;
-    for (i = 0; i < s_phaseCount; i++) {
+    if (count == 0) return;
+    for (i = 0; i < count; i++) {
         int idx = (s_phaseHead - 1 - i + CS_PHASE_RING * 2) % CS_PHASE_RING;
         long long v = *(const long long *)((const char *)&s_phase[idx] + offset);
         if (v < 0) v = 0;
         sum += v;
         if (v > mx) mx = v;
     }
-    out->avgMs = (double)sum / (double)s_phaseCount / 1e6;
+    out->avgMs = (double)sum / (double)count / 1e6;
     out->maxMs = (double)mx / 1e6;
 }
 
-/* The same reduction over the per-tick DIFFERENCE of two buckets.
- *
- * This exists because max(a) - max(b) is not max(a - b). The overlay bracket
- * sits INSIDE the endframe bracket on every tick, so "GX submit" is the
- * per-tick remainder endFrame-overlay; reducing the two buckets separately and
- * subtracting the averages happens to be correct for the MEAN (it is linear)
- * and is simply wrong for the MAX -- it reports the worst endframe tick, which
- * may be worst precisely BECAUSE the console repainted on it. That made the
- * panel's own footer ("the overlay row is not inside GX submit") false for the
- * one column a hitch shows up in. Subtract per sample, then reduce. */
+/* Reduce the per-tick difference of two buckets: max(a) - max(b) isn't
+ * max(a - b), and GX submit is endframe minus overlay per tick. */
 static void cs_bucket_diff(size_t offset, size_t subOffset, CsBucket *out)
 {
     int i;
@@ -1210,9 +1174,9 @@ static void cs_bucket_diff(size_t offset, size_t subOffset, CsBucket *out)
     out->maxMs = (double)mx / 1e6;
 }
 
-#define CS_BUCKET(field, out) cs_bucket(offsetof(CsPhase, field), (out))
+#define CS_BUCKET(field, out) cs_bucket(offsetof(Mp6PerfTickTiming, field), s_phaseCount, (out))
 #define CS_BUCKET_DIFF(field, sub, out) \
-    cs_bucket_diff(offsetof(CsPhase, field), offsetof(CsPhase, sub), (out))
+    cs_bucket_diff(offsetof(Mp6PerfTickTiming, field), offsetof(Mp6PerfTickTiming, sub), (out))
 
 /* --- the rolling window's counter set ---------------------------------
  * One accumulator per Counters row. `cur` collects; cs_window_roll() publishes
@@ -1324,32 +1288,10 @@ static void cs_panel_fps(void)
     cs_row_end();
 
     {
-        /* THE PRESENT CAP, spelled out. Every counter above measures presents,
-         * and with present sync on the presentable ceiling is the current
-         * OUTPUT's refresh rate -- so a panel that reports presents/s without
-         * reporting that ceiling is reporting half the arithmetic. It sits
-         * directly under the Counters block for that reason: the row that
-         * explains "75.00 presents/s" should be the next thing read.
-         *
-         * A ONE-COLUMN SECTION, and that is the fix for a real defect rather
-         * than a style choice. In a Counter|Value table the value cell is
-         * `flex: 0 0 96dp` (res/rml/overlay.rcss statpanel pcell) because
-         * fixed-width right-aligned cells ARE the column alignment -- which is
-         * right for numbers and wrong for prose. Measured on the first windowed
-         * capture: the display name rendered as "LG ULTRAGE..." and the present
-         * mode as "FIFO (request...", both ellipsised inside 96dp, so neither
-         * the output nor the annotation could actually be read. These four facts
-         * are heterogeneous prose (a vendor name, a rate, a mode, a count), not
-         * a column to compare down, so they get the shape this panel already
-         * uses for prose rows -- a single-column section whose one cell is the
-         * label cell (`flex: 1 1 auto`) and spans the panel's full width, the
-         * same shape `stat diag`'s "Event tail" section uses. Still nowrap +
-         * ellipsis, so a narrow window truncates as everything else does; at
-         * 620dp the longest line here is roughly two thirds of the width.
-         *
-         * Rows are OMITTED entirely when the query fails, never filled with
-         * zeroes -- the same discipline the RenderRes row uses: a made-up
-         * number in a diagnostic panel is worse than a missing one. */
+        /* The present ceiling: with present sync on, the output's refresh rate caps
+                 * presents, so it sits right under the counters. One-column rows, because
+                 * the fixed 96dp value cells truncated the display name and mode. Rows are
+                 * omitted when the query fails, never zero-filled. */
         Mp6DisplayInfo di;
         if (mp6_display_info_get(&di)) {
             cs_group("Present cap");
@@ -1418,17 +1360,9 @@ static void cs_panel_fps(void)
 
 }
 
-/* --- the `stat unit` corner HUD ---------------------------------------
- * NOT a table: the reference is a compact right-aligned Label: value block in
- * a screen corner, colour-coded against the frame budget, alive whether or not
- * the bar is open. It is one overlay latch among the others now, but it keeps
- * its own SHAPE -- src/gx/ui/overlay.cpp gives it the corner the FPS
- * badge it replaces used to own, while every other latched panel gets a
- * stacked table. The 1%/0.1% lows deliberately stay in `stat fps`: a corner
- * HUD that needs reading twice is not a HUD.
- *
- * Row kinds carry the budget verdict: 'g' inside the per-frame budget, 'r'
- * over it, 'x' informational (no budget applies). */
+/* `stat unit`: a compact corner block coloured against the frame budget,
+ * replacing the FPS badge ('g' inside budget, 'r' over, 'x' informational).
+ * The lows stay in `stat fps`. */
 static void cs_hud_ms(const char *label, double ms, double budgetMs)
 {
     cs_row_begin((budgetMs > 0.0) ? ((ms <= budgetMs) ? 'g' : 'r') : 'x', 0);
@@ -1499,12 +1433,111 @@ static void cs_panel_unit(void)
         cs_hud_text("RenderRes", "%.1f%% (%dx%d)",
                     100.0 * (double)renderW / (double)winW, renderW, renderH);
     }
-    cs_hud_text("Draws", "%u", s_drawIndexLast);
+    cs_hud_text("GX draws/tick", "%u", s_drawIndexLast);
     cs_hud_text("Prims", "%u", s_vertsLast);
     cs_row_begin('x', 0);
     cs_cell("Overlay");
     cs_cell("%.2f ms excl", overlay.avgMs);
     cs_row_end();
+}
+
+static void cs_profiler_time(const char *label, double avgMs, double maxMs, double budgetMs)
+{
+    cs_row_begin(budgetMs > 0.0 && avgMs > budgetMs ? 'r' : 'x', 0);
+    cs_cell("%s", label);
+    cs_cell("%.2f", avgMs);
+    cs_cell("%.2f", maxMs);
+    cs_row_end();
+}
+
+static void cs_panel_profiler(void)
+{
+    const double budgetMs = (double)mp6_perf_frame_budget_ns() / 1e6;
+    cs_title("Performance Profiler");
+    cs_note("Frame budget %.2f ms", budgetMs);
+
+    cs_group("Game thread per tick");
+    cs_cols("Stage\tAvg ms\tMax ms");
+    if (s_profilerPhaseCount > 0) {
+        CsBucket game, submit, seal;
+        cs_bucket(offsetof(Mp6PerfTickTiming, game), s_profilerPhaseCount, &game);
+        cs_bucket(offsetof(Mp6PerfTickTiming, endFrame), s_profilerPhaseCount, &submit);
+        cs_bucket(offsetof(Mp6PerfTickTiming, seal), s_profilerPhaseCount, &seal);
+        cs_profiler_time("Game + GX recording", game.avgMs, game.maxMs, 0.0);
+        cs_profiler_time("Submit incl. overlay", submit.avgMs, submit.maxMs, 0.0);
+        cs_profiler_time("Interpolation seal", seal.avgMs, seal.maxMs, 0.0);
+    } else {
+        cs_note("Waiting for game ticks...");
+    }
+    if (s_profilerPhaseCount > 1) {
+        if (s_encodedDrawSeq && s_encodedDraws != UINT32_MAX)
+            cs_note("Draws  %u WebGPU/frame  %u GX/tick", s_encodedDraws, s_drawIndexLast);
+        else
+            cs_note("Draws  WebGPU %s  %u GX/tick",
+                    s_encodedDrawSeq ? "unavailable" : "pending", s_drawIndexLast);
+    }
+
+#ifdef __EMSCRIPTEN__
+    cs_group("Renderer per frame (inline)");
+#else
+    cs_group("Render worker per frame");
+#endif
+    if (s_worker.count) {
+        const double avgMs = (double)s_worker.totalNs / s_worker.count / 1e6;
+        cs_profiler_time("Elapsed incl. waits", avgMs, (double)s_worker.maxNs / 1e6, budgetMs);
+    } else {
+        cs_note("Waiting for renderer samples...");
+    }
+    memset(&s_worker, 0, sizeof(s_worker));
+
+#ifdef __EMSCRIPTEN__
+    cs_group("Presentation");
+    cs_note("Surface presentation timing unavailable in this build.");
+#else
+    if (s_shown.count) {
+        const double intervalMs = (double)s_shown.totalNs / s_shown.count / 1e6;
+        cs_group("Surface presents (%.1f FPS)", 1000.0 / intervalMs);
+        cs_profiler_time("Present interval (ms)", intervalMs, (double)s_shown.maxNs / 1e6, budgetMs);
+    } else {
+        cs_group("Presentation");
+        cs_note("Waiting for surface presents...");
+    }
+    memset(&s_shown, 0, sizeof(s_shown));
+#endif
+
+#ifdef AURORA_GPU_STAT_ROWS
+    AuroraGpuStats gpu;
+    aurora_gpu_stats_read(&gpu);
+    if (gpu.status == 2 && gpu.sampleCount) cs_group("GPU timestamps (%u frames)", gpu.sampleCount);
+    else cs_group("GPU timestamps");
+    if (gpu.status == 0) {
+        cs_note("GPU timing unavailable on this device.");
+    } else if (gpu.status == 3) {
+        cs_note("GPU timing readback failed.");
+    } else if (gpu.sampleCount) {
+        cs_profiler_time("Renderer GPU span", gpu.spanAverageMs, gpu.spanMaxMs, budgetMs);
+        cs_profiler_time("Between timed passes", gpu.betweenAverageMs, gpu.betweenMaxMs, 0.0);
+        /* Aurora sorts pass rows by average GPU time. */
+        for (unsigned i = 0; i < gpu.rowCount && i < 4 && gpu.rows[i].averageMs > 0.0; ++i) {
+            cs_profiler_time(gpu.rows[i].name, gpu.rows[i].averageMs, gpu.rows[i].maxMs, 0.0);
+        }
+    } else {
+        cs_note("Collecting GPU samples...");
+    }
+#else
+    cs_group("GPU timestamps");
+    cs_note("GPU timing unavailable in this build.");
+#endif
+    if (s_dxr.expected) {
+        cs_group("Native ray tracing (last frame, %u %s)",
+                 s_dxr.expected, s_dxr.expected == 1 ? "job" : "jobs");
+        if (s_dxr.measured == s_dxr.expected) {
+            cs_hud_text("Acceleration structure build", "%.2f ms", s_dxr.buildMs);
+            cs_hud_text("Ray dispatch", "%.2f ms", s_dxr.dispatchMs);
+        } else {
+            cs_note("DXR timings incomplete (%u/%u jobs).", s_dxr.measured, s_dxr.expected);
+        }
+    }
 }
 
 static void cs_panel_scene(void)
@@ -1609,10 +1642,24 @@ static void cs_panel_scene(void)
         cs_cell("%u / %u / %u / %u", as->lastVertSize, as->lastIndexSize,
                 as->lastUniformSize, as->lastStorageSize); cs_row_end();
     }
-    cs_row_begin(fi.walkOk ? '.' : 'r', 0);
+    cs_row_begin(fi.walkStatus == MP6_FI_WALK_FAILED ? 'r' : '.', 0);
     cs_cell("FI retained stream");
-    cs_cell("%u B in %u chunk(s), walk %s, %u pos matrices",
-            fi.streamBytes, fi.chunkCount, fi.walkOk ? "ok" : "FAIL", fi.posCount);
+    switch (fi.walkStatus) {
+    case MP6_FI_WALK_DEFERRED:
+        cs_cell("%u B in %u chunk(s), walk deferred, %u captured pos keys",
+                fi.streamBytes, fi.chunkCount, fi.posCount);
+        break;
+    case MP6_FI_WALK_OK:
+        cs_cell("%u B in %u chunk(s), walk ok, %u pos matrices",
+                fi.streamBytes, fi.chunkCount, fi.posCount);
+        break;
+    case MP6_FI_WALK_FAILED:
+        cs_cell("%u B in %u chunk(s), walk failed", fi.streamBytes, fi.chunkCount);
+        break;
+    case MP6_FI_WALK_NONE:
+        cs_cell("No retained stream");
+        break;
+    }
     cs_row_end();
 
 }
@@ -1638,6 +1685,7 @@ const char *mp6_console_panel_text(int panel)
     case MP6_CONSOLE_PANEL_MEMORY: cs_panel_memory(); break;
     case MP6_CONSOLE_PANEL_AUDIO:  cs_panel_audio();  break;
     case MP6_CONSOLE_PANEL_BOARD:  cs_panel_board();  break;
+    case MP6_CONSOLE_PANEL_PROFILER: cs_panel_profiler(); break;
     default: break;
     }
     return s_text;
@@ -1657,9 +1705,15 @@ void mp6_console_savestate_reset(void)
     memset(s_presentReplay, 0, sizeof(s_presentReplay));
     s_presentHead = 0;
     s_presentCount = 0;
+    s_shownPrevNs = 0;
+    memset(&s_shown, 0, sizeof(s_shown));
+    memset(&s_worker, 0, sizeof(s_worker));
+    s_dxr.expected = 0;
+    s_encodedDrawSeq = 0;
     memset(s_phase, 0, sizeof(s_phase));
     s_phaseHead = 0;
     s_phaseCount = 0;
+    s_profilerPhaseCount = 0;
     /* Process slice DURATIONS are wall time from the same clock, so a window
      * straddling the load would report the restore itself as a process. The
      * row IDENTITIES (entry pointer -> symbol) are not timestamps and survive:

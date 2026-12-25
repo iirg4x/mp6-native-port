@@ -1,0 +1,11 @@
+--- a/src/REL/micquizishidll/hint_scene.c
++++ b/src/REL/micquizishidll/hint_scene.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -205,0 +207 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_1B8A, "dai", lbl_1_bss_1B84, lbl_1_bss_1B80, 1.0f, 1000.0f);
+@@ -317 +319,3 @@
+-    fn_1_2AF08(0, 0, 0x100, 0x100, 6, lbl_1_bss_1B28->bmp->data);
++    /* The moving slit is rendered at the left edge of the original 640-wide camera. */
++    fn_1_2AF08((s16)(mp6_widescreen_render_width() / 2 - 320), 0, 0x100, 0x100, 6,
++               lbl_1_bss_1B28->bmp->data);

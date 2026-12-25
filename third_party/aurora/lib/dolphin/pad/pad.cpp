@@ -6,6 +6,7 @@
 #include <dolphin/pad.h>
 #include <dolphin/si.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_timer.h>
 
 #include <array>
 #include <sys/stat.h>
@@ -306,6 +307,11 @@ bool is_mouse_button_pressed(const s32 scancode) {
   const auto buttons = SDL_GetMouseState(&x, &y);
   return (buttons & 1u << (buttonNum - 1)) != 0u;
 }
+
+bool binding_pressed(s32 scancode, const bool* keyboard, int count) {
+  if (is_mouse_scancode(scancode)) return is_mouse_button_pressed(scancode);
+  return keyboard && scancode >= 0 && scancode < count && keyboard[scancode];
+}
 } // namespace
 
 void PADSetSpec(u32 spec [[maybe_unused]]) {}
@@ -600,6 +606,28 @@ static void EnsureMappingLoaded(aurora::input::GameController* controller) {
   }
 }
 
+// Resolve once per PADRead, including buttons also mapped to an axis.
+static bool gamepad_button_down(const aurora::input::GameController* controller, int native) {
+  if (native < 0) {
+    return false;
+  }
+  if (native < 64) {
+    return ((controller->m_buttons.reported >> native) & 1u) != 0;
+  }
+  return SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(native));
+}
+
+static void sample_gamepad_buttons(aurora::input::GameController* controller, bool drop) {
+  static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 64);
+  if (drop) controller->m_buttons.pressed = 0;
+  uint64_t held = 0;
+  for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+    if (SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(b)))
+      held |= uint64_t{1} << b;
+  }
+  aurora_sample_buttons(&controller->m_buttons, held);
+}
+
 static Sint16 _get_axis_value(const aurora::input::GameController* controller, //  NOLINT(*-reserved-identifier)
                               PADAxis axis) {
   const auto iter =
@@ -617,7 +645,7 @@ static Sint16 _get_axis_value(const aurora::input::GameController* controller, /
   }
 
   assert(iter->nativeButton != -1);
-  if (SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(iter->nativeButton))) {
+  if (gamepad_button_down(controller, iter->nativeButton)) {
     return SDL_JOYSTICK_AXIS_MAX;
   }
   return 0;
@@ -721,23 +749,15 @@ u32 PADRead(PADStatus* status) {
     status[i].err = PAD_ERR_NONE;
     if (g_keyboardBindings[i].m_mappingsSet) {
       std::ranges::for_each(
-          g_keyboardBindings[i].m_buttonMapping, [&kbState, &i, &status](const PADKeyButtonBinding& mapping) {
-            if (mapping.scancode > PAD_KEY_INVALID && kbState[mapping.scancode]) {
-              status[i].button |= mapping.padButton;
-            } else if (is_mouse_scancode(mapping.scancode) && is_mouse_button_pressed(mapping.scancode)) {
+          g_keyboardBindings[i].m_buttonMapping, [kbState, numKeys, i, status](const PADKeyButtonBinding& mapping) {
+            if (binding_pressed(mapping.scancode, kbState, numKeys)) {
               status[i].button |= mapping.padButton;
             }
           });
 
       int lx = 0, ly = 0, rx = 0, ry = 0, tl = 0, tr = 0;
       for (const auto& binding : g_keyboardBindings[i].m_axisMapping) {
-        bool pressed = false;
-        if (binding.scancode > PAD_KEY_INVALID) {
-          pressed = binding.scancode < numKeys && kbState[binding.scancode];
-        } else if (is_mouse_scancode(binding.scancode)) {
-          pressed = is_mouse_button_pressed(binding.scancode);
-        }
-        if (!pressed) {
+        if (!binding_pressed(binding.scancode, kbState, numKeys)) {
           continue;
         }
         switch (binding.padAxis) {
@@ -785,11 +805,16 @@ u32 PADRead(PADStatus* status) {
 
     if (controller) {
       EnsureMappingLoaded(controller);
+      // Presses made while the game's pad was blocked (menu, console) belong
+      // to that UI, and ones latched while nothing read the pad are stale;
+      // only presses from the gap since the previous read carry over.
+      sample_gamepad_buttons(controller, g_blockPAD || captureHeldInput ||
+                                             SDL_GetTicksNS() - controller->m_pressedLatchNs > 500'000'000ull);
       bool leftTriggerSet = false;
       bool rightTriggerSet = false;
       std::ranges::for_each(controller->m_buttonMapping, [&controller, &i, &status, &leftTriggerSet,
                                                           &rightTriggerSet](const auto& mapping) {
-        if (SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(mapping.nativeButton))) {
+        if (gamepad_button_down(controller, mapping.nativeButton)) {
           status[i].button |= mapping.padButton;
         }
 
@@ -821,7 +846,7 @@ u32 PADRead(PADStatus* status) {
       }};
 
       for (const auto& [native, button] : kExtButtonMappings) {
-        if (SDL_GetGamepadButton(controller->m_controller, native)) {
+        if (gamepad_button_down(controller, native)) {
           status[i].extButton |= button;
         }
       }

@@ -1,0 +1,5 @@
+--- a/src/REL/m623DLL/scene_entry.cpp
++++ b/src/REL/m623DLL/scene_entry.cpp
+@@ -14 +14 @@
+-extern "C" const s32 heapSize = 0x40000;
++extern const s32 heapSize = 0x40000;

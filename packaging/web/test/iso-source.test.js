@@ -8,6 +8,14 @@ import { test, assertEqual, assertBytesEqual, assertDeepEqual } from "./tiny-tes
 import { openIsoSource } from "../js/iso-source.js";
 import { buildSyntheticIso } from "./fixtures/make-fixture.js";
 
+test("openIsoSource: reject a full-size image with a blank graphics area", async () => {
+    const fixture = buildSyntheticIso();
+    fixture.bytes.fill(0, 0x2000, fixture.fstOffset);
+    const result = await openIsoSource(new Blob([fixture.bytes]));
+    assertEqual(result.ok, false);
+    assertEqual(result.error.includes("graphics"), true);
+});
+
 test("openIsoSource: synthetic fixture opens successfully and reports the right header", async () => {
     const fixture = buildSyntheticIso();
     const blob = new Blob([fixture.bytes]);

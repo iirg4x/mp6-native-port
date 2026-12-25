@@ -1,0 +1,13 @@
+--- a/src/REL/m644dll/stage.c
++++ b/src/REL/m644dll/stage.c
+@@ -3,0 +4 @@
++#include <string.h>
+@@ -43 +44 @@
+-f32 fn_1_65A4(s32, s32, s32);
++float fn_1_65A4(s32 side, s32 route, s32 variant);
+@@ -51 +52 @@
+-extern s32 fn_1_6588(s32 route);
++extern s16 fn_1_6588(s32 route_motion);
+@@ -144,0 +146,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;

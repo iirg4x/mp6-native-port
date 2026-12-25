@@ -1,0 +1,32 @@
+--- a/src/REL/m654DLL/switch_panel.cpp
++++ b/src/REL/m654DLL/switch_panel.cpp
+@@ -43,3 +43,3 @@
+-int lbl_1_bss_C0 = minutesToFrames(1L);
+-float lbl_1_bss_C4 = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
+-std::vector<short> lbl_1_bss_D4;
++int lbl_1_bss_C0 = (60 * (1L * 60));
++float lbl_1_bss_C4 = 0.016666666666666666 * (0.016666666666666666 * (980.665f));
++MP6_REL_OBJECT(RelVector<short>, lbl_1_bss_D4);
+@@ -51,0 +52 @@
++    MP6_REL_ALLOCATORS
+@@ -77 +78 @@
+-    std::vector<int> types(0x15);
++    RelVector<int> types(0x15);
+@@ -102,3 +103,3 @@
+-int fn_1_8AD4(std::vector<Vec> *positions)
+-{
+-    std::vector<GameObject *> sequence;
++int fn_1_8AD4(RelVector<Vec> *positions)
++{
++    RelVector<GameObject *> sequence;
+@@ -251,10 +251,0 @@
+-// This module passes the motion model id and reads the linked model query as int.
+-extern "C" void fn_8002C95C(int modelId, short motionId);
+-extern "C" void fn_800269E8(short modelId, unsigned long attribute);
+-extern "C" void fn_80026790(short modelId, Vec *position);
+-extern "C" int fn_80036EBC(short modelId);
+-extern "C" void fn_80026B8C(short modelId, short layer);
+-extern "C" void fn_80026A44(short modelId, unsigned long attribute);
+-extern "C" void fn_8002D414(short modelId, float time);
+-extern "C" float fn_8002D530(short modelId);
+-

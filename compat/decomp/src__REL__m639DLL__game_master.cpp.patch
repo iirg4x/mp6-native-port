@@ -1,0 +1,10 @@
+--- a/src/REL/m639DLL/game_master.cpp
++++ b/src/REL/m639DLL/game_master.cpp
+@@ -40,0 +41 @@
++    MP6_REL_ALLOCATORS
+@@ -44 +45 @@
+-    long timeLeft;
++    s32 timeLeft;
+@@ -48 +49 @@
+-        long timer_total = timeLeft;
++        s32 timer_total = timeLeft;

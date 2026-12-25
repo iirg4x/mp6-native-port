@@ -1,5 +1,5 @@
 // MP6 web packager tests -- synthetic fixture: a tiny, fully valid fake
-// GameCube disc image built in memory (a few KB), with a real boot.bin
+// GameCube disc image built in memory (about 2.5 MB), with a real boot.bin
 // header, a real 12-byte-entry FST + string table, and real file data at
 // the offsets the FST records. It exercises the same code path a real
 // "Mario Party 6 (USA).iso" does (js/iso-source.js -> js/fst.js ->
@@ -69,6 +69,7 @@ function file(name, content) {
  */
 export function buildSyntheticIso() {
     const tree = dir("", [
+        dir("dll", [file("bootDll.rel", new Uint8Array(94772).fill(73))]),
         dir("data", [file("title.bin", makeContent("title.bin", 40))]),
         dir("data2", [file("x.bin", makeContent("data2/x.bin", 24))]),
         dir("movie", [file("foo.thp", makeContent("movie/foo.thp", 32))]),
@@ -125,7 +126,7 @@ export function buildSyntheticIso() {
 
     const fstEntriesLength = numEntries * FST_ENTRY_SIZE;
     const fstSize = fstEntriesLength + stringTable.length;
-    const fstOffset = BOOT_BIN_LENGTH;
+    const fstOffset = 0x2000 + 2416640;
     let dataCursor = align4(fstOffset + fstSize);
     for (const f of allFileNodes) {
         f.discOffset = dataCursor;
@@ -158,7 +159,8 @@ export function buildSyntheticIso() {
     image.set(textEncoder.encode("GP6E01"), GAME_ID_OFFSET);
     const bootView = new DataView(image.buffer, 0, BOOT_BIN_LENGTH);
     bootView.setUint32(GC_MAGIC_OFFSET, GC_MAGIC_VALUE, false);
-    bootView.setUint32(DOL_OFFSET_FIELD, 0x2000, false); // plausible but unused by the packager
+    bootView.setUint32(DOL_OFFSET_FIELD, 0x2000, false);
+    image.fill(37, 0x2000, fstOffset);
     bootView.setUint32(FST_OFFSET_FIELD, fstOffset, false);
     bootView.setUint32(FST_SIZE_FIELD, fstSize, false);
     bootView.setUint32(FST_MAX_SIZE_FIELD, fstSize, false);

@@ -4,6 +4,7 @@
 
 #include "../internal.hpp"
 #include "../webgpu/gpu.hpp"
+#include "frame_output.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -61,34 +62,37 @@ private:
 
 class ByteBuffer {
 public:
+  enum class Storage : uint8_t { Owned, Borrowed, BorrowedUntilFull };
+
   ByteBuffer() noexcept = default;
   explicit ByteBuffer(size_t size) noexcept
   : m_data(static_cast<uint8_t*>(calloc(1, size))), m_length(size), m_capacity(size) {}
-  explicit ByteBuffer(uint8_t* data, size_t size) noexcept : m_data(data), m_capacity(size), m_owned(false) {}
+  explicit ByteBuffer(uint8_t* data, size_t size, Storage storage = Storage::Borrowed) noexcept
+  : m_data(data), m_capacity(size), m_storage(storage) {}
   ~ByteBuffer() noexcept {
-    if (m_data != nullptr && m_owned) {
+    if (m_storage == Storage::Owned) {
       free(m_data);
     }
   }
   ByteBuffer(ByteBuffer&& rhs) noexcept
-  : m_data(rhs.m_data), m_length(rhs.m_length), m_capacity(rhs.m_capacity), m_owned(rhs.m_owned) {
+  : m_data(rhs.m_data), m_length(rhs.m_length), m_capacity(rhs.m_capacity), m_storage(rhs.m_storage) {
     rhs.m_data = nullptr;
     rhs.m_length = 0;
     rhs.m_capacity = 0;
-    rhs.m_owned = true;
+    rhs.m_storage = Storage::Owned;
   }
   ByteBuffer& operator=(ByteBuffer&& rhs) noexcept {
-    if (m_data != nullptr && m_owned) {
+    if (m_storage == Storage::Owned) {
       free(m_data);
     }
     m_data = rhs.m_data;
     m_length = rhs.m_length;
     m_capacity = rhs.m_capacity;
-    m_owned = rhs.m_owned;
+    m_storage = rhs.m_storage;
     rhs.m_data = nullptr;
     rhs.m_length = 0;
     rhs.m_capacity = 0;
-    rhs.m_owned = true;
+    rhs.m_storage = Storage::Owned;
     return *this;
   }
   ByteBuffer(ByteBuffer const&) = delete;
@@ -129,13 +133,13 @@ public:
   }
 
   void release() {
-    if (m_data != nullptr && m_owned) {
+    if (m_storage == Storage::Owned) {
       free(m_data);
     }
     m_data = nullptr;
     m_length = 0;
     m_capacity = 0;
-    m_owned = true;
+    m_storage = Storage::Owned;
   }
 
   void clear() {
@@ -154,7 +158,7 @@ private:
   uint8_t* m_data = nullptr;
   size_t m_length = 0;
   size_t m_capacity = 0;
-  bool m_owned = true;
+  Storage m_storage = Storage::Owned;
 
   void resize(size_t size, bool zeroed) {
     if (size == 0) {
@@ -165,16 +169,27 @@ private:
       } else {
         m_data = static_cast<uint8_t*>(malloc(size));
       }
-      m_owned = true;
+      m_storage = Storage::Owned;
     } else if (size > m_capacity) {
-      if (!m_owned) {
+      if (m_storage == Storage::Borrowed) {
         abort();
       }
       // Exponential expansion to avoid O(n^2) time complexity.
-      if (size < m_capacity * 2) {
+      if (m_capacity <= SIZE_MAX / 2 && size < m_capacity * 2) {
         size = m_capacity * 2;
       }
-      m_data = static_cast<uint8_t*>(realloc(m_data, size));
+      if (m_storage == Storage::BorrowedUntilFull) {
+        // The mapped prefix remains valid for passes sealed before the spill.
+        auto* host = static_cast<uint8_t*>(malloc(size));
+        if (!host) abort();
+        memcpy(host, m_data, m_length);
+        m_data = host;
+        m_capacity = m_length;
+        m_storage = Storage::Owned;
+      } else {
+        m_data = static_cast<uint8_t*>(realloc(m_data, size));
+        if (!m_data) abort();
+      }
       if (zeroed) {
         memset(m_data + m_capacity, 0, size - m_capacity);
       }
@@ -201,14 +216,19 @@ inline constexpr uint64_t StorageBufferSize = 4194304;   // 4mb
 #else
 inline constexpr uint64_t UniformBufferSize = 25165824;  // 24mb
 inline constexpr uint64_t VertexBufferSize = 5242880;    // 5mb
-inline constexpr uint64_t IndexBufferSize = 1048576;     // 1mb
-inline constexpr uint64_t StorageBufferSize = 8388608;   // 8mb
+// Larger frames use the frame-local index/storage overflow buffers.
+inline constexpr uint64_t IndexBufferSize = 256 * 1024;
+inline constexpr uint64_t StorageBufferSize = 3 * 1024 * 1024;
 #endif
-inline constexpr uint64_t TextureUploadSize = 25165824;  // 24mb
+// Native staging reserves this per in-flight slot. Bursts share mapped
+// overflow pages. Web sends uploads directly to the queue.
+inline constexpr uint64_t TextureUploadSize = 1024 * 1024;
 
 void read_pipeline_stats(AuroraStats& stats) noexcept;
 extern uint32_t g_drawCallCount;
+#ifndef AURORA_PLAYER_BUILD
 extern uint32_t g_mergedDrawCallCount;
+#endif
 extern wgpu::Buffer g_vertexBuffer;
 extern wgpu::Buffer g_uniformBuffer;
 extern wgpu::Buffer g_indexBuffer;
@@ -217,6 +237,11 @@ extern wgpu::BindGroupLayout g_staticBindGroupLayout;
 extern wgpu::BindGroup g_staticBindGroup;
 extern wgpu::BindGroupLayout g_uniformBindGroupLayout;
 extern wgpu::BindGroup g_uniformBindGroup;
+// [MP6] Resident geometry (gx/resident.hpp): group 0 with the resident vertex
+// heap and the frame's storage buffer, and the resident u32 index heap. Render
+// worker only; null before the first upload.
+const wgpu::BindGroup& resident_bind_group(bool residentArrays);
+const wgpu::Buffer& resident_index_buffer();
 
 using BindGroupRef = HashType;
 using PipelineRef = HashType;
@@ -250,22 +275,63 @@ enum class ShaderType : uint8_t {
 void initialize();
 void shutdown();
 
-bool begin_frame();
+bool begin_frame(uint64_t recoveryGeneration = 0);
 bool try_begin_frame();
+uint64_t request_frame_output_recovery() noexcept;
+uint64_t frame_output_recovery_pending() noexcept;
+FrameOutput worker_frame_output() noexcept;
+bool frame_output_allows_present(const FrameOutput& output) noexcept;
+void frame_output_presented(const FrameOutput& output) noexcept;
 // [MP6] 0008 hidden frame: see aurora_hide_next_frame().
 void hide_next_frame() noexcept;
 bool recording_frame_hidden() noexcept;
-bool wait_for_replay_resources(std::chrono::nanoseconds timeout);
+// [MP6] aurora_tick_frame_read_milli().
+uint32_t tick_frame_read_milli() noexcept;
+// [MP6] Held frame: see aurora_hold_next_frame().
+void hold_next_frame() noexcept;
+bool recording_frame_held() noexcept;
+#if !defined(__ANDROID__) || !defined(AURORA_PLAYER_BUILD)
+// [MP6] Refused in-between frames so far, by what was missing: [0] a frame
+// slot (too many frames in flight), [1] room in the worker's queue, [2] a
+// mapped upload buffer.
+void replay_refusals(uint32_t out[3]) noexcept;
+#endif
+// [MP6] The renderer can take `frames` more frames now without waiting: as
+// many frame slots within the frames-ahead limit and mapped upload buffers.
+bool renderer_room(size_t frames) noexcept;
+// [MP6] The frame being recorded is hidden and nothing reads what is drawn
+// from here to its end: the caller may leave those draws undecoded. Asked
+// once, right before the frame's last decode; the answer is then final.
+bool skip_hidden_tail_decode() noexcept;
+bool wait_for_replay_resources(std::chrono::nanoseconds timeout, size_t keep = 0);
+// [MP6] How many frames may exist at once: the one being recorded plus those
+// with the render worker (2 up to the platform's frame slots).
+void set_frames_ahead(size_t frames) noexcept;
 void finish();
-void end_frame(EndFrameCallback callback);
+void end_frame(EndFrameCallback callback, uint64_t endSeq = 0);
+// The public end-frame sequence during deferred encoding and submission.
+uint64_t worker_frame_seq() noexcept;
+#ifndef AURORA_PLAYER_BUILD
+struct WorkerFrameTiming {
+  uint64_t generation;
+  int64_t startNs;
+};
+WorkerFrameTiming worker_frame_timing() noexcept;
+uint64_t frame_timing_generation() noexcept;
+#endif
 uint32_t current_frame() noexcept;
 void render_pass(const wgpu::RenderPassEncoder& pass, uint32_t idx);
 void after_submit() noexcept;
 void gpu_synchronize();
 void after_present() noexcept;
+#ifndef AURORA_PLAYER_BUILD
 float calculate_fps() noexcept;
+#endif
+const TextureRef* previous_efb_copy(ClipRect rect, const TextureRef& dst) noexcept;
+// softenTexels: [MP6] blur level 0 of the resolve (tex_copy_conv::soften).
 void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
-                       Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat = GX_TF_RGBA8);
+                       Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat = GX_TF_RGBA8,
+                       float softenTexels = 0.f);
 
 struct ColorPassDescriptor {
   const char* label = nullptr;
@@ -299,17 +365,37 @@ void clear_offscreen_cache();
 bool retained_begin_record() noexcept;
 bool retained_end_record() noexcept;
 bool retained_can_reuse() noexcept;
+// [MP6] MP6_CLEAR_FOLD (gx command_processor): the current pass began by
+// clearing colour and alpha and has drawn nothing since.
+bool current_pass_clear_pending() noexcept;
+// [MP6] A draw that would fill the whole target with this constant becomes
+// the pending clear's value (only the channels it writes). A retained region
+// records it as one of its ops.
+void fold_into_pass_clear(const Vec4<float>& color, bool writeColor, bool writeAlpha) noexcept;
 bool retained_reuse() noexcept;
 void retained_invalidate() noexcept;
+// [MP6] Which recorded region the next record or reuse uses (aurora_gx_replay_segment).
+void retained_select(size_t slot) noexcept;
+void retained_note_external_state() noexcept;
 // [MP6] Hooked replay: custom draws pushed while recording become recorded ops.
 void retained_allow_custom_draws(bool allow) noexcept;
 uint8_t* retained_uniform_bytes(uint32_t& base, uint32_t& size) noexcept;
+// [MP6] The recorded storage bytes (motion vectors write last frame's
+// positions there on reuse), and a storage push that is not a re-read array.
+uint8_t* retained_storage_bytes(uint32_t& base, uint32_t& size) noexcept;
+void retained_skip_storage(bool skip) noexcept;
+// Whether the recording was made with motion vectors.
+bool retained_motion() noexcept;
 // Verification only: save the current recording, then compare a fresh one to it.
 void retained_snapshot() noexcept;
 const char* retained_compare_snapshot() noexcept;
+// Absolute uniform offset of the first byte the last compare found different (UINT32_MAX: none).
+uint32_t retained_first_uniform_diff() noexcept;
+bool retained_uniform_words(uint32_t at, uint32_t& reused, uint32_t& decoded) noexcept;
 void replay_copy_clear(bool clearColor, bool clearAlpha, bool clearDepth, Vec4<float> clearColorValue,
                        float clearDepthValue);
 bool is_offscreen() noexcept;
+void note_offscreen_input(WGPUTexture texture);
 uint32_t get_sample_count() noexcept;
 void clear_caches() noexcept;
 
@@ -317,6 +403,11 @@ namespace tex_palette_conv {
 struct ConvRequest;
 } // namespace tex_palette_conv
 void queue_palette_conv(tex_palette_conv::ConvRequest req);
+namespace tex_upscale {
+struct Request;
+} // namespace tex_upscale
+// [MP6] Runs before the current render pass, like a palette conversion.
+void queue_texture_upscale(tex_upscale::Request req);
 
 Range push_verts(const uint8_t* data, size_t length, size_t alignment);
 template <typename T>
@@ -340,6 +431,13 @@ static Range push_uniform(const T& data) {
   return push_uniform(reinterpret_cast<const uint8_t*>(&data), sizeof(T));
 }
 Range push_storage(const uint8_t* data, size_t length);
+// [MP6] Where this frame's vertex and index streams end now.
+uint32_t frame_vertex_end() noexcept;
+uint32_t frame_index_end() noexcept;
+// [MP6] This frame's uniform bytes at a Range offset.
+uint8_t* frame_uniform_data(uint32_t offset) noexcept;
+// [MP6] The frame's vertex bytes at offset (nullptr when out of range).
+const uint8_t* frame_vertex_data(uint32_t offset, uint32_t size) noexcept;
 template <typename T>
 static Range push_storage(ArrayRef<T> data) {
   return push_storage(reinterpret_cast<const uint8_t*>(data.data()), data.size() * sizeof(T));
@@ -378,6 +476,19 @@ wgpu::Sampler sampler_ref(const wgpu::SamplerDescriptor& descriptor);
 uint32_t align_uniform(uint32_t value);
 
 Vec2<uint32_t> get_render_target_size() noexcept;
+// [MP6] The pass being recorded is an EFB pass of a frame that writes motion
+// vectors (temporal upscalers): its draws need the two-target pipelines.
+bool recording_motion_pass() noexcept;
+#ifndef AURORA_PLAYER_BUILD
+// [MP6] MP6_GPU_DRAW_TIMES=1: the description of a GX pipeline (pipeline_cache.cpp).
+bool draw_times_enabled() noexcept;
+std::string gx_pipeline_name(PipelineRef hash);
+#else
+inline constexpr bool draw_times_enabled() noexcept { return false; }
+#endif
+// [MP6] Declared in aurora/gfx.hpp: set_material_target, recording_material_pass.
+Viewport current_viewport() noexcept;
+ClipRect current_scissor() noexcept;
 // [MP6] Clips a viewport to a width x height target; true when it overhung.
 bool clip_viewport_to_target(Viewport& viewport, float width, float height) noexcept;
 void set_viewport(const Viewport& viewport) noexcept;
@@ -385,4 +496,16 @@ void set_scissor(const ClipRect& scissor) noexcept;
 
 void push_debug_group(std::string label);
 void insert_debug_marker(std::string label);
+#ifndef AURORA_PLAYER_BUILD
+// [MP6] GX2_SET_DRAW_TAG: the tag recorded with the commands that follow.
+void set_draw_tag(uint32_t tag) noexcept;
+uint32_t draw_tag() noexcept;
+// [MP6] MP6_DRAW_ALPHA_DEAD=2 (check): the tag put on a draw the alpha-dead
+// test would have dropped; MP6_GPU_DRAW_TIMES counts the pixels such draws pass.
+inline constexpr uint32_t AlphaDeadCheckTag = 0xDEADA1FAu;
+// [MP6] MP6_EFB_UNIFORM_DEPTH=2 (check): the tag of the draw that compares a
+// loaded depth the tracking calls uniform with its value (any sample passed
+// disproves it).
+inline constexpr uint32_t UniformDepthCheckTag = 0xDEADDE97u;
+#endif
 } // namespace aurora::gfx

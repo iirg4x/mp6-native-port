@@ -15,7 +15,7 @@ class W05Attachments(unittest.TestCase):
         relative = 'src/REL/w05Dll/board.c'
         original = (Path(build.DECOMP) / relative).read_text()
         patched = apply_patches.apply_unified_diff(original,
-            (ROOT / 'compat/decomp' / (relative + '.patch')).read_text())
+            (ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')).read_text())
         for source, correct in ((original, False), (patched, True)):
             with self.subTest(patched=correct), tempfile.TemporaryDirectory(dir=ROOT / 'build') as tmp:
                 directory = Path(tmp)
@@ -23,7 +23,20 @@ class W05Attachments(unittest.TestCase):
                 for suffix in ('80AC', '80D4', '80FC', '8124'):
                     match = re.search(r'^void fn_1_' + suffix + r'\([^;\n]*\)\s*\{.*?^\}', source, re.M | re.S)
                     self.assertIsNotNone(match)
-                    functions.append(match.group())
+                    function = match.group()
+                    if not correct:
+                        # Upstream now uses typed fields too. Retain the old
+                        # GameCube word offsets as an explicit negative control.
+                        function = function.replace('W05_BOARD_WORK *work = lbl_1_bss_8;',
+                                                    's32 *work = (s32 *)lbl_1_bss_8;')
+                        fields = ('firstHookPlayer', 'firstHookPlayerPoint',
+                                  'firstHookObject', 'firstHookObjectPoint',
+                                  'secondHookPlayer', 'secondHookPlayerPoint',
+                                  'secondHookObject', 'secondHookObjectPoint')
+                        for index, field in enumerate(fields, 124):
+                            function = function.replace(f'work->{field} =', f'work[{index}] =')
+                        self.assertEqual(len(re.findall(r'work\[\d+\] =', function)), 2)
+                    functions.append(function)
                 (directory / 'w05_attachment_subject.inc').write_text('\n'.join(functions))
                 exe = directory / 'w05-attachments.exe'
                 result = subprocess.run([build.ZIG, 'cc', *build.COMMON_FLAGS,

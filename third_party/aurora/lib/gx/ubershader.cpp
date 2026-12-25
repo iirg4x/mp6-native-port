@@ -5,8 +5,11 @@
 #include "../internal.hpp"
 #include "../webgpu/gpu.hpp"
 #include "pipeline.hpp"
+#include "motion.hpp"
 #include "shader_info.hpp"
 
+#include <aurora/gx_fog.h>
+#include <dolphin/gx/GXAurora.h>
 #include <dolphin/gx/GXEnum.h>
 
 #include <array>
@@ -49,15 +52,13 @@ enum : u32 {
 };
 static_assert(W_STAGE + MaxTevStages * STAGE_WORDS == UberConfigWords);
 
-bool is_alpha_bump(GXChannelID id) { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
+// Keep the uniform and the prewarmed pipeline keys stable. The low byte
+// of W_CHANNELS is the raster channel mask. The upper half carries the
+// same material program bits as GX2SetMaterialOutput.
+constexpr u32 PixelLighting = 1u << 8;
+constexpr u32 MaterialShift = 16;
 
-bool uses_texture_sample(const TevStage& stage) {
-  const auto& c = stage.colorPass;
-  const auto& a = stage.alphaPass;
-  return c.a == GX_CC_TEXC || c.a == GX_CC_TEXA || c.b == GX_CC_TEXC || c.b == GX_CC_TEXA || c.c == GX_CC_TEXC ||
-         c.c == GX_CC_TEXA || c.d == GX_CC_TEXC || c.d == GX_CC_TEXA || a.a == GX_CA_TEXA || a.b == GX_CA_TEXA ||
-         a.c == GX_CA_TEXA || a.d == GX_CA_TEXA;
-}
+bool is_alpha_bump(GXChannelID id) { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
 
 std::array<u32, UberConfigWords> pack_config(const ShaderConfig& config, const ShaderInfo& info) {
   std::array<u32, UberConfigWords> w{};
@@ -75,7 +76,11 @@ std::array<u32, UberConfigWords> pack_config(const ShaderConfig& config, const S
   w[W_TEXCOORDS] = static_cast<u32>(info.sampledTexCoords.to_ulong());
   w[W_IND_USED] = static_cast<u32>(info.usedIndStages.to_ulong());
   w[W_COMPACT] = info.compactMatrices ? 1u : 0u;
-  w[W_CHANNELS] = static_cast<u32>(info.sampledColorChannels.to_ulong());
+  const u32 material = config.materialMode | (config.materialTag254 ? GX2_MATERIAL_TAG_254 : 0u) |
+                       (config.materialUnitStage0 ? GX2_MATERIAL_UNIT_STAGE0 : 0u) |
+                       (u32(config.materialSkipFirst) << 4) | (u32(config.materialSkipCount) << 8);
+  w[W_CHANNELS] = static_cast<u32>(info.sampledColorChannels.to_ulong()) |
+                  (config.perPixelLighting ? PixelLighting : 0u) | (material << MaterialShift);
   w[W_ANY_IND] = info.usedIndStages.any() ? 1u : 0u;
   for (u32 i = 0; i < MaxColorChannels; ++i) {
     const auto& cc = config.colorChannels[i];
@@ -108,13 +113,15 @@ std::array<u32, UberConfigWords> pack_config(const ShaderConfig& config, const S
   }
   for (u32 i = 0; i < MaxIndStages; ++i) {
     const auto& s = config.indStages[i];
-    w[W_IND + i * 4 + 0] = s.texCoordId;
+    w[W_IND + i * 4 + 0] = resolve_tev_texcoord(config, s.texCoordId);
     w[W_IND + i * 4 + 1] = s.texMapId;
     w[W_IND + i * 4 + 2] = s.scaleS;
     w[W_IND + i * 4 + 3] = s.scaleT;
   }
   for (u32 i = 0; i < config.tevStageCount && i < MaxTevStages; ++i) {
     const auto& s = config.tevStages[i];
+    const auto coord = resolve_tev_texcoord(config, s.texCoordId);
+    const bool samples = coord != GX_TEXCOORD_NULL && s.texMapId != GX_TEXMAP_NULL && uses_tev_texture(s);
     const u32 b = W_STAGE + i * STAGE_WORDS;
     w[b + 0] = u32(s.colorPass.a) | (u32(s.colorPass.b) << 8) | (u32(s.colorPass.c) << 16) | (u32(s.colorPass.d) << 24);
     w[b + 1] = u32(s.alphaPass.a) | (u32(s.alphaPass.b) << 8) | (u32(s.alphaPass.c) << 16) | (u32(s.alphaPass.d) << 24);
@@ -122,13 +129,13 @@ std::array<u32, UberConfigWords> pack_config(const ShaderConfig& config, const S
                (u32(s.colorOp.outReg) << 24);
     w[b + 3] = u32(s.alphaOp.op) | (u32(s.alphaOp.bias) << 8) | (u32(s.alphaOp.scale) << 16) |
                (u32(s.alphaOp.outReg) << 24);
-    w[b + 4] = u32(s.kcSel) | (u32(s.kaSel) << 8) | (u32(s.texCoordId) << 16) | (u32(s.texMapId) << 24);
+    w[b + 4] = u32(s.kcSel) | (u32(s.kaSel) << 8) | (u32(coord) << 16) | (u32(s.texMapId) << 24);
     w[b + 5] = u32(s.channelId) | (u32(s.tevSwapRas) << 8) | (u32(s.tevSwapTex) << 16) | (u32(s.indTexStage) << 24);
     w[b + 6] = u32(s.indTexFormat) | (u32(s.indTexBiasSel) << 8) | (u32(s.indTexAlphaSel) << 16) |
                (u32(s.indTexMtxId) << 24);
     w[b + 7] = u32(s.indTexWrapS) | (u32(s.indTexWrapT) << 8) | (u32(s.indTexUseOrigLOD) << 16) |
                (u32(s.indTexAddPrev) << 24);
-    w[b + 8] = (s.colorOp.clamp ? 1u : 0u) | (s.alphaOp.clamp ? 2u : 0u) | (uses_texture_sample(s) ? 4u : 0u);
+    w[b + 8] = (s.colorOp.clamp ? 1u : 0u) | (s.alphaOp.clamp ? 2u : 0u) | (samples ? 4u : 0u);
     w[b + 9] = 0;
   }
   return w;
@@ -145,6 +152,9 @@ std::string wgsl_constants() {
   c("W_IND_USED", W_IND_USED); c("W_COMPACT", W_COMPACT); c("W_CHANNELS", W_CHANNELS); c("W_ANY_IND", W_ANY_IND);
   c("W_CC", W_CC); c("W_SWAP", W_SWAP); c("W_ATTR", W_ATTR); c("W_TCG", W_TCG); c("W_IND", W_IND);
   c("W_STAGE", W_STAGE); c("STAGE_WORDS", STAGE_WORDS);
+  c("PIXEL_LIGHTING", PixelLighting); c("MATERIAL_SHIFT", MaterialShift);
+  c("MAT_UNLIT", GX2_MATERIAL_UNLIT); c("MAT_LIT", GX2_MATERIAL_LIT);
+  c("MAT_TAG_254", GX2_MATERIAL_TAG_254); c("MAT_UNIT_STAGE0", GX2_MATERIAL_UNIT_STAGE0);
   c("A_NONE", GX_NONE); c("A_DIRECT", GX_DIRECT); c("A_INDEX8", GX_INDEX8); c("A_INDEX16", GX_INDEX16);
   c("VA_PNMTXIDX", GX_VA_PNMTXIDX); c("VA_TEX0MTXIDX", GX_VA_TEX0MTXIDX); c("VA_POS", GX_VA_POS);
   c("VA_NRM", GX_VA_NRM); c("VA_CLR0", GX_VA_CLR0); c("VA_TEX0", GX_VA_TEX0);
@@ -191,10 +201,6 @@ std::string wgsl_constants() {
   c("ITW_OFF", GX_ITW_OFF); c("ITW_256", GX_ITW_256); c("ITW_128", GX_ITW_128); c("ITW_64", GX_ITW_64);
   c("ITW_32", GX_ITW_32); c("ITW_16", GX_ITW_16); c("ITW_0", GX_ITW_0);
   c("FOG_NONE", GX_FOG_NONE);
-  c("FOG_P_LIN", GX_FOG_PERSP_LIN); c("FOG_O_LIN", GX_FOG_ORTHO_LIN); c("FOG_P_EXP", GX_FOG_PERSP_EXP);
-  c("FOG_O_EXP", GX_FOG_ORTHO_EXP); c("FOG_P_EXP2", GX_FOG_PERSP_EXP2); c("FOG_O_EXP2", GX_FOG_ORTHO_EXP2);
-  c("FOG_P_REVEXP", GX_FOG_PERSP_REVEXP); c("FOG_O_REVEXP", GX_FOG_ORTHO_REVEXP);
-  c("FOG_P_REVEXP2", GX_FOG_PERSP_REVEXP2); c("FOG_O_REVEXP2", GX_FOG_ORTHO_REVEXP2);
   c("CMP_NEVER", GX_NEVER); c("CMP_LESS", GX_LESS); c("CMP_EQUAL", GX_EQUAL); c("CMP_LEQUAL", GX_LEQUAL);
   c("CMP_GREATER", GX_GREATER); c("CMP_NEQUAL", GX_NEQUAL); c("CMP_GEQUAL", GX_GEQUAL); c("CMP_ALWAYS", GX_ALWAYS);
   c("AOP_AND", GX_AOP_AND); c("AOP_OR", GX_AOP_OR); c("AOP_XOR", GX_AOP_XOR); c("AOP_XNOR", GX_AOP_XNOR);
@@ -466,7 +472,7 @@ fn load_tex(i: u32, vidx: u32) -> vec2f {
   return v.xy;
 }
 
-// ---- lighting (shader.cpp lighting_func, per-vertex) ------------------------
+// ---- lighting (shader.cpp lighting_func) ------------------------------------
 fn light_channel(chan: u32, amb_in: vec4f, mat_in: vec4f, mv_pos: vec3f, mv_nrm: vec3f) -> vec4f {
   let base = W_CC + chan * 5u;
   let diff_fn = cw(base + 2u);
@@ -519,6 +525,21 @@ fn channel_src(chan: u32, amb: bool, vtx_color: vec4f) -> vec4f {
   return select(ubuf.cc_mat[chan], ubuf.cc_amb[chan], amb);
 }
 
+fn raster_channel(c: u32, vtx: vec4f, pos: vec3f, nrm: vec3f) -> vec4f {
+  var cc = channel_src(c, false, vtx);
+  if (cw(W_CC + c * 5u + 4u) != 0u) {
+    cc = light_channel(c, channel_src(c, true, vtx), cc, pos, nrm);
+  }
+  let ca = c + 2u;
+  let alpha = channel_src(ca, false, vtx);
+  if (cw(W_CC + ca * 5u + 4u) != 0u) {
+    cc.a = light_channel(ca, channel_src(ca, true, vtx), alpha, pos, nrm).a;
+  } else {
+    cc.a = alpha.a;
+  }
+  return cc;
+}
+
 struct VertexOutput {
     @builtin(position) pos: vec4f,
     @location(0) cc0: vec4f,
@@ -531,6 +552,9 @@ struct VertexOutput {
     @location(7) tex5: vec3f,
     @location(8) tex6: vec3f,
     @location(9) tex7: vec3f,
+    @location(10) mv_pos: vec3f,
+    @location(11) mv_nrm: vec3f,
+    @location(12) unlit0: vec4f,
 };
 
 @vertex
@@ -604,22 +628,17 @@ fn vs_main(
 
     // Color channels (rast0/rast1 in the fragment shader).
     let channels = cw(W_CHANNELS);
+    out.mv_pos = mv_pos;
+    out.mv_nrm = mv_nrm;
+    if (MATERIAL_TARGET && ((channels >> MATERIAL_SHIFT) & 3u) == MAT_UNLIT) {
+      out.unlit0 = vec4f(channel_src(0u, false, in_clr0).rgb, channel_src(2u, false, in_clr0).a);
+    }
     for (var c = 0u; c < 2u; c++) {
       if ((channels & (1u << c)) == 0u) { continue; }
       let vtx = select(in_clr0, in_clr1, c == 1u);
-      var cc: vec4f;
-      // Color part.
-      if (cw(W_CC + c * 5u + 4u) != 0u) {
-        cc = light_channel(c, channel_src(c, true, vtx), channel_src(c, false, vtx), mv_pos, mv_nrm);
-      } else {
-        cc = channel_src(c, false, vtx);
-      }
-      // Alpha part.
-      let ca = c + 2u;
-      if (cw(W_CC + ca * 5u + 4u) != 0u) {
-        cc.a = light_channel(ca, channel_src(ca, true, vtx), channel_src(ca, false, vtx), mv_pos, mv_nrm).a;
-      } else {
-        cc.a = channel_src(ca, false, vtx).a;
+      var cc = vtx;
+      if ((channels & PIXEL_LIGHTING) == 0u) {
+        cc = raster_channel(c, vtx, mv_pos, mv_nrm);
       }
       if (c == 0u) { out.cc0 = cc; } else { out.cc1 = cc; }
     }
@@ -903,8 +922,52 @@ fn ind_wrap(wrap: u32, coord: f32) -> f32 {
   }
 }
 
+fn swap_channel(col: vec4f, slot: u32) -> vec4f {
+    let base = W_SWAP + slot * 4u;
+    return vec4f(swz(col, cw(base)), swz(col, cw(base + 1u)), swz(col, cw(base + 2u)), swz(col, cw(base + 3u)));
+}
+
+// Run the lit and unlit programs on separate registers. They use the same
+// texture fetch, indirect coordinates, constants and bump alpha.
+fn apply_stage(input_regs: array<vec4f, 4>, base: u32, flags: u32, tex: vec4f, ras: vec4f, kc: vec3f, ka: f32,
+               skip_color: bool, unit_scale: bool) -> array<vec4f, 4> {
+    var regs = input_regs;
+    if (!skip_color) {
+      let cpass = cw(base);
+      let cop = cw(base + 2u);
+      let c_out = byte_at(cop, 3u);
+      let scale = select(byte_at(cop, 2u), CS_SCALE_1, unit_scale);
+      let c_val = tev_color(byte_at(cop, 0u), byte_at(cop, 1u), scale, (flags & 1u) != 0u,
+                            color_arg(byte_at(cpass, 0u), regs, tex, ras.rgb, ras.a, kc),
+                            color_arg(byte_at(cpass, 1u), regs, tex, ras.rgb, ras.a, kc),
+                            color_arg(byte_at(cpass, 2u), regs, tex, ras.rgb, ras.a, kc),
+                            color_arg(byte_at(cpass, 3u), regs, tex, ras.rgb, ras.a, kc));
+      regs[c_out] = vec4f(c_val, regs[c_out].a);
+    }
+    let apass = cw(base + 1u);
+    let aop = cw(base + 3u);
+    let a_out = byte_at(aop, 3u);
+    regs[a_out].a = tev_alpha(byte_at(aop, 0u), byte_at(aop, 1u), byte_at(aop, 2u), (flags & 2u) != 0u,
+                              alpha_arg(byte_at(apass, 0u), regs, tex, ras.a, ka),
+                              alpha_arg(byte_at(apass, 1u), regs, tex, ras.a, ka),
+                              alpha_arg(byte_at(apass, 2u), regs, tex, ras.a, ka),
+                              alpha_arg(byte_at(apass, 3u), regs, tex, ras.a, ka));
+    return regs;
+}
+
+fn last_color(regs: array<vec4f, 4>, count: u32) -> vec4f {
+    if (count == 0u) { return regs[0]; }
+    let last = W_STAGE + (count - 1u) * STAGE_WORDS;
+    return vec4f(regs[byte_at(cw(last + 2u), 3u)].rgb, regs[byte_at(cw(last + 3u), 3u)].a);
+}
+
+struct FragmentOutput {
+    @location(0) color: vec4f,
+};
+
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(in: VertexOutput) -> FragmentOutput {
+    var output: FragmentOutput;
     let loads = cw(W_LOADS);
     var regs: array<vec4f, 4>;
     for (var r = 0u; r < 4u; r++) {
@@ -912,8 +975,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         regs[r] = ubuf.tevreg[r];
       }
     }
-    let rast0 = in.cc0;
-    let rast1 = in.cc1;
+    let channels = cw(W_CHANNELS);
+    var rast0 = in.cc0;
+    var rast1 = in.cc1;
+    if ((channels & PIXEL_LIGHTING) != 0u) {
+      let nrm = select(in.mv_nrm, normalize(in.mv_nrm), dot(in.mv_nrm, in.mv_nrm) > 1e-10);
+      if ((channels & 1u) != 0u) { rast0 = raster_channel(0u, in.cc0, in.mv_pos, nrm); }
+      if ((channels & 2u) != 0u) { rast1 = raster_channel(1u, in.cc1, in.mv_pos, nrm); }
+    }
+    rast0 = raster_input(rast0);
+    rast1 = raster_input(rast1);
+    let bits = channels >> MATERIAL_SHIFT;
+    let unlit = MATERIAL_TARGET && (bits & 3u) == MAT_UNLIT;
+    let skip_first = (bits >> 4u) & 15u;
+    let skip_end = skip_first + ((bits >> 8u) & 3u);
+    var unlit_regs = regs;
 
     var tex_in: array<vec3f, 8>;
     tex_in[0] = in.tex0;
@@ -942,9 +1018,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
       if ((ind_used & (1u << i)) == 0u) { continue; }
       let tc = cw(W_IND + i * 4u);
       let map = cw(W_IND + i * 4u + 1u);
-      let scale = vec2f(1.0 / f32(1u << cw(W_IND + i * 4u + 2u)), 1.0 / f32(1u << cw(W_IND + i * 4u + 3u)));
-      t_ind[i] = 255.0 * sample_tex(map, tex_uv[tc] * ubuf.texcoord_scale[tc].xy * scale / ubuf.tex_size_bias[map].xy,
-                                    ubuf.tex_size_bias[map].z).abg;
+      var uv = vec2f(0.0);
+      if (tc != TEXCOORD_NULL) {
+        let scale = vec2f(1.0 / f32(1u << cw(W_IND + i * 4u + 2u)), 1.0 / f32(1u << cw(W_IND + i * 4u + 3u)));
+        uv = tex_uv[tc] * ubuf.texcoord_scale[tc].xy * scale / ubuf.tex_size_bias[map].xy;
+      }
+      t_ind[i] = 255.0 * sample_tex(map, uv, ubuf.tex_size_bias[map].z).abg;
     }
     let any_ind = cw(W_ANY_IND) != 0u;
     var t_tex = vec2f(0.0);
@@ -972,13 +1051,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
       let needs_sample = (flags & 4u) != 0u;
 
       // Texture coordinate and sample (fragmentFnPre in shader.cpp).
-      var sampled = vec4f(0.0);
+      let has_texcoord = tex_coord_id != TEXCOORD_NULL;
+      let has_base_texture = tex_map_id != TEXMAP_NULL;
+      var sampled = vec4f(select(0.0, 1.0, has_texcoord && !has_base_texture));
       let needs_ind_coord = ind_mtx_id != ITM_OFF;
       let has_ind_stage = ind_stage < cw(W_NUM_IND);
-      let needs_tev_coord = needs_ind_coord || wrap_s != ITW_OFF || wrap_t != ITW_OFF || add_prev;
+      let needs_tev_coord = has_texcoord && (needs_ind_coord || wrap_s != ITW_OFF || wrap_t != ITW_OFF || add_prev);
       if (needs_tev_coord || needs_sample) {
-        let has_base_coord = tex_coord_id != TEXCOORD_NULL && tex_map_id != TEXMAP_NULL;
-        let has_base_texture = tex_map_id != TEXMAP_NULL;
+        let has_base_coord = has_texcoord && has_base_texture;
         var uv_set = false;
         var uv: vec2f;
         if (needs_tev_coord) {
@@ -1069,72 +1149,34 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
       }
 
       // Stage inputs.
-      let sw_tex = W_SWAP + swap_tex * 4u;
-      let tex = vec4f(swz(sampled, cw(sw_tex)), swz(sampled, cw(sw_tex + 1u)), swz(sampled, cw(sw_tex + 2u)),
-                      swz(sampled, cw(sw_tex + 3u)));
-      var ras_c = vec3f(0.0);
-      var ras_a = 0.0;
+      let tex = swap_channel(sampled, swap_tex);
+      var ras = vec4f(0.0);
+      var unlit_ras = vec4f(0.0);
       if (channel_id == CH_BUMP || channel_id == CH_BUMPN) {
-        ras_a = alpha_bump(base, channel_id, t_ind);
-        ras_c = vec3f(ras_a);
+        ras = vec4f(alpha_bump(base, channel_id, t_ind));
+        unlit_ras = ras;
       } else if (channel_id != CH_ZERO && channel_id != CH_NULL) {
-        let r = select(rast0, rast1, channel_id == CH_COLOR1 || channel_id == CH_ALPHA1 || channel_id == CH_COLOR1A1);
-        let sw_ras = W_SWAP + swap_ras * 4u;
-        ras_c = vec3f(swz(r, cw(sw_ras)), swz(r, cw(sw_ras + 1u)), swz(r, cw(sw_ras + 2u)));
-        ras_a = swz(r, cw(sw_ras + 3u));
+        let second = channel_id == CH_COLOR1 || channel_id == CH_ALPHA1 || channel_id == CH_COLOR1A1;
+        ras = swap_channel(select(rast0, rast1, second), swap_ras);
+        // Channel 1 contains specular lighting, absent from the unlit surface.
+        if (unlit && !second) { unlit_ras = swap_channel(raster_input(in.unlit0), swap_ras); }
       }
       let kc = konst_color(byte_at(w4, 0u));
       let ka = konst_alpha(byte_at(w4, 1u));
-
-      // Color, then alpha (shader.cpp: alpha reads registers after the color write).
-      let cpass = cw(base);
-      let cop = cw(base + 2u);
-      let c_out = byte_at(cop, 3u);
-      let c_val = tev_color(byte_at(cop, 0u), byte_at(cop, 1u), byte_at(cop, 2u), (flags & 1u) != 0u,
-                            color_arg(byte_at(cpass, 0u), regs, tex, ras_c, ras_a, kc),
-                            color_arg(byte_at(cpass, 1u), regs, tex, ras_c, ras_a, kc),
-                            color_arg(byte_at(cpass, 2u), regs, tex, ras_c, ras_a, kc),
-                            color_arg(byte_at(cpass, 3u), regs, tex, ras_c, ras_a, kc));
-      regs[c_out] = vec4f(c_val, regs[c_out].a);
-      let apass = cw(base + 1u);
-      let aop = cw(base + 3u);
-      let a_out = byte_at(aop, 3u);
-      regs[a_out].a = tev_alpha(byte_at(aop, 0u), byte_at(aop, 1u), byte_at(aop, 2u), (flags & 2u) != 0u,
-                                alpha_arg(byte_at(apass, 0u), regs, tex, ras_a, ka),
-                                alpha_arg(byte_at(apass, 1u), regs, tex, ras_a, ka),
-                                alpha_arg(byte_at(apass, 2u), regs, tex, ras_a, ka),
-                                alpha_arg(byte_at(apass, 3u), regs, tex, ras_a, ka));
-    }
-    var prev = regs[0];
-    if (stage_count > 0u) {
-      let last = W_STAGE + (stage_count - 1u) * STAGE_WORDS;
-      let c_out = byte_at(cw(last + 2u), 3u);
-      let a_out = byte_at(cw(last + 3u), 3u);
-      if (c_out != 0u) {
-        prev = vec4f(regs[c_out].rgb, prev.a);
-      }
-      if (a_out != 0u) {
-        prev.a = regs[a_out].a;
+      regs = apply_stage(regs, base, flags, tex, ras, kc, ka, false, false);
+      if (unlit) {
+        let skip = s >= skip_first && s < skip_end;
+        let unit = s == 0u && (bits & MAT_UNIT_STAGE0) != 0u;
+        unlit_regs = apply_stage(unlit_regs, base, flags, tex, unlit_ras, kc, ka, skip, unit);
       }
     }
+    var prev = last_color(regs, stage_count);
+    // MATERIAL_OUTPUT
 
     let fog_type = cw(W_FOG);
     if (fog_type != FOG_NONE) {
-      var fogF = clamp((ubuf.fog.a / (ubuf.fog.b - (1.0 - in.pos.z))) - ubuf.fog.c, 0.0, 1.0);
-      var fogZ: f32;
-      if (fog_type == FOG_P_LIN || fog_type == FOG_O_LIN) {
-        fogZ = fogF;
-      } else if (fog_type == FOG_P_EXP || fog_type == FOG_O_EXP) {
-        fogZ = 1.0 - exp2(-8.0 * fogF);
-      } else if (fog_type == FOG_P_EXP2 || fog_type == FOG_O_EXP2) {
-        fogZ = 1.0 - exp2(-8.0 * fogF * fogF);
-      } else if (fog_type == FOG_P_REVEXP || fog_type == FOG_O_REVEXP) {
-        fogZ = exp2(-8.0 * (1.0 - fogF));
-      } else {
-        fogF = 1.0 - fogF;
-        fogZ = exp2(-8.0 * fogF * fogF);
-      }
-      prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogZ, 0.0, 1.0)), prev.a);
+      let fogWeight = gx_fog_weight(fog_type, vec3f(ubuf.fog.a, ubuf.fog.b, ubuf.fog.c), 1.0 - in.pos.z);
+      prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogWeight, 0.0, 1.0)), prev.a);
     }
     prev = tev_overflow_vec4f(prev);
     if (cw(W_AC_EN) != 0u) {
@@ -1150,21 +1192,94 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
       }
       if (!pass_) { discard; }
     }
-    return prev;
+    output.color = prev;
+    return output;
 }
 )";
 
 std::mutex g_uberMutex;
-std::array<wgpu::ShaderModule, 4> g_uberModules;
+std::array<wgpu::ShaderModule, 16> g_uberModules;
 
-wgpu::ShaderModule uber_module(u8 lineMode) {
+void replace_once(std::string& text, std::string_view from, std::string_view to) {
+  const auto at = text.find(from);
+  if (at == std::string::npos) {
+    std::abort(); // the ubershader body no longer has this anchor
+  }
+  text.replace(at, from.size(), to);
+}
+
+// [MP6] The motion-vector variant (temporal upscalers): the uniform gains the
+// motion block motion::write_uniform appends, the vertex stage the current
+// and previous clip positions, the fragment stage a second target.
+std::string add_motion_vectors(std::string body) {
+  replace_once(body, "    cfg: array<vec4u, CFG_VEC4S>,\n",
+               "    cfg: array<vec4u, CFG_VEC4S>,\n"
+               "    mv_prev_proj: mat4x4f,\n"
+               "    mv_jitter: vec4f,\n"
+               "    mv_prev_start: vec4u,\n"
+               "    mv_prev_pos: array<mat3x4f, 10>,\n");
+  replace_once(body, "    @location(12) unlit0: vec4f,\n",
+               "    @location(12) unlit0: vec4f,\n"
+               "    @location(13) motion_cur: vec4f,\n"
+               "    @location(14) motion_prev: vec4f,\n");
+  replace_once(body, "    let nrm_tmp = vec4f(in_nrm, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];\n",
+               "    let motion_prev_pos = select(in_pos, load_prev_pos(in_vidx), LINE_MODE == 0u);\n"
+               "    let motion_prev_mv = vec4f(motion_prev_pos, 1.0) * ubuf.mv_prev_pos[in_pnmtxidx];\n"
+               "    out.motion_prev = vec4f(motion_prev_mv, 1.0) * ubuf.mv_prev_proj;\n"
+               "    out.motion_cur = vec4f(out.pos.xy - ubuf.mv_jitter.xy * out.pos.w, out.pos.zw);\n"
+               "    let nrm_tmp = vec4f(in_nrm, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];\n");
+  replace_once(body, "    @location(0) color: vec4f,\n",
+               "    @location(0) color: vec4f,\n"
+               "    @location(1) motion: vec4f,\n");
+  // Indexed positions as last frame wrote them (motion::note_pos_array).
+  body +=
+      "\nfn load_prev_pos(vidx: u32) -> vec3f {\n"
+      "  let cnt = attr_cnt(VA_POS);\n"
+      "  let a = attr_address(VA_POS, vidx, 0u, 0u);\n"
+      "  var v: vec4f;\n"
+      "  if (a.arr) {\n"
+      "    v = fetch_attr_abuf(a.off - ubuf.array_start[0] + ubuf.mv_prev_start.x, attr_ct(VA_POS), cnt,\n"
+      "                        attr_frac(VA_POS), a.le);\n"
+      "  } else {\n"
+      "    v = fetch_attr_vbuf(a.off, attr_ct(VA_POS), cnt, attr_frac(VA_POS), a.le);\n"
+      "  }\n"
+      "  if (cnt == 2u) {\n"
+      "    return vec3f(v.xy, 0.0);\n"
+      "  }\n"
+      "  return v.xyz;\n"
+      "}\n";
+  replace_once(body, "    output.color = prev;\n",
+               "    output.color = prev;\n"
+               "    let prev_w = select(in.motion_prev.w, 1e-6, abs(in.motion_prev.w) < 1e-6);\n"
+               "    let motion = (in.motion_prev.xy / prev_w - in.motion_cur.xy / in.motion_cur.w) * ubuf.mv_jitter.zw;\n"
+               "    output.motion = vec4f(motion, 0.0, clamp(prev.a, 0.0, 1.0));\n");
+  return body;
+}
+
+// Emit the same pre-fog receiver color and opacity marker as shader.cpp.
+std::string add_material_target(std::string body, bool motionVectors) {
+  replace_once(body, "    @location(0) color: vec4f,\n",
+               "    @location(0) color: vec4f,\n" +
+                   fmt::format("    @location({}) material: vec4f,\n", motionVectors ? 2 : 1));
+  replace_once(body, "    // MATERIAL_OUTPUT", R"(
+    if (unlit || (bits & 3u) == MAT_LIT) {
+      let material = tev_overflow_vec4f(select(prev, last_color(unlit_regs, stage_count), unlit));
+      if (u32(round(clamp(material.a, 0.0, 1.0) * 255.0)) == 255u) {
+        let tag = select(1.0, 254.0 / 255.0, (bits & MAT_TAG_254) != 0u);
+        output.material = vec4f(material.rgb, tag);
+      }
+    })");
+  return body;
+}
+
+wgpu::ShaderModule uber_module(u8 lineMode, bool motionVectors, bool materialTarget) {
   std::lock_guard lock{g_uberMutex};
-  auto& module = g_uberModules[lineMode & 3];
+  auto& module = g_uberModules[(lineMode & 3) | (motionVectors ? 4 : 0) | (materialTarget ? 8 : 0)];
   if (!module) {
-    const auto source = build_uber_shader_source(lineMode);
+    const auto source = build_uber_shader_source(lineMode, motionVectors, materialTarget);
     wgpu::ShaderSourceWGSL wgsl{};
     wgsl.code = source.c_str();
-    const auto label = fmt::format("GX Ubershader (line mode {})", lineMode);
+    const auto label = fmt::format("GX Ubershader (line mode {}{})", lineMode, motionVectors ? ", motion" : "");
     const wgpu::ShaderModuleDescriptor desc{.nextInChain = &wgsl, .label = label.c_str()};
     module = webgpu::g_device.CreateShaderModule(&desc);
   }
@@ -1172,7 +1287,7 @@ wgpu::ShaderModule uber_module(u8 lineMode) {
 }
 } // namespace
 
-std::string build_uber_shader_source(u8 lineMode) noexcept {
+std::string build_uber_shader_source(u8 lineMode, bool motionVectors, bool materialTarget) noexcept {
   std::string fetch;
   for (std::string_view buf : {"vbuf", "abuf"}) {
     std::string text{FetchTemplate};
@@ -1183,25 +1298,38 @@ std::string build_uber_shader_source(u8 lineMode) noexcept {
     fetch += text;
   }
   std::string body{UberBody};
+  if (motionVectors) {
+    body = add_motion_vectors(std::move(body));
+  }
+  if (materialTarget) {
+    body = add_material_target(std::move(body), motionVectors);
+  }
   const auto cfgVec4s = fmt::format("{}", (UberConfigWords + 3) / 4);
   for (size_t at = body.find("CFG_VEC4S"); at != std::string::npos; at = body.find("CFG_VEC4S", at)) {
     body.replace(at, 9, cfgVec4s);
   }
-  return fmt::format("const LINE_MODE = {}u;\nconst LINE_STEP = {}u;\n", lineMode, lineMode == 1 ? 2 : 1) +
-         wgsl_constants() + std::string{shader_helpers()} + body + fetch;
+  return fmt::format("const LINE_MODE = {}u;\nconst LINE_STEP = {}u;\nconst MATERIAL_TARGET = {};\n",
+                     lineMode, lineMode == 1 ? 2 : 1, materialTarget) +
+         wgsl_constants() + std::string{shader_helpers()} + kFogWeight + body + fetch;
 }
 
 PipelineConfig uber_pipeline_config(const PipelineConfig& config) noexcept {
   PipelineConfig uber = config;
   const u8 lineMode = config.shaderConfig.lineMode;
+  const u8 motionVectors = config.shaderConfig.motionVectors;
   uber.shaderConfig = ShaderConfig{};
   uber.shaderConfig.lineMode = lineMode;
+  uber.shaderConfig.motionVectors = motionVectors;
+  uber.shaderConfig.materialMode = config.shaderConfig.materialMode ? 1 : 0;
   return uber;
 }
 
 wgpu::RenderPipeline create_uber_pipeline(const PipelineConfig& config) {
   const auto label = fmt::format("GX Uber Pipeline {:x}", xxh3_hash(config));
-  return build_pipeline(config, {}, uber_module(config.shaderConfig.lineMode), label.c_str());
+  return build_pipeline(config, {},
+                        uber_module(config.shaderConfig.lineMode, config.shaderConfig.motionVectors != 0,
+                                    config.shaderConfig.materialMode != 0),
+                        label.c_str());
 }
 
 void clear_uber_shaders() noexcept {
@@ -1211,7 +1339,8 @@ void clear_uber_shaders() noexcept {
 
 gfx::Range build_uber_uniform(const ShaderConfig& config, const ShaderInfo& info, u32 vtxStart,
                               const BindGroupRanges& ranges) noexcept {
-  auto buf = gfx::begin_uniform(gfx::align_uniform(UberUniformSize));
+  auto buf = gfx::begin_uniform(
+      gfx::align_uniform(UberUniformSize + (config.motionVectors ? motion::uniform_size(false) : 0)));
   if (!buf) {
     g_gxState.stateDirty = false;
     return {};
@@ -1246,7 +1375,8 @@ gfx::Range build_uber_uniform(const ShaderConfig& config, const ShaderInfo& info
   } else {
     proj.m2 = proj.m2 + proj.m3;
   }
-  buf.append(proj);
+  Mat4x4<float> plainProj;
+  buf.append(motion::jitter_projection(proj, plainProj));
   for (int i = 0; i < MaxPnMtx; i++) {
     buf.append(g_gxState.pnMtx[i].pos);
   }
@@ -1295,6 +1425,10 @@ gfx::Range build_uber_uniform(const ShaderConfig& config, const ShaderInfo& info
   const auto words = pack_config(config, info);
   for (const u32 word : words) {
     buf.append<u32>(word);
+  }
+  if (config.motionVectors) {
+    buf.append_zeroes((4 - words.size() % 4) % 4 * sizeof(u32)); // cfg is an array of vec4u
+    motion::write_uniform(buf, plainProj, true);
   }
   g_gxState.stateDirty = false;
   return buf.finish();

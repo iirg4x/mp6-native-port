@@ -64,9 +64,9 @@ bool aurora_gx_debug_dump_copy_png(const void* dest, const char* path) {
     using aurora::webgpu::g_instance;
     using aurora::webgpu::g_queue;
 
-    // Every conv/render copy texture is RGBA8Unorm (see to_wgpu()'s default
-    // case in texture_convert.hpp) regardless of the GX copy format.
-    constexpr uint32_t bytesPerPixel = 4;
+    // R8 copy textures are swizzled through a view when sampled. The
+    // buffer copy sees the underlying format, including its byte stride.
+    const uint32_t bytesPerPixel = ref.texture.GetFormat() == wgpu::TextureFormat::R8Unorm ? 1u : 4u;
     const uint32_t unpaddedBytesPerRow = width * bytesPerPixel;
     // wgpu requires CopyTextureToBuffer's bytesPerRow to be a multiple of 256.
     const uint32_t bytesPerRow = (unpaddedBytesPerRow + 255u) & ~255u;
@@ -198,7 +198,7 @@ uint32_t aurora_gx_debug_capture_present_frame(void* out, uint32_t outCapacity, 
     using aurora::webgpu::g_instance;
     using aurora::webgpu::g_queue;
 
-    const auto& source = aurora::webgpu::present_source();
+    const auto& source = aurora::webgpu::debug_present_source();
     if (!source.texture) {
       return;
     }

@@ -10,17 +10,18 @@
 
 HU3D_CAMERA Hu3DCamera[HU3D_CAM_MAX];
 u16 Hu3DCameraExistF;
+HU3D_MODEL *Hu3DData;
 GXRenderModeObj mode;
 GXRenderModeObj *RenderMode = &mode;
 OMOBJMAN *lbl_1_bss_0;
 M643PlayerPrefix *lbl_1_bss_174[2];
-s16 GwMgNightF;
+s16 lbl_802C0278;
 s32 lbl_1_bss_C[2][39];
 s32 lbl_1_bss_8;
 HuVecF lbl_1_data_C4[4][39];
 static float scale = 1.0f;
 float mp6_widescreen_scale_factor(void) { return scale; }
-void MgActorPosGet(MGACTOR *actor, HuVecF *position) { *position = actor->pos; }
+void fn_80086BC8(MGACTOR *actor, HuVecF *position) { *position = actor->pos; }
 
 static u32 modelAttrs[512];
 void Hu3DModelAttrSet(HU3D_MODELID modelId, u32 attr)
@@ -33,20 +34,23 @@ void Hu3DModelAttrReset(HU3D_MODELID modelId, u32 attr)
     assert((unsigned)modelId < 512);
     modelAttrs[(unsigned)modelId] &= ~attr;
 }
-void Hu3DCameraPosGet(int cameraBit, Vec *position, Vec *up, Vec *target)
+void fn_80027CD0(int cameraBit, Vec *position, Vec *up, Vec *target)
 {
     (void)cameraBit;
     *position = (Vec){0.0f, 0.0f, 0.0f};
     *up = (Vec){0.0f, 1.0f, 0.0f};
     *target = (Vec){0.0f, 0.0f, 0.0f};
 }
-void Hu3DShadowMultiPosSet(HuVecF *position, HuVecF *up, HuVecF *target, s16 cameraBit)
+void fn_8002A674(HuVecF *position, const HuVecF *up, HuVecF *target, s16 cameraBit)
 {
     (void)position;
     (void)up;
     (void)target;
     (void)cameraBit;
 }
+
+/* Model fading is outside the camera transition exercised here. */
+void fn_80022E38(Mtx matrix, float x, float y, float z) { __builtin_trap(); }
 
 /* These callbacks are stored, not executed by the allocator/camera subject. */
 #define UNUSED_CALLBACK(name) void name(OMOBJ *object) { __builtin_trap(); }
@@ -221,7 +225,7 @@ int main(void)
     visibilityWork.teamIndex = 0;
     visibilityObject.data = &visibilityWork;
     lbl_1_bss_8 = 0;
-    GwMgNightF = 0;
+    lbl_802C0278 = 0;
     for (int index = 0; index < 39; ++index) {
         lbl_1_data_C4[0][index] = (HuVecF){-1900.0f + index * 100.0f, 0.0f, 0.0f};
         if (index == 38) lbl_1_data_C4[0][index].x = 2400.0f;

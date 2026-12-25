@@ -1,0 +1,5 @@
+--- a/src/board/last5.c
++++ b/src/board/last5.c
+@@ -56 +56 @@
+-void mbObjHookReset(int modelId);
++void mbObjHookReset(s16 modelId);

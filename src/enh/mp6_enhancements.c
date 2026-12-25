@@ -1,26 +1,8 @@
-/* MP6 native port -- the enhancements seam (include/mp6_enhancements.h
- * carries the full contract; read it first).
- *
- * Deliberately dependency-light: <stdlib.h> for getenv, <string.h> for the
- * name parsing, and nothing else. No decomp header, no Aurora header, no
- * SDL. That is a requirement, not a style preference, for three reasons:
- *
- *   1. this TU is in build.py's PLATFORM_SOURCES_COMMON, so it links into
- *      BOTH the windowed and the --headless build -- the heap-scale and
- *      voice-count consumers exist in both,
- *   2. it is compiled and driven directly by tools/enh_preset_selftest.c
- *      (tools/test_enhancements_contract.py), which has neither of those
- *      universes available,
- *   3. it must be callable from anywhere, including before the launcher
- *      exists at all.
- *
- * The store below is HOST-owned, never game state: it describes the settings
- * of the RUNNING process. A savestate captured with 32 voices must not
- * silently re-point a 16-voice session's settings when it is restored -- the
- * consumer lanes version their own tables for that. Hence the carve-out
- * include at the bottom of this file's include block and this TU's
- * membership in build.py's HOST_STATE_SECTION_SOURCES.
- */
+/* The enhancements seam (contract in include/mp6_enhancements.h). Only
+ * stdlib/string: it links into headless and windowed builds, runs under
+ * tools/enh_preset_selftest.c, and is callable before the launcher exists.
+ * The store is host state (the running process's settings), so it is carved
+ * out of savestates. */
 
 #include "mp6_enhancements.h"
 
@@ -33,36 +15,92 @@
  * See mp6_host_section.h. */
 #include "mp6_host_section.h"
 
-
 /* =======================================================================
  * 1. The preset table. PURE data -- the single place the three tiers are
  * spelled out, so the UI, the config defaults, the docs table and the unit
  * test can never drift apart.
  * ======================================================================= */
 
-/* FXAA is the low-cost preset default. Higher-cost MSAA/SSAA modes remain
- * explicit user choices. Legacy renderer builds also support live FXAA
- * without replacing multisampled targets.
- *
- * Shadow quality: 4x is the lowest rung that renders the shadow pass into the
- * dedicated offscreen target with a mip-resolved chain (1x is retail, 2x is
- * the lighter in-framebuffer path). 8x/16x work but are the rungs most likely
- * to hit mp6_shadow_quality_scale()'s HEAP_MODEL step-down, so they are a
- * deliberate user choice rather than a shipped default. */
+/* FXAA is the cheap preset default; MSAA/SSAA are explicit choices.
+ * Shadow quality 4x is the lowest rung using the offscreen target with mips;
+ * 8x/16x are the most likely to hit the HEAP_MODEL step-down, so they are
+ * never a default. */
+#if MP6_ENH_MOBILE_PRESETS
+/* Phones (Android, web). Priced at phone size (2340x1080) per feature, board
+ * and m606, on top of widescreen + Unlocked FPS (scratch mobsweep, 2026-11-27):
+ * shadow quality 2-16x and texture filtering cost no measurable GPU time,
+ * FXAA +15 us (one full-screen read), per-pixel lighting +10-20% of the scene
+ * pass, bloom +50 us in 11 extra passes, depth of field +40-50 us in 2-8
+ * extra passes plus a depth snapshot. Pass count and full-screen reads are
+ * what a phone's tile GPU pays for, and the S22+ at per-pixel + 16x shadows
+ * + bloom + camera effects ran 36-75 FPS against 105-112 with none of them.
+ * So: Modern keeps 120 Hz in reach (no bloom, no camera effects), Modern Plus
+ * adds the picture features that cost a phone the least per look. */
+static const Mp6EnhValues kPresetTable[] = {
+    /* [0] unused slot for MP6_ENH_PRESET_CUSTOM. */
+    { 1, 1, 4, MP6_ENH_AA_FXAA, 32, 4, 0, 0, 0 },
+    /* [1] Original -- exactly the GameCube, as on PC. */
+    { 0, 0, 1, MP6_ENH_AA_OFF, 32, 1, 0, 0, 0 },
+    /* [2] Classic+ -- 4:3, smooth motion, cleaner edges and shadows. */
+    { 0, 1, 4, MP6_ENH_AA_FXAA, 32, 4, 0, 0, 0 },
+    /* [3] Modern -- wide, smooth, clean edges and shadows; no bloom. */
+    { 1, 1, 4, MP6_ENH_AA_FXAA, 32, 4, 0, 0, 0 },
+    /* [4] Modern Plus -- Modern with sharper shadows and subtle bloom (the
+     * compact phone chain). The launcher adds per-pixel lighting, 4x
+     * anisotropic filtering and 2x 2D art upscaling. No depth of field. */
+    { 1, 1, 8, MP6_ENH_AA_FXAA, 32, 4, 0, 1, 0 },
+};
+
+static const Mp6EnhPresetExtras kPresetExtras[] = {
+    { 0, 1, 1, 0 }, /* [0] = the default tier, Modern */
+    { 0, 1, 1, 0 },
+    { 0, 1, 1, 0 },
+    { 0, 1, 1, 0 },
+    { 1, 4, 2, 0 },
+};
+#else
 static const Mp6EnhValues kPresetTable[] = {
     /* [0] unused slot for MP6_ENH_PRESET_CUSTOM -- Custom carries no values
      * of its own; asking for it yields the shipped default tier. */
-    { 0, 0, 1, MP6_ENH_AA_OFF, 16, 1 },
+    { 0, 0, 1, MP6_ENH_AA_OFF, 32, 1, 0, 0, 0 },
     /* [1] MP6_ENH_PRESET_VANILLA -- exactly the GameCube. */
-    { 0, 0, 1, MP6_ENH_AA_OFF, 16, 1 },
+    { 0, 0, 1, MP6_ENH_AA_OFF, 32, 1, 0, 0, 0 },
     /* [2] MP6_ENH_PRESET_VANILLA_PLUS -- the GameCube, smooth and clean:
      * authored 4:3 composition preserved, technical quality raised. */
-    { 0, 1, 4, MP6_ENH_AA_FXAA, 32, 4 },
-    /* [3] MP6_ENH_PRESET_MODERN -- full modern presentation. */
-    { 1, 1, 4, MP6_ENH_AA_FXAA, 32, 4 },
+    { 0, 1, 4, MP6_ENH_AA_FXAA, 32, 4, 0, 0, 0 },
+    /* [3] MP6_ENH_PRESET_MODERN -- full modern presentation, with a subtle
+     * bloom (highlights only; the rest of the picture keeps its colours). */
+    { 1, 1, 4, MP6_ENH_AA_FXAA, 32, 4, 0, 1, 0 },
+    /* [4] MP6_ENH_PRESET_MODERN_PLUS -- Modern with the sharpest shadows and
+     * depth of field. The launcher also turns on per-pixel lighting, 16x
+     * anisotropic filtering and 2x 2D art upscaling, and swaps FXAA for the
+     * best native-resolution temporal AA the GPU offers. */
+    { 1, 1, 16, MP6_ENH_AA_FXAA, 32, 4, 0, 1, MP6_ENH_CAMERA_DEPTH_OF_FIELD },
 };
 
+static const Mp6EnhPresetExtras kPresetExtras[] = {
+    { 0, 1, 1, 0 }, /* [0] = the default tier, Modern */
+    { 0, 1, 1, 0 },
+    { 0, 1, 1, 0 },
+    { 0, 1, 1, 0 },
+    { 1, 16, 2, 1 },
+};
+#endif
+
 #define MP6_ENH_PRESET_COUNT ((int)(sizeof(kPresetTable) / sizeof(kPresetTable[0])))
+typedef char mp6_enh_extras_rows_match[
+    sizeof(kPresetExtras) / sizeof(kPresetExtras[0]) == sizeof(kPresetTable) / sizeof(kPresetTable[0]) ? 1 : -1];
+
+void mp6_enh_preset_extras(int preset, Mp6EnhPresetExtras *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    if (preset <= MP6_ENH_PRESET_CUSTOM || preset >= MP6_ENH_PRESET_COUNT) {
+        preset = MP6_ENH_PRESET_DEFAULT;
+    }
+    *out = kPresetExtras[preset];
+}
 
 void mp6_enh_preset_values(int preset, Mp6EnhValues *out)
 {
@@ -80,12 +118,20 @@ void mp6_enh_defaults(Mp6EnhValues *out)
     mp6_enh_preset_values(MP6_ENH_PRESET_DEFAULT, out);
 }
 
+/* Modern Plus takes whichever native-resolution AA the device has. */
+static int enh_modern_plus_aa(int aa)
+{
+    return aa == MP6_ENH_AA_FXAA || aa == MP6_ENH_AA_DLAA || aa == MP6_ENH_AA_XESS_NATIVE ||
+           aa == MP6_ENH_AA_FSR_NATIVE;
+}
+
 static int enh_values_equal(const Mp6EnhValues *a, const Mp6EnhValues *b)
 {
     return a->widescreen == b->widescreen && a->unlockedFps == b->unlockedFps &&
            a->shadowQuality == b->shadowQuality && a->aa == b->aa &&
            a->sfxVoices == b->sfxVoices && a->heapScale == b->heapScale &&
-           a->ambientOcclusion == b->ambientOcclusion;
+           a->ambientOcclusion == b->ambientOcclusion && a->bloom == b->bloom &&
+           a->cameraEffects == b->cameraEffects;
 }
 
 int mp6_enh_preset_derive(const Mp6EnhValues *v)
@@ -102,7 +148,11 @@ int mp6_enh_preset_derive(const Mp6EnhValues *v)
     probe = *v;
     mp6_enh_values_sanitize(&probe);
     for (preset = MP6_ENH_PRESET_CUSTOM + 1; preset < MP6_ENH_PRESET_COUNT; ++preset) {
-        if (enh_values_equal(&probe, &kPresetTable[preset])) {
+        Mp6EnhValues tier = kPresetTable[preset];
+        if (preset == MP6_ENH_PRESET_MODERN_PLUS && enh_modern_plus_aa(probe.aa)) {
+            tier.aa = probe.aa;
+        }
+        if (enh_values_equal(&probe, &tier)) {
             return preset;
         }
     }
@@ -118,6 +168,8 @@ const char *mp6_enh_preset_name(int preset)
             return "Vanilla Plus";
         case MP6_ENH_PRESET_MODERN:
             return "Modern";
+        case MP6_ENH_PRESET_MODERN_PLUS:
+            return "Modern Plus";
         default:
             return "Custom";
     }
@@ -169,6 +221,9 @@ int mp6_enh_preset_from_name(const char *name)
     if (strcmp(norm, "modern") == 0) {
         return MP6_ENH_PRESET_MODERN;
     }
+    if (strcmp(norm, "modern plus") == 0 || strcmp(norm, "modern+") == 0) {
+        return MP6_ENH_PRESET_MODERN_PLUS;
+    }
     return MP6_ENH_PRESET_CUSTOM;
 }
 
@@ -182,15 +237,21 @@ void mp6_enh_values_sanitize(Mp6EnhValues *v)
     if (v->ambientOcclusion < 0 || v->ambientOcclusion > 2) {
         v->ambientOcclusion = 0;
     }
+    if (v->bloom < 0 || v->bloom > 2) {
+        v->bloom = 0; /* retail */
+    }
+    if (v->cameraEffects < MP6_ENH_CAMERA_OFF || v->cameraEffects > MP6_ENH_CAMERA_BOTH) {
+        v->cameraEffects = MP6_ENH_CAMERA_OFF; /* retail */
+    }
     if (v->shadowQuality != 1 && v->shadowQuality != 2 && v->shadowQuality != 4 &&
         v->shadowQuality != 8 && v->shadowQuality != 16) {
         v->shadowQuality = 1; /* retail */
     }
-    if (v->aa < MP6_ENH_AA_OFF || v->aa > MP6_ENH_AA_SSAA2X) {
+    if (v->aa < MP6_ENH_AA_OFF || v->aa > MP6_ENH_AA_LAST) {
         v->aa = MP6_ENH_AA_OFF; /* retail */
     }
     if (v->sfxVoices != 16 && v->sfxVoices != 32) {
-        v->sfxVoices = 16; /* retail */
+        v->sfxVoices = 32; /* GP6E01 MSM_INFO.sfx */
     }
     if (v->heapScale != 1 && v->heapScale != 4) {
         v->heapScale = 1; /* retail */
@@ -200,17 +261,24 @@ void mp6_enh_values_sanitize(Mp6EnhValues *v)
 /* =======================================================================
  * 2. The published store.
  *
- * Initialized to RETAIL, not to the shipped default preset. This is the whole
- * automation contract in one initializer: --headless and every automation-mode
- * run leave mp6_enh_set_values() uncalled, so every accessor answers exactly
- * what the GameCube did and no existing gate observes a new value. The
- * launcher's "Modern by default" is a CONFIG default (launcher_core.cpp) that
- * arrives here through set_values, never a default of this file.
+ * Starts at retail: headless and automation never call mp6_enh_set_values(),
+ * so they see exactly the GameCube. The launcher's Modern default is a config
+ * default (launcher_core.cpp).
  * ======================================================================= */
 
-static Mp6EnhValues g_enh = { 0, 0, 1, MP6_ENH_AA_OFF, 16, 1 };
+static Mp6EnhValues g_enh = { 0, 0, 1, MP6_ENH_AA_OFF, 32, 1, 0, 0, 0 };
 static Mp6EnhValues g_resolved;
 static int g_resolvedValid;
+#ifdef _WIN32
+static int g_rtShadowsEnabled;
+static int g_rtShadowsOverride;
+static int g_rtGiEnabled;
+static int g_rtGiOverride;
+static int g_rtPbrEnabled;
+static int g_rtPbrOverride;
+static int g_rtAoEnabled;
+static int g_rtAoOverride;
+#endif
 
 void mp6_enh_set_values(const Mp6EnhValues *v)
 {
@@ -232,14 +300,9 @@ void mp6_enh_get_values(Mp6EnhValues *out)
 /* =======================================================================
  * 3. Environment levers.
  *
- * Uncached during bootstrap and standalone contract tests. The host opts
- * into caching after parsing startup arguments; live settings publications
- * refresh it. AO/grounding/material draw hooks call these accessors thousands
- * of times per frame, so reparsing the environment there is not free.
- *
- * An empty value ("MP6_ENH_WIDESCREEN=") counts as UNSET, so an exported-but-
- * cleared variable behaves like no variable at all -- the same reading
- * mp6_launcher_decide_mode() already gives MP6_AUTO_START_TICKS.
+ * Cached once the host has parsed startup arguments (draw hooks call these
+ * thousands of times per frame); uncached before that and in tests. An empty
+ * value counts as unset.
  * ======================================================================= */
 
 static const char *enh_env(const char *name)
@@ -332,6 +395,129 @@ int mp6_enh_shadow_quality(void)
     return v.shadowQuality;
 }
 
+#ifdef _WIN32
+static int rt_env_override(const char *name)
+{
+    const char *value = enh_env(name);
+    if (value != NULL && value[1] == '\0' && (value[0] == '0' || value[0] == '1')) {
+        return value[0] - '0';
+    }
+    return -1;
+}
+#endif
+
+int mp6_rt_shadows_launch_override(void)
+{
+#ifdef _WIN32
+    return g_resolvedValid ? g_rtShadowsOverride : rt_env_override("MP6_RT_SHADOWS");
+#else
+    return -1;
+#endif
+}
+
+void mp6_rt_shadows_set_enabled(int enabled)
+{
+#ifdef _WIN32
+    g_rtShadowsEnabled = enabled != 0;
+#else
+    (void)enabled;
+#endif
+}
+
+int mp6_rt_shadows_enabled(void)
+{
+#ifdef _WIN32
+    const int launchOverride = mp6_rt_shadows_launch_override();
+    return launchOverride >= 0 ? launchOverride : g_rtShadowsEnabled;
+#else
+    return 0;
+#endif
+}
+
+int mp6_rt_gi_launch_override(void)
+{
+#ifdef _WIN32
+    return g_resolvedValid ? g_rtGiOverride : rt_env_override("MP6_RT_GI");
+#else
+    return -1;
+#endif
+}
+
+void mp6_rt_gi_set_enabled(int enabled)
+{
+#ifdef _WIN32
+    g_rtGiEnabled = enabled != 0;
+#else
+    (void)enabled;
+#endif
+}
+
+int mp6_rt_gi_enabled(void)
+{
+#ifdef _WIN32
+    const int launchOverride = mp6_rt_gi_launch_override();
+    return mp6_rt_shadows_enabled() && (launchOverride >= 0 ? launchOverride : g_rtGiEnabled);
+#else
+    return 0;
+#endif
+}
+
+int mp6_rt_pbr_launch_override(void)
+{
+#ifdef _WIN32
+    return g_resolvedValid ? g_rtPbrOverride : rt_env_override("MP6_RT_PBR");
+#else
+    return -1;
+#endif
+}
+
+void mp6_rt_pbr_set_enabled(int enabled)
+{
+#ifdef _WIN32
+    g_rtPbrEnabled = enabled != 0;
+#else
+    (void)enabled;
+#endif
+}
+
+int mp6_rt_pbr_enabled(void)
+{
+#ifdef _WIN32
+    const int launchOverride = mp6_rt_pbr_launch_override();
+    return mp6_rt_gi_enabled() && (launchOverride >= 0 ? launchOverride : g_rtPbrEnabled);
+#else
+    return 0;
+#endif
+}
+
+int mp6_rt_ao_launch_override(void)
+{
+#ifdef _WIN32
+    return g_resolvedValid ? g_rtAoOverride : rt_env_override("MP6_RT_AO");
+#else
+    return -1;
+#endif
+}
+
+void mp6_rt_ao_set_enabled(int enabled)
+{
+#ifdef _WIN32
+    g_rtAoEnabled = enabled != 0;
+#else
+    (void)enabled;
+#endif
+}
+
+int mp6_rt_ao_enabled(void)
+{
+#ifdef _WIN32
+    const int launchOverride = mp6_rt_ao_launch_override();
+    return launchOverride >= 0 ? launchOverride : g_rtAoEnabled;
+#else
+    return 0;
+#endif
+}
+
 int mp6_enh_aa_mode(void)
 {
     if (g_resolvedValid) return g_resolved.aa;
@@ -352,26 +538,6 @@ int mp6_enh_sfx_voices(void)
     return v.sfxVoices;
 }
 
-static int g_aoAbConfigured = -1; /* -1 = env not read; 0 = inactive */
-static int g_aoAbParts, g_aoAbGpu;
-static int g_aoAbVariant = MP6_AO_AB_FULL;
-
-static int ao_ab_flag(const char *name)
-{
-    const char *env = getenv(name);
-    return env && env[0] == '1' && !env[1];
-}
-
-int mp6_enh_ao_ab_variant(void)
-{
-    if (g_aoAbConfigured < 0) {
-        const char *env = getenv("MP6_AO_AB");
-        g_aoAbConfigured = (env && (env[0] == '1' || env[0] == '2') && !env[1]) ? env[0] - '0' : 0;
-        g_aoAbParts = ao_ab_flag("MP6_AO_AB_PARTS");
-        g_aoAbGpu = ao_ab_flag("MP6_AO_AB_GPU");
-    }
-    return g_aoAbConfigured ? g_aoAbVariant : -1;
-}
 
 static int enh_configured_ambient_occlusion(void)
 {
@@ -383,67 +549,46 @@ static int enh_configured_ambient_occlusion(void)
     return v.ambientOcclusion;
 }
 
-/* The A/B only acts while AO is switched on in the settings, at that level:
- * the tester keeps AO off through boot and menus and turns it on in game
- * (an iPhone Safari build aborted at game boot whenever AO was forced on). */
-int mp6_enh_ao_ab_level(void)
-{
-    const int variant = mp6_enh_ao_ab_variant();
-    if (variant < 0) return -1;
-    return variant == MP6_AO_AB_OFF ? 0 : enh_configured_ambient_occlusion();
-}
-
-int mp6_enh_ao_ab_gpu_timing(void)
-{
-    return mp6_enh_ao_ab_variant() >= 0 && g_aoAbGpu;
-}
-
-const char *mp6_enh_ao_ab_variant_name(int variant)
-{
-    static const char *const names[MP6_AO_AB_VARIANTS] = {
-        "full", "off", "no-foliage", "no-decals", "no-blur", "cap960", "no-apply",
-        "no-passes", "no-composite", "every-frame"};
-    return variant >= 0 && variant < MP6_AO_AB_VARIANTS ? names[variant] : "none";
-}
-
-void mp6_enh_ao_ab_flip(void)
-{
-    /* MP6_AO_AB_CYCLE: comma-separated variant names to cycle through with
-     * MP6_AO_AB_PARTS=1. The default splits the apply step. */
-    static int cycle[16], count = -1;
-    if (mp6_enh_ao_ab_variant() < 0) return;
-    if (count < 0) {
-        const char *env = getenv("MP6_AO_AB_CYCLE");
-        count = 0;
-        while (env && *env && count < 16) {
-            const char *end = strchr(env, ',');
-            const size_t length = end ? (size_t)(end - env) : strlen(env);
-            int v;
-            for (v = 0; v < MP6_AO_AB_VARIANTS; ++v) {
-                const char *name = mp6_enh_ao_ab_variant_name(v);
-                if (strlen(name) == length && !strncmp(name, env, length)) cycle[count++] = v;
-            }
-            env = end ? end + 1 : env + length;
-        }
-        if (!count) {
-            static const int fallback[] = {MP6_AO_AB_FULL, MP6_AO_AB_OFF, MP6_AO_AB_NO_PASSES,
-                                           MP6_AO_AB_NO_COMPOSITE, MP6_AO_AB_NO_APPLY};
-            for (count = 0; count < (int)(sizeof fallback / sizeof fallback[0]); ++count)
-                cycle[count] = fallback[count];
-        }
-    }
-    if (g_aoAbParts) {
-        int i = 0;
-        while (i < count && cycle[i] != g_aoAbVariant) ++i;
-        g_aoAbVariant = cycle[(i + 1) % count];
-    }
-    else g_aoAbVariant = g_aoAbVariant == MP6_AO_AB_FULL ? MP6_AO_AB_OFF : MP6_AO_AB_FULL;
-}
 
 int mp6_enh_ambient_occlusion(void)
 {
-    const int ab = mp6_enh_ao_ab_level();
-    return ab >= 0 ? ab : enh_configured_ambient_occlusion();
+    return enh_configured_ambient_occlusion();
+}
+
+int mp6_enh_bloom(void)
+{
+    if (g_resolvedValid) return g_resolved.bloom;
+    Mp6EnhValues v;
+    enh_base(&v);
+    (void)enh_env_int("MP6_ENH_BLOOM", &v.bloom);
+    mp6_enh_values_sanitize(&v);
+    return v.bloom;
+}
+
+int mp6_enh_camera_effects(void)
+{
+    if (g_resolvedValid) return g_resolved.cameraEffects;
+    Mp6EnhValues v;
+    enh_base(&v);
+    (void)enh_env_int("MP6_ENH_CAMERA_EFFECTS", &v.cameraEffects);
+    mp6_enh_values_sanitize(&v);
+    return v.cameraEffects;
+}
+
+int mp6_enh_depth_of_field(void)
+{
+    return (mp6_enh_camera_effects() & MP6_ENH_CAMERA_DEPTH_OF_FIELD) != 0;
+}
+
+int mp6_enh_motion_blur(void)
+{
+#ifdef __EMSCRIPTEN__
+    /* Motion vectors double the GX pipeline variants: the board went from
+     * ~370 to ~510 live pipelines in the iPhone gate, past where Safari's GPU
+     * process dies (~500). The web build offers depth of field only. */
+    return 0;
+#endif
+    return (mp6_enh_camera_effects() & MP6_ENH_CAMERA_MOTION_BLUR) != 0;
 }
 
 int mp6_enh_heap_scale(void)
@@ -466,6 +611,12 @@ int mp6_enh_heap_scale(void)
 void mp6_enh_cache_environment(void)
 {
     g_resolvedValid = 0;
+#ifdef _WIN32
+    g_rtShadowsOverride = rt_env_override("MP6_RT_SHADOWS");
+    g_rtGiOverride = rt_env_override("MP6_RT_GI");
+    g_rtPbrOverride = rt_env_override("MP6_RT_PBR");
+    g_rtAoOverride = rt_env_override("MP6_RT_AO");
+#endif
     g_resolved.widescreen = mp6_enh_widescreen();
     g_resolved.unlockedFps = mp6_enh_unlocked_fps();
     g_resolved.shadowQuality = mp6_enh_shadow_quality();
@@ -474,5 +625,7 @@ void mp6_enh_cache_environment(void)
     g_resolved.heapScale = mp6_enh_heap_scale();
     /* The setting itself, never an A/B window's override. */
     g_resolved.ambientOcclusion = enh_configured_ambient_occlusion();
+    g_resolved.bloom = mp6_enh_bloom();
+    g_resolved.cameraEffects = mp6_enh_camera_effects();
     g_resolvedValid = 1;
 }

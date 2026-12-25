@@ -1,40 +1,15 @@
-/* mp6shell -- the libmain.so bootstrap the APK's SDL activity loads.
- *
- * Re-hosts mp6launcher.c's whole-image-below-4GB loader shape inside an
- * APK. It differs from the standalone launcher in exactly one way: INSIDE
- * an APK the low-image load must happen before ANY SDL JNI binding exists,
- * because SDL3 is linked STATIC into libmp6game.so itself (aurora's android
- * shape: lib/window.cpp calls SDL-internal Android_Lock/UnlockActivityMutex,
- * which no shared libSDL3.so exports -- the same single-.so shape the MP4
- * port ships). So the whole bootstrap runs from THIS library's JNI_OnLoad,
- * which System.loadLibrary("main") invokes on the activity's class-loader
- * context during Mp6Activity.onCreate:
- *
- *   0. install the stdout/stderr -> logcat pump (inside an APK stdout goes
- *      nowhere; every [BOOT]/[HEAPTRACE]/[DVD]/[AURORA] line lands in
- *      logcat tag "mp6"),
- *   1. reserve the low image region at the candidate bases (VERBATIM
- *      try_reserve_exact/kSoBases from mp6launcher.c),
- *   2. android_dlopen_ext(libmp6game.so, RTLD_NOW,
- *      ANDROID_DLEXT_RESERVED_ADDRESS) -- the STRICT flag, no fallback: a
- *      game image outside the low 4GB must refuse to run (the in-.so
- *      startup assert double-checks the same invariant from inside),
- *   3. chain-call the game image's own JNI_OnLoad (SDL3's, exported
- *      JNIEXPORT from libmp6game.so) with the real JavaVM -- SDL3
- *      registers its natives via FindClass+RegisterNatives (see
- *      SDL_android.c), which binds the org.libsdl.app classes to the
- *      low-loaded game image no matter HOW that image entered the
- *      process. Every later Java->native SDL call, and the eventual
- *      nativeRunMain -> mp6_android_main handoff (src/
- *      main_native.c), lands in the game .so.
- *
- * Mp6Activity overrides getMainSharedObject() to name libmp6game.so --
- * SDL's nativeRunMain then dlopens it AGAIN, which bionic dedupes to the
- * already-low-loaded module (same soname/inode; refcount bump, no second
- * mapping), and getMainFunction()="mp6_android_main" resolves the game's
- * own windowed entry. Path/env policy lives THERE (main_native.c), not
- * here: this file stays a dumb loader by design.
- */
+/* libmain.so, the bootstrap the APK's SDL activity loads. SDL3 is linked
+ * statically into libmp6game.so, so the game image must be loaded low before
+ * any SDL JNI binding exists. From JNI_OnLoad:
+ *   0. in a tools build only, send stdout/stderr to logcat;
+ *   1. reserve the low image region (bases as in mp6launcher.c);
+ *   2. android_dlopen_ext(libmp6game.so, ANDROID_DLEXT_RESERVED_ADDRESS), with
+ *      no fallback: an image above 4 GB must not run;
+ *   3. call the game image's JNI_OnLoad (SDL3's), which registers SDL's
+ *      natives against the low-loaded image.
+ * Mp6Activity names libmp6game.so as the main object; SDL's second dlopen is
+ * deduped by bionic, and mp6_android_main (main_native.c) is the entry. Path
+ * and env policy live there; this file only loads. */
 #include <android/dlext.h>
 #include <android/log.h>
 #include <dlfcn.h>
@@ -48,27 +23,17 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "mp6_build.h"
 #include "mp6_path.h"
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
-/* IN-APP REALITY: unlike a clean exec'd process (no mappings in the low
- * window), a zygote-forked APP process already has ART's
- * compressed-reference heap sitting in the low 4GB -- typically two 256MB
- * dalvik region spaces plus JIT/boot-image clusters scattered below 4GB.
- * A 256MB reservation at 0x10000000 therefore EEXISTs in-app. Two
- * adaptations:
- *   - reserve 64MB, not 256MB: the game image maps ~25MB of VA (debug info
- *     is not mapped), so 64MB keeps 2.5x headroom while fitting the real
- *     inter-space gaps;
- *   - walk more candidate bases, chosen inside the ART free windows while
- *     staying OFF src/os/arena.c's own candidate list
- *     (0x80/0x90/0xA0/0xB0/0x40/0x50/0x60/0x70/0x20/0x30000000) so the
- *     image never steals an arena base.
- * ART placement varies per boot/process, so this stays an EEXIST-tolerant
- * probe LOOP (the same walk arena.c uses), not a pinned address. */
+/* In an app process ART's heap already occupies parts of the low 4 GB, so a
+ * 256 MB reservation fails. Reserve 64 MB (the image maps ~25 MB) and walk
+ * more bases inside ART's gaps, avoiding src/os/arena.c's candidates. ART's
+ * placement varies, so this is a probe loop, not a fixed address. */
 #define MP6_SO_RESERVE (64ull * 1024 * 1024)
 
 static const uint64_t kSoBases[] = {
@@ -83,91 +48,8 @@ static const uint64_t kSoBases[] = {
 #define N_SO_BASES (sizeof(kSoBases) / sizeof(kSoBases[0]))
 
 #define LOG_TAG "mp6"
-#define SHELL_LOG(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-
-/* =======================================================================
- * stdout/stderr -> logcat pump. dup2 both onto a pipe and drain it from a
- * detached reader thread, one logcat line per text line. Installed before
- * the game image loads; the game's own setvbuf(stdout, _IOLBF) then
- * flushes per-line into the pipe, so game-flow lines appear in logcat in
- * order under tag "mp6".
- * ======================================================================= */
-static void *mp6_logcat_pump_thread(void *arg)
-{
-    int fd = (int)(intptr_t)arg;
-    static char line[2048];
-    size_t len = 0;
-    char buf[512];
-    for (;;) {
-        ssize_t n = read(fd, buf, sizeof(buf));
-        ssize_t i;
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-        for (i = 0; i < n; i++) {
-            char c = buf[i];
-            if (c == '\n' || len == sizeof(line) - 1) {
-                line[len] = 0;
-                if (len) __android_log_write(ANDROID_LOG_INFO, LOG_TAG, line);
-                len = 0;
-                if (c != '\n') line[len++] = c;
-            } else {
-                line[len++] = c;
-            }
-        }
-    }
-    if (len) {
-        line[len] = 0;
-        __android_log_write(ANDROID_LOG_INFO, LOG_TAG, line);
-    }
-    close(fd);
-    return NULL;
-}
-
-static void mp6_install_logcat_pump(void)
-{
-    int fds[2];
-    int savedOut = -1, savedErr = -1;
-    pthread_t t;
-    if (pipe(fds) != 0) return;
-    savedOut = dup(STDOUT_FILENO);
-    savedErr = dup(STDERR_FILENO);
-    if (savedOut < 0 || savedErr < 0) {
-        if (savedOut >= 0) close(savedOut);
-        if (savedErr >= 0) close(savedErr);
-        close(fds[0]);
-        close(fds[1]);
-        return;
-    }
-    /* Start the drain BEFORE redirecting either producer. If thread creation
-     * fails, stdout/stderr are still untouched; the old ordering could fill
-     * the pipe forever with nobody reading it. */
-    if (pthread_create(&t, NULL, mp6_logcat_pump_thread,
-                       (void *)(intptr_t)fds[0]) != 0) {
-        close(savedOut);
-        close(savedErr);
-        close(fds[0]);
-        close(fds[1]);
-        return;
-    }
-    pthread_detach(t);
-    if (dup2(fds[1], STDOUT_FILENO) < 0 || dup2(fds[1], STDERR_FILENO) < 0) {
-        /* Restore both descriptors even if only the second dup2 failed, then
-         * close the pipe writer so the already-started reader exits at EOF. */
-        dup2(savedOut, STDOUT_FILENO);
-        dup2(savedErr, STDERR_FILENO);
-        close(savedOut);
-        close(savedErr);
-        close(fds[1]);
-        return;
-    }
-    close(savedOut);
-    close(savedErr);
-    close(fds[1]);
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    setvbuf(stderr, NULL, _IONBF, 0);
-}
+#define SHELL_ERROR(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define SHELL_LOG(...) ((void)0)
 
 /* =======================================================================
  * Low image reservation -- VERBATIM from src/android/mp6launcher.c
@@ -212,9 +94,6 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
     void *handle = NULL;
     Mp6JniOnLoadFn gameOnLoad = NULL;
 
-    mp6_install_logcat_pump();
-    SHELL_LOG("[SHELL] mp6shell: windowed boot (whole-image-below-4GB loader shape)");
-    SHELL_LOG("[SHELL]   pagesize=%ld", sysconf(_SC_PAGESIZE));
 
     /* ---- libmp6game.so sits next to this .so (the APK's nativeLibraryDir) */
     {
@@ -223,7 +102,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
         char *slash;
         if (dladdr((void *)&JNI_OnLoad, &info) && info.dli_fname) {
             if (mp6_path_copy_checked(shellPath, sizeof(shellPath), info.dli_fname) != 0) {
-                SHELL_LOG("[SHELL] FATAL: nativeLibraryDir path is too long");
+                SHELL_ERROR("[SHELL] FATAL: nativeLibraryDir path is too long");
                 return JNI_ERR;
             }
             slash = strrchr(shellPath, '/');
@@ -231,7 +110,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
             if (slash == NULL ||
                 mp6_path_join_checked(libPath, sizeof(libPath), shellPath,
                                       "libmp6game.so") != 0) {
-                SHELL_LOG("[SHELL] FATAL: libmp6game.so path is too long or invalid");
+                SHELL_ERROR("[SHELL] FATAL: libmp6game.so path is too long or invalid");
                 return JNI_ERR;
             }
         } else {
@@ -255,7 +134,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
         }
     }
     if (soRegion == MAP_FAILED) {
-        SHELL_LOG("[SHELL] FATAL: no low image region reservable (all %d candidate bases) -- "
+        SHELL_ERROR("[SHELL] FATAL: no low image region reservable (all %d candidate bases) -- "
                   "the whole-image-below-4GB loader shape is unavailable in this process",
                   (int)N_SO_BASES);
         return JNI_ERR;
@@ -271,7 +150,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
         handle = android_dlopen_ext(libPath, RTLD_NOW, &info);
     }
     if (!handle) {
-        SHELL_LOG("[SHELL] FATAL: android_dlopen_ext(RESERVED_ADDRESS @0x%09llx, %lluMB) failed: %s",
+        SHELL_ERROR("[SHELL] FATAL: android_dlopen_ext(RESERVED_ADDRESS @0x%09llx, %lluMB) failed: %s",
                   (unsigned long long)soBase, (unsigned long long)(MP6_SO_RESERVE >> 20), dlerror());
         return JNI_ERR;
     }
@@ -281,7 +160,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
     /* ---- (3) chain the game image's JNI_OnLoad (SDL3's RegisterNatives) - */
     gameOnLoad = (Mp6JniOnLoadFn)dlsym(handle, "JNI_OnLoad");
     if (!gameOnLoad) {
-        SHELL_LOG("[SHELL] FATAL: dlsym(JNI_OnLoad in libmp6game.so): %s", dlerror());
+        SHELL_ERROR("[SHELL] FATAL: dlsym(JNI_OnLoad in libmp6game.so): %s", dlerror());
         return JNI_ERR;
     }
     {
@@ -293,7 +172,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
         if (!inRegion) {
             /* Should be impossible under the strict flag -- refuse rather
              * than run with a high image (see mp6launcher.c's header). */
-            SHELL_LOG("[SHELL] FATAL: game image landed outside the low reservation");
+            SHELL_ERROR("[SHELL] FATAL: game image landed outside the low reservation");
             return JNI_ERR;
         }
     }
@@ -303,18 +182,14 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
         int surfaceHookRegistered = 0;
 
         if (rc == JNI_ERR) {
-            SHELL_LOG("[SHELL] FATAL: libmp6game.so JNI_OnLoad failed");
+            SHELL_ERROR("[SHELL] FATAL: libmp6game.so JNI_OnLoad failed");
             return JNI_ERR;
         }
 
-        /* aurora's android lifecycle hook (lib/window.cpp):
-         * Java_org_libsdl_app_SDLSurface_auroraNativeSetSurfaceReady gates
-         * every frame (is_presentable(): g_surfaceReady) and the vendored
-         * SDLSurface.java calls it -- but ART's name-based native-method
-         * lookup only searches System.loadLibrary'd libraries, and the game
-         * image entered via android_dlopen_ext. Register it explicitly on
-         * the class, exactly like SDL3 registers its own natives. Without
-         * this the first surfaceCreated() throws UnsatisfiedLinkError. */
+        /* Aurora's surface-ready hook (lib/window.cpp) gates every frame, and
+                 * SDLSurface.java calls it, but ART only looks up natives in
+                 * System.loadLibrary'd libraries. Register it explicitly, as SDL does
+                 * for its own; otherwise surfaceCreated() throws UnsatisfiedLinkError. */
         JNIEnv *env = NULL;
         if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_4) == JNI_OK && env) {
             void *fn = dlsym(handle, "Java_org_libsdl_app_SDLSurface_auroraNativeSetSurfaceReady");
@@ -329,11 +204,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
                     SHELL_LOG("[SHELL] registered SDLSurface.auroraNativeSetSurfaceReady -> low game image");
                     surfaceHookRegistered = 1;
                 } else {
-                    SHELL_LOG("[SHELL] FATAL: RegisterNatives(auroraNativeSetSurfaceReady) failed");
+                    SHELL_ERROR("[SHELL] FATAL: RegisterNatives(auroraNativeSetSurfaceReady) failed");
                     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
                 }
             } else {
-                SHELL_LOG("[SHELL] FATAL: aurora surface-ready hook unavailable (fn=%p cls=%p)",
+                SHELL_ERROR("[SHELL] FATAL: aurora surface-ready hook unavailable (fn=%p cls=%p)",
                           fn, (void *)cls);
             }
             if (cls) (*env)->DeleteLocalRef(env, cls);

@@ -1,0 +1,8 @@
+--- a/include/REL/m677DLL/path_follower.h
++++ b/include/REL/m677DLL/path_follower.h
+@@ -18 +18 @@
+-    std::list<Vec> path;
++    RelList<Vec> path;
+@@ -29 +29 @@
+-void fn_1_22254(PathFollower *self, std::vector<Vec> *route);
++void fn_1_22254(PathFollower *self, RelVector<Vec> *route);

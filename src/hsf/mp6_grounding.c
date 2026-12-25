@@ -1,9 +1,9 @@
-/* Selective W01 visual grounding for AO. These are measured art-placement
+/* Selective board visual grounding. These are measured art-placement
  * corrections, not fixes to the original simulation. Keep all storage in
  * game-state sections: registries contain game-heap pointers and must rewind
  * together with those heaps on quick-state restore. No GPU/OS allocations. */
 #include "mp6_grounding.h"
-#include "mp6_enhancements.h"
+#include "mp6_raytracing.h"
 #include "mp6_gxarray_registry.h"
 #include "game/board/masu.h"
 #include "grounding_math.h"
@@ -54,11 +54,6 @@ static GroundBase bases[GROUND_BASE_MAX];
 static int baseCount;
 static HU3D_MODELID treeId = HU3D_MODELID_NONE;
 static HSF_DATA *treeData;
-static struct {
-    HU3D_MODELID id;
-    HSF_DATA *hsf;
-} scenery[8];
-static int sceneryCount;
 /* These exact archive identities are measured against the GP6E01 W01 data.
  * The classifier is intentionally GP6E01-specific: it does not claim that
  * other regional asset archives use the same names or topology. */
@@ -148,7 +143,7 @@ static int active(void) {
     mp6_ground_test_active_calls++;
 #endif
     if (terrainId < 0 || terrainId >= HU3D_MODEL_MAX || !terrainData ||
-        Hu3DData[terrainId].hsf != terrainData || mp6_enh_ambient_occlusion() == 0)
+        Hu3DData[terrainId].hsf != terrainData)
         return 0;
     if (lawnAnchor.object) {
         HSF_OBJECT *o = lawnAnchor.object;
@@ -721,8 +716,157 @@ static void scan_model(HU3D_MODELID id, int mode) {
     scan(id, m->hsf->root, world, mode, 0);
 }
 
+/* The space artwork is submitted separately at the original board height.
+ * Fit only the measured starting surfaces below it. Each rule identifies an
+ * exact asset, mesh, vertex count and vertical band relative to MASU_FLAG_START.
+ * Positive gaps are below the start. Preserve the relative spacing of the
+ * thin ice layers, rim and markings. Never translate a model or a character. */
+typedef struct {
+    unsigned file;
+    const char *mesh;
+    int count, surfaceCount;
+    float lowGap, highGap, lift;
+} StartSurface;
+static const StartSurface startSurfaces[] = {
+    {0xdb0001, "cube54", 87, 21, 29, 30, 29.2f}, /* Faire Square central paving */
+    {0xdd0003, "wall_m", 24, 12, 7.9f, 8.1f, 6.5f},
+    {0xdd0003, "ice_a", 13, 13, 7.9f, 8.1f, 6.5f},
+    {0xdd0003, "kasane_b1", 13, 13, 7.6f, 7.8f, 6.5f},
+    {0xdd0003, "kasane_b2", 13, 13, 7.3f, 7.5f, 6.5f},
+    {0xdd0003, "kira_a", 12, 12, 6.9f, 7.1f, 6.5f},
+    {0xdd0003, "y_kasane_b", 38, 38, 2.9f, 3.1f, 6.5f},
+    {0xdf0003, "STland", 61, 21, 14.9f, 16.4f, 14.5f}, /* Leave the cliff bottom submerged. */
+    {0xe10001, "cyl544", 51, 21, 3.8f, 4.1f, 3.5f},
+    {0xe30001, "cyl569", 61, 25, 4.9f, 5.1f, 4.5f},
+    {0xc70002, "cyl1", 33, 17, 5.9f, 6.1f, 5.5f},
+    {0xc90002, "start", 80, 49, 7.6f, 7.9f, 7.2f},
+    /* The Solo tutorial has four plates with a narrow recessed joint. */
+    {0xe50001, "i_plate1", 20, 12, 2.9f, 3.1f, 2.5f},
+    {0xe50001, "i_plate2", 20, 12, 2.9f, 3.1f, 2.5f},
+    {0xe50001, "i_plate3", 20, 12, 2.9f, 3.1f, 2.5f},
+    {0xe50001, "i_plate4", 20, 12, 2.9f, 3.1f, 2.5f},
+    {0xe50001, "rivet1", 16, 16, 1.9f, 2.1f, 2.5f},
+    {0xe50001, "rivet2", 16, 16, 1.9f, 2.1f, 2.5f},
+    {0xe50001, "ribet3", 16, 16, 1.9f, 2.1f, 2.5f},
+    {0xe50001, "rivet4", 16, 16, 1.9f, 2.1f, 2.5f},
+};
+static unsigned pendingFloor;
+static HSF_OBJECT *rotatingGlobe;
+
+void mp6_ground_board_asset(HU3D_MODELID id, unsigned file) {
+#ifdef MP6_HEADLESS_BUILD
+    (void)id;
+    (void)file;
+#else
+    if ((unsigned)id >= HU3D_MODEL_MAX)
+        return;
+    if (id == terrainId)
+        mp6_ground_end(); /* Handles same-slot reloads, including day/night changes. */
+    if (file == 0xdc0001 || file == 0xde0003 || file == 0xe00003 ||
+        file == 0xe20001 || file == 0xe40001)
+        file -= 0x10000;
+    HSF_DATA *hsf = Hu3DData[id].hsf;
+    if (!hsf || !hsf->object)
+        return;
+    if (file == 0xc80003) {
+        for (int i = 0; i < hsf->objectNum; ++i) {
+            HSF_OBJECT *o = &hsf->object[i];
+            if (o->type == HSF_OBJ_MESH && o->name && !strcmp(o->name, "earth") &&
+                o->mesh.vertex && o->mesh.vertex->count == 242) {
+                mp6_ground_end();
+                terrainId = id;
+                terrainData = hsf;
+                rotatingGlobe = o;
+                break;
+            }
+        }
+        return;
+    }
+    if (file < 0xc70000 || file > 0xe50001)
+        return;
+    for (unsigned i = 0; i < sizeof(startSurfaces) / sizeof(startSurfaces[0]); ++i) {
+        if (file != startSurfaces[i].file)
+            continue;
+        mp6_ground_end();
+        terrainId = id;
+        terrainData = hsf;
+        pendingFloor = file;
+        break;
+    }
+#endif
+}
+
+/* Build the copies once, after the board has placed its model and loaded
+ * its spaces. The same copies feed GX, stock shadows and ray tracing. */
+static void prepare_start_floor(HU3D_MODEL *m) {
+    unsigned file = pendingFloor;
+    pendingFloor = 0;
+    if (mbMasuNumGet() <= 0)
+        return;
+    s16 index = mbMasuFind_AttrIdGet(-1, MASU_FLAG_START);
+    if (index < 1 || index > mbMasuNumGet())
+        return;
+    const MASU *tile = mbMasuGet(index);
+    if (!tile || tile->useMtxF || tile->rot.x || tile->rot.z || !isfinite(tile->pos.y))
+        return;
+    Mtx model;
+    mtxRot(model, m->rot.x, m->rot.y, m->rot.z);
+    mtxScaleCat(model, m->scale.x, m->scale.y, m->scale.z);
+    mtxTransCat(model, m->pos.x, m->pos.y, m->pos.z);
+    PSMTXConcat(model, m->mtx, model);
+    for (unsigned r = 0; r < sizeof(startSurfaces) / sizeof(startSurfaces[0]); ++r) {
+        const StartSurface *rule = startSurfaces + r;
+        if (file != rule->file || baseCount >= GROUND_BASE_MAX || rule->count > GROUND_BASE_VERTEX_MAX)
+            continue;
+        for (int i = 0; i < m->hsf->objectNum; ++i) {
+            HSF_OBJECT *o = &m->hsf->object[i];
+            if (o->type != HSF_OBJ_MESH || !o->name || strcmp(o->name, rule->mesh) ||
+                !o->mesh.vertex || !o->mesh.vertex->data || o->mesh.vertex->count != rule->count)
+                continue;
+            HSF_OBJECT *chain[64], *parent = o;
+            int depth = 0;
+            while (parent && depth < 64) {
+                chain[depth++] = parent;
+                parent = parent->mesh.parent;
+            }
+            if (parent)
+                continue;
+            Mtx world, inverse;
+            memcpy(world, model, sizeof(world));
+            while (depth) {
+                Mtx next;
+                object_matrix(m->hsf, chain[--depth], world, next, 0);
+                memcpy(world, next, sizeof(world));
+            }
+            if (!PSMTXInverse(world, inverse))
+                continue;
+            GroundBase *base = bases + baseCount;
+            HuVecF *v = o->mesh.vertex->data;
+            int moved = 0;
+            for (int j = 0; j < rule->count; ++j) {
+                HuVecF p;
+                PSMTXMultVec(world, v + j, &p);
+                base->vertices[j] = base->unchanged[j] = v[j];
+                float gap = tile->pos.y - p.y;
+                if (!(gap >= rule->lowGap && gap <= rule->highGap &&
+                      fabsf(p.x - tile->pos.x) < 680.f && fabsf(p.z - tile->pos.z) < 1250.f))
+                    continue; /* Keep steps, side streets and foundations fixed. */
+                base->vertices[j].x += inverse[0][1] * rule->lift;
+                base->vertices[j].y += inverse[1][1] * rule->lift;
+                base->vertices[j].z += inverse[2][1] * rule->lift;
+                ++moved;
+            }
+            if (moved == rule->surfaceCount)
+                keep_base_copy(terrainId, o, base);
+            break;
+        }
+    }
+}
+
 void mp6_ground_end(void) {
-    originalFloorCount = floorCount = propCount = baseCount = sceneryCount = groundDecalCount =
+    pendingFloor = 0;
+    rotatingGlobe = NULL;
+    originalFloorCount = floorCount = propCount = baseCount = groundDecalCount =
         backgroundCount = aoUnshadedCount = 0;
     terrainId = HU3D_MODELID_NONE;
     terrainData = NULL;
@@ -759,11 +903,6 @@ void mp6_ground_w01_begin(HU3D_MODELID terrain) {
 }
 
 void mp6_ground_w01_scenery(HU3D_MODELID model) {
-    if (sceneryCount < 8 && model >= 0 && model < HU3D_MODEL_MAX &&
-        !(Hu3DData[model].attr & HU3D_ATTR_HOOKFUNC)) {
-        scenery[sceneryCount].id = model;
-        scenery[sceneryCount++].hsf = Hu3DData[model].hsf;
-    }
     scan_model(model, 1);
 }
 
@@ -781,21 +920,9 @@ void mp6_ground_w01_tree(HU3D_MODELID model) {
     scan_model(model, 1);
 }
 
-int mp6_ground_is_scenery(HU3D_MODEL *m) {
-    if (!active() || (m->attr & HU3D_ATTR_HOOKFUNC))
-        return 0;
-    if (m - Hu3DData == terrainId && m->hsf == terrainData)
-        return 1;
-    for (int i = 0; i < sceneryCount; i++)
-        if (m - Hu3DData == scenery[i].id && m->hsf == scenery[i].hsf)
-            return 1;
-    return 0;
-}
-
 int mp6_ground_is_decal(HU3D_MODEL *m, HSF_OBJECT *o) {
-    /* Identity first keeps unrelated draws cheap. The draw-copy accessor
-     * rejects AO-off, changed owners, animated/replaced vertices and changed
-     * hierarchy poses. Never classify arbitrary flat scene geometry. */
+    /* A lifted decal follows its terrain even when the AO pass is off.
+     * Match exactly the same live draw copy as the geometry submission. */
     if (!m || !o || (m->attr & HU3D_ATTR_HOOKFUNC) || !o->mesh.vertex) {
         return 0;
     }
@@ -819,7 +946,7 @@ int mp6_ground_is_background(HU3D_MODEL *m, HSF_OBJECT *o) {
 #ifdef MP6_HEADLESS_BUILD
     return 0;
 #else
-    if (!m || !o || !backgroundCount || mp6_enh_ambient_occlusion() == 0 || terrainId < 0 ||
+    if (!m || !o || !backgroundCount || !mp6_ao_scene_active() || terrainId < 0 ||
         terrainId >= HU3D_MODEL_MAX || !terrainData || m != Hu3DData + terrainId ||
         m->hsf != terrainData || (m->attr & (HU3D_ATTR_HOOKFUNC | HU3D_ATTR_COLOR_NOUPDATE))) {
         return 0;
@@ -845,7 +972,7 @@ int mp6_ground_is_ao_unshaded(HU3D_MODEL *m, HSF_OBJECT *o) {
     (void)o;
     return 0;
 #else
-    if (!m || !o || !aoUnshadedCount || mp6_enh_ambient_occlusion() == 0 || treeId < 0 ||
+    if (!m || !o || !aoUnshadedCount || !mp6_ao_scene_active() || treeId < 0 ||
         treeId >= HU3D_MODEL_MAX || !treeData || m != Hu3DData + treeId || m->hsf != treeData ||
         (m->attr & (HU3D_ATTR_HOOKFUNC | HU3D_ATTR_COLOR_NOUPDATE))) {
         return 0;
@@ -866,6 +993,24 @@ int mp6_ground_is_ao_unshaded(HU3D_MODEL *m, HSF_OBJECT *o) {
 }
 
 void mp6_ground_object(HU3D_MODEL *m, HSF_OBJECT *o, Mtx view, int descendants) {
+#ifndef MP6_HEADLESS_BUILD
+    if ((pendingFloor || rotatingGlobe) && terrainId >= 0 && m == Hu3DData + terrainId && m->hsf == terrainData) {
+        if (pendingFloor)
+            prepare_start_floor(m);
+        if (rotatingGlobe && o == rotatingGlobe && !descendants) {
+            /* Astro Avenue's 350-unit sphere spins under the start. Shift
+             * only the rendered globe, never its orbit, children or spin. */
+            Mtx inverse, world;
+            if (PSMTXInverse(Hu3DCameraMtx, inverse)) {
+                PSMTXConcat(inverse, view, world);
+                if (fabsf(world[0][3] + 1604.f) < .1f && fabsf(world[1][3] + 252.f) < .1f &&
+                    fabsf(world[2][3] + 352.f) < .1f && fabsf(world[1][1] - 3.5f) < .001f)
+                    for (int j = 0; j < 3; ++j)
+                        view[j][3] += Hu3DCameraMtx[j][1] * 2.5f;
+            }
+        }
+    }
+#endif
     /* Only registered subtree roots receive a displacement. Avoid validating
      * the terrain vertices and ancestor poses for every unrelated draw (and
      * the second, non-descendant submission of the same object). A matching
@@ -875,11 +1020,9 @@ void mp6_ground_object(HU3D_MODEL *m, HSF_OBJECT *o, Mtx view, int descendants) 
     }
 #ifdef MP6_HEADLESS_BUILD
     return;
-#else
-    if (mp6_enh_ambient_occlusion() == 0) {
-        return;
-    }
 #endif
+    /* Prop and floor placement must agree in color and shadow cameras.
+     * Only the coverage predicates above depend on the shading mode. */
     for (int i = 0; i < propCount; i++) {
         GroundProp *p = props + i;
         if (p->id == m - Hu3DData && p->hsf == m->hsf && p->object == o) {
@@ -902,10 +1045,6 @@ HuVecF *mp6_ground_vertices(HU3D_MODEL *m, HSF_OBJECT *o) {
     }
 #ifdef MP6_HEADLESS_BUILD
     return original;
-#else
-    if (mp6_enh_ambient_occlusion() == 0) {
-        return original;
-    }
 #endif
     /* Identity first: unrelated meshes do not need terrain/vertex/pose
      * validation. Matched entries still check live state on every call. */

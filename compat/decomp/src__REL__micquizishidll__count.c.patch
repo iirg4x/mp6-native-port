@@ -1,0 +1,11 @@
+--- a/src/REL/micquizishidll/count.c
++++ b/src/REL/micquizishidll/count.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -139,0 +141 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "front", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -186 +188 @@
+-            HuMemDirectMallocNum(HEAP_HEAP, 0x58, 0x10000000U);
++            HuMemDirectMallocNum(HEAP_HEAP, sizeof(MicquizObjectWork), 0x10000000U);
+@@ -220,0 +223 @@
++    return 0; /* Probability tables cover every roll; diagnostic fallback. */

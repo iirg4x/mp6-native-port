@@ -1,25 +1,30 @@
 add_library(aurora_gx STATIC
         lib/gfx/clear.cpp
         lib/gfx/common.cpp
-        lib/gfx/debug_readback.cpp
         lib/gfx/depth_peek.cpp
         lib/gfx/pipeline_cache.cpp
+        lib/gfx/raytracing.cpp
         lib/gx/ubershader.cpp
         lib/gx/ubershader.hpp
         lib/gfx/render_worker.cpp
         lib/gfx/dds_io.cpp
         lib/gfx/tex_copy_conv.cpp
         lib/gfx/tex_palette_conv.cpp
+        lib/gfx/tex_upscale.cpp
         lib/gfx/texture.cpp
         lib/gfx/texture_format.cpp
         lib/gfx/texture_convert.cpp
         lib/gfx/texture_replacement.cpp
+        lib/gfx/upscale.cpp
         lib/gx/attr_fmt.cpp
         lib/gx/command_processor.cpp
         lib/gx/dl.cpp
         lib/gx/fifo.cpp
         lib/gx/gx.cpp
+        lib/gx/motion.cpp
         lib/gx/pipeline.cpp
+        lib/gx/material.cpp
+        lib/gx/resident.cpp
         lib/gx/shader.cpp
         lib/gx/shader_info.cpp
         lib/dolphin/gx/GXBump.cpp
@@ -44,6 +49,9 @@ add_library(aurora_gx STATIC
         lib/gfx/png_io.cpp
         lib/gfx/png_io.hpp
 )
+if (NOT AURORA_PLAYER_BUILD)
+    target_sources(aurora_gx PRIVATE lib/gfx/debug_readback.cpp)
+endif ()
 add_library(aurora::gx ALIAS aurora_gx)
 set_target_properties(aurora_gx PROPERTIES FOLDER "aurora")
 

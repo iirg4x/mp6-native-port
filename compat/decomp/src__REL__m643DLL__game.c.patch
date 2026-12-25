@@ -1,0 +1,92 @@
+--- a/src/REL/m643DLL/game.c
++++ b/src/REL/m643DLL/game.c
+@@ -3,0 +4,2 @@
++#include "game/main.h"
++#include "mp6_widescreen.h"
+@@ -4,0 +7,2 @@
++
++void Hu3DReflectMapSet(ANIMDATA *anim);
+@@ -22,0 +27,10 @@
++static inline float M643Atan2f(float y, float x)
++{
++    return (float)atan2((double)y, (double)x);
++}
++
++static inline float M643Fabsf(float x)
++{
++    return fabs(x);
++}
++
+@@ -139 +152,0 @@
+-void fn_1_17A0(OMOBJ *object);
+@@ -509,2 +522,2 @@
+-    fn_1_16C(10, 8, fn_1_2D90);
+-    fn_1_16C(10, 92, fn_1_23C4);
++    fn_1_16C(10, sizeof(M643ViewSequenceWork), fn_1_2D90);
++    fn_1_16C(10, sizeof(M643MapSceneWork), fn_1_23C4);
+@@ -514 +527 @@
+-            lbl_1_bss_174[team] = fn_1_16C(30, 60, fn_1_4AEC);
++            lbl_1_bss_174[team] = fn_1_16C(30, sizeof(M643PlayerPrefix), fn_1_4AEC);
+@@ -519 +532 @@
+-            lbl_1_bss_16C[team] = fn_1_16C(30, 172, fn_1_83C8);
++            lbl_1_bss_16C[team] = fn_1_16C(30, sizeof(M643TeamScenePrefix), fn_1_83C8);
+@@ -671,0 +685,9 @@
++    /* DATA_m643[13/14] owns the finite REPEAT sky quad. Continue only
++     * its horizontal perimeter; towers/clouds/course art stay native. */
++    mp6_widescreen_extend_sides(work->mapObject->mdlId[0], "643back2-1", 0);
++    /* At night the visible sky is the vertex-coloured gradient grid1
++     * (x +-14028 at z -12569). Both panes' cameras track to x +-2060, so
++     * its outer columns grow by one local unit (9352) per unit of extra
++     * width, above the 4:3 panes' ~8900 half-width at that depth. */
++    if (isNight != 0)
++        mp6_widescreen_extend_outer_x(work->mapObject->mdlId[0], "grid1", 0, 0, 1.0f, 0.0f, 0);
+@@ -696 +718 @@
+-        lbl_1_bss_14C[index] = fn_1_16C(10, 158, fn_1_2838);
++        lbl_1_bss_14C[index] = fn_1_16C(10, sizeof(M643PlatformWork), fn_1_2838);
+@@ -761 +783 @@
+-    f32 platformX, visibleLeft, visibleRight;
++    f32 platformX, visibleLeft, visibleRight, visibleHalfWidth;
+@@ -766,2 +788,3 @@
+-    visibleLeft = cameraTarget.x - 1300.0f;
+-    visibleRight = 1300.0f + cameraTarget.x;
++    visibleHalfWidth = (1300.0f) * mp6_widescreen_scale_factor();
++    visibleLeft = cameraTarget.x - visibleHalfWidth;
++    visibleRight = visibleHalfWidth + cameraTarget.x;
+@@ -801 +824 @@
+-        lbl_1_bss_154[teamIndex] = fn_1_16C(10, 16, fn_1_3374);
++        lbl_1_bss_154[teamIndex] = fn_1_16C(10, sizeof(M643ViewControlWork), fn_1_3374);
+@@ -1213 +1236 @@
+-    work->rescue = fn_1_16C(40, 104, fn_1_B130);
++    work->rescue = fn_1_16C(40, sizeof(M643CameraEffectWork), fn_1_B130);
+@@ -1680 +1703 @@
+-    desired = atan2f(delta.x, delta.z);
++    desired = M643Atan2f(delta.x, delta.z);
+@@ -1691 +1714 @@
+-    desired = atan2f(delta.z, delta.y);
++    desired = M643Atan2f(delta.z, delta.y);
+@@ -1771 +1794 @@
+-        GXWGFifo.u16 = M643_AIM_LINE_COLOR_BIT_PATTERN;
++        GXColor1u16(M643_AIM_LINE_COLOR_BIT_PATTERN);
+@@ -1773 +1796 @@
+-        GXWGFifo.u16 = M643_AIM_LINE_COLOR_BIT_PATTERN;
++        GXColor1u16(M643_AIM_LINE_COLOR_BIT_PATTERN);
+@@ -1780 +1803 @@
+-            GXWGFifo.u16 = 0xD800;
++            GXColor1u16(0xD800);
+@@ -1782 +1805 @@
+-            GXWGFifo.u16 = 0xD800;
++            GXColor1u16(0xD800);
+@@ -1802 +1825 @@
+-            GXWGFifo.u16 = 0x07E0;
++            GXColor1u16(0x07E0);
+@@ -1804 +1827 @@
+-            GXWGFifo.u16 = 0x07E0;
++            GXColor1u16(0x07E0);
+@@ -1937 +1960 @@
+-        work->shots[i] = fn_1_16C(40, 148, fn_1_A138);
++        work->shots[i] = fn_1_16C(40, sizeof(M643ShotPrefix), fn_1_A138);
+@@ -2627,2 +2650,2 @@
+-    if (fabsf(work->position.x-platformPosition.x) < 10.0f &&
+-        fabsf(work->position.z-platformPosition.z) < 10.0f) {
++    if (M643Fabsf(work->position.x-platformPosition.x) < 10.0f &&
++        M643Fabsf(work->position.z-platformPosition.z) < 10.0f) {

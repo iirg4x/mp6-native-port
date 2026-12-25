@@ -1,0 +1,22 @@
+--- a/src/game/objmain.c
++++ b/src/game/objmain.c
+@@ -19,0 +20,4 @@
++#include "mp6_events.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+@@ -76,0 +81,3 @@
++#if !MP6_INPUT_SCRIPTS
++                mp6_scene_started(omnextovl);
++#endif
+@@ -111,0 +119,3 @@
++#if !MP6_INPUT_SCRIPTS
++    mp6_scene_requested(overlay);
++#endif
+@@ -150,0 +161,2 @@
++extern void mp6_dll_cpp_teardown(void);
++
+@@ -152,0 +165,1 @@
++    mp6_dll_cpp_teardown();
+@@ -211,1 +223,0 @@
+-    // Reserve five extra object slots beyond the count requested by the caller.

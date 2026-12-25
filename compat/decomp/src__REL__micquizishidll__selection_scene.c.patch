@@ -1,0 +1,43 @@
+--- a/src/REL/micquizishidll/selection_scene.c
++++ b/src/REL/micquizishidll/selection_scene.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -90 +91 @@
+-extern s32 lbl_1_bss_18DC;
++extern HUPROCESS *lbl_1_bss_18DC;
+@@ -170,0 +172 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "dai", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -202 +204 @@
+-    lbl_1_bss_1B20.object->data = HuMemDirectMallocNum(HEAP_HEAP, 36, 0x10000000);
++    lbl_1_bss_1B20.object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(QuizCharacterModel), 0x10000000);
+@@ -205 +207 @@
+-    lbl_1_bss_1B1C->data = HuMemDirectMallocNum(HEAP_HEAP, 36, 0x10000000);
++    lbl_1_bss_1B1C->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(QuizCharacterModel), 0x10000000);
+@@ -208 +210 @@
+-    lbl_1_bss_1B18->data = HuMemDirectMallocNum(HEAP_HEAP, 36, 0x10000000);
++    lbl_1_bss_1B18->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(QuizCharacterModel), 0x10000000);
+@@ -356 +358 @@
+-        childProcess->property = (void *)lbl_1_data_1BE4[lbl_1_bss_100];
++        childProcess->property = (void *)(intptr_t)lbl_1_data_1BE4[lbl_1_bss_100];
+@@ -373 +375 @@
+-            lbl_1_bss_18DC = (s32)fn_8000DAC0(fn_1_28C98, 0x64, 0x1800, 0, lbl_1_bss_114[0]);
++            lbl_1_bss_18DC = fn_8000DAC0(fn_1_28C98, 0x64, 0x1800, 0, lbl_1_bss_114[0]);
+@@ -464 +466,2 @@
+-            (s16)(lbl_1_data_19BC[index].x + 0x140),
++            /* Shadow Quiz tile offsets are relative to the center of the camera. */
++            (s16)(lbl_1_data_19BC[index].x + mp6_widescreen_render_width() / 2),
+@@ -485 +488 @@
+-            (s16)(lbl_1_data_19BC[index].x + 0x140),
++            (s16)(lbl_1_data_19BC[index].x + mp6_widescreen_render_width() / 2),
+@@ -552 +555 @@
+-    pairCount = (u32)process->property;
++    pairCount = (u32)(intptr_t)process->property;
+@@ -916 +918 @@
+-        process->property = (void *)index;
++        process->property = (void *)(intptr_t)index;
+@@ -941 +943 @@
+-    s32 current = (s32)process->property;
++    s32 current = (s32)(intptr_t)process->property;
+@@ -1050 +1052 @@
+-s32 lbl_1_bss_18DC;
++HUPROCESS *lbl_1_bss_18DC;

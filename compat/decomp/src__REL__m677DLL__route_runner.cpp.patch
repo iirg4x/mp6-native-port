@@ -1,0 +1,23 @@
+--- a/src/REL/m677DLL/route_runner.cpp
++++ b/src/REL/m677DLL/route_runner.cpp
+@@ -19 +19 @@
+-
++}
+@@ -21,6 +21,6 @@
+-Vec routePositions[5] = {
+-    { cmToWorld(-400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(-135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(0.0f), 0.0f, cmToWorld(1200.0f) },
++static constexpr Vec routePositions[5] = {
++    { -400.0f, 0.0f, 400.0f },
++    { -135.0f, 0.0f, 400.0f },
++    { 135.0f, 0.0f, 400.0f },
++    { 400.0f, 0.0f, 400.0f },
++    { 0.0f, 0.0f, 1200.0f },
+@@ -28 +27,0 @@
+-}
+@@ -44 +43 @@
+-    static const unsigned long motions[3] = {
++    static const u32 motions[3] = {

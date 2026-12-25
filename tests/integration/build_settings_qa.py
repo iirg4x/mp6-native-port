@@ -61,7 +61,8 @@ def _prepare_storybook_header(output, supplied):
     data = supplied.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     _write_bytes_if_changed(header, data)
-    for name in ('storybook_art_data.hpp', 'storybook_geometry.hpp', 'storybook_sky_mesh.hpp'):
+    for name in ('storybook_art_data.hpp', 'storybook_geometry.hpp', 'storybook_sky_mesh.hpp',
+                 'storybook_controls.hpp', 'storybook_motion.hpp', 'storybook_state.hpp'):
         source = ROOT / 'src/gx/ui' / name
         if not source.is_file():
             raise SystemExit(f'cannot stage StorybookView dependency: {source}')
@@ -73,7 +74,8 @@ def _rewrite_storybook_source(source, output, header, digest, flags, obj):
     """Overlay one TU so every Storybook-dependent definition uses one copy."""
     filename = Path(source).name
     include_anchor = '#include "storybook_view.hpp"'
-    # settings/prelaunch include the class directly. launcher_core/ui only
+    # settings_window, settings_preload and prelaunch include the class directly.
+    # launcher_core/ui only
     # carry the indirect SettingsWindow/Prelaunch users; force the same class
     # definition into them too so a candidate layout cannot be mixed with a
     # production definition in the final QA link.
@@ -143,15 +145,13 @@ def _qa_output_path(raw, default):
 def main():
     touch = '--touch' in sys.argv
     preview = '--preview' in sys.argv
-    perf = '--perf' in sys.argv
     supplied_header = _resolve_input_path(_option_value('--storybook-header'),
                                           '--storybook-header')
     explicit_output = _option_value('--output')
     os.environ.setdefault('MP6_DISC_ROOT', str(ROOT / 'build/disc-cache/orig/GP6E01'))
-    os.environ.setdefault('MP6_DECOMP_INC_DATA', str(ROOT / 'build/disc-cache/split/include'))
     sys.path.insert(0, str(ROOT / 'tools'))
     import build
-    default_output = ROOT / ('build/settings-qa-perf' if perf else 'build/settings-qa-preview' if preview else 'build/settings-qa-touch' if touch else 'build/settings-qa')
+    default_output = ROOT / ('build/settings-qa-preview' if preview else 'build/settings-qa-touch' if touch else 'build/settings-qa')
     output = _qa_output_path(explicit_output, default_output)
     output.mkdir(parents=True, exist_ok=True)
     storybook_header, storybook_header_hash = _prepare_storybook_header(output, supplied_header)
@@ -187,11 +187,13 @@ def main():
                 obj = output / 'obj' / name
             elif filename == 'launcher_core.cpp':
                 flags = [*flags, '-I', str(ROOT / 'src/gx/ui')]
-                if perf:
-                    flags = [*flags, '-DMP6_STORYBOOK_PERF_QA']
                 if touch:
                     flags = [*flags, '-DMP6_SETTINGS_TOUCH_QA']
                 text = Path(source).read_text(encoding='utf-8')
+                # Count real config publishes only in the generated harness.
+                save = 'void cfg_save()\n{'
+                assert text.count(save) == 1
+                text = text.replace(save, 'static unsigned settingsQaWrites;\n' + save + '\n    ++settingsQaWrites;')
                 anchor = 'g_uiReady = mp6::ui::initialize();'
                 assert text.count(anchor) == 1
                 text = text.replace(anchor, '''{
@@ -217,8 +219,7 @@ def main():
                 assert text.count(anchor) == 1
                 header = (ROOT / 'tests/integration/settings_qa.hpp').as_posix()
                 probe_hash = hashlib.sha256(Path(header).read_bytes() +
-                    (ROOT / 'tests/integration/storybook_qa.hpp').read_bytes() +
-                    (ROOT / 'tests/integration/storybook_perf.hpp').read_bytes()).hexdigest()
+                    (ROOT / 'tests/integration/storybook_qa.hpp').read_bytes()).hexdigest()
                 if preview:
                     text = text.replace(anchor, anchor + '\n    g_window = (SDL_Window *)sdlWindowPtr; return 0;')
                     anchor = 'extern "C" void mp6_launcher_frame_overlay(void)\n{'
@@ -356,15 +357,12 @@ def main():
                 source = str(output / filename)
                 Path(source).write_text(text, encoding='utf-8')
                 obj = output / 'obj' / name
-            elif filename == 'settings.cpp' and touch:
+            elif filename in ('settings.cpp', 'settings_window.cpp') and touch:
                 # Render the actual Android menu branches on the host. No
                 # Android build macros leak into SDL/platform headers.
                 text = Path(source).read_text(encoding='utf-8')
                 text = text.replace('#ifdef __ANDROID__', '#if defined(__ANDROID__) || defined(MP6_SETTINGS_TOUCH_QA)')
                 text = text.replace('#ifndef __ANDROID__', '#if !defined(__ANDROID__) && !defined(MP6_SETTINGS_TOUCH_QA)')
-                model = (ROOT / 'src/android/touch_pad_model.hpp').as_posix()
-                text = text.replace('"../../android/touch_pad_model.hpp"', f'"{model}"')
-                text = '#include "mp6_touch_pad.h"\n' + text
                 source = str(output / filename)
                 Path(source).write_text(text, encoding='utf-8')
                 flags = [*flags, '-I', str(ROOT / 'src/gx/ui'), '-DMP6_SETTINGS_TOUCH_QA']
@@ -372,6 +370,12 @@ def main():
             if storybook_header is not None:
                 source, flags, obj = _rewrite_storybook_source(
                     source, output, storybook_header, storybook_header_hash, flags, obj)
+            # Only these private objects access the measured view and audio
+            # classes. Never reuse a production object with the other layout.
+            if filename in ('launcher_core.cpp', 'menu_music.cpp', 'prelaunch.cpp',
+                            'settings_preload.cpp', 'settings_window.cpp', 'ui.cpp'):
+                flags = [*flags, '-DMP6_SETTINGS_QA=1']
+                obj = output / 'obj' / name
             units.append((source, flags, str(obj), flavor))
         return units
 

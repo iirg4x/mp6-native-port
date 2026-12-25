@@ -1,0 +1,4 @@
+--- a/include/REL/m639DLL/mode_game.h
++++ b/include/REL/m639DLL/mode_game.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

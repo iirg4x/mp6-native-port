@@ -1,0 +1,55 @@
+--- a/src/REL/m659Dll/com.c
++++ b/src/REL/m659Dll/com.c
+@@ -2 +2 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/math.h"
++#include <math.h> /* native: the host math.h, not MSL's by path */
+@@ -216,2 +215,0 @@
+-    /* This row lookup does not affect route selection. */
+-    M659OMRow *currentPlayerRow = &obstacleCourse->rows[obstacleCourse->playerRow];
+@@ -225 +222,0 @@
+-            int unusedRouteValue = 0; /* Initialized but not used in route selection. */
+@@ -227,3 +224,3 @@
+-            double candidateDistances[3];
+-            int candidateColumns[3];
+-            HuVecF candidatePositions[3];
++            double candidateDistances[7];
++            int candidateColumns[7];
++            HuVecF candidatePositions[7];
+@@ -234,7 +230,0 @@
+-            routePlan->distance = 10000.0;
+-            candidateDistances[0] = 100000.0;
+-            candidateDistances[1] = 100000.0;
+-            candidateDistances[2] = 100000.0;
+-            candidateColumns[0] = 20;
+-            candidateColumns[1] = 20;
+-            candidateColumns[2] = 20;
+@@ -258,0 +249,11 @@
++            /* A closed row has no legal random choice. Keep the previous
++             * lane and advance along the course until a gap appears. */
++            if (openLaneCount == 0) {
++                HuVecF from = rowIndex ? computerData->routes[rowIndex - 1].position : playerStart;
++                routePlan->column = previousColumn;
++                routePlan->position = from;
++                routePlan->position.z = 9000.0f + 3050.0f * rowIndex;
++                routePlan->distance = fn_1_4ABC(routePlan->position, from);
++                routePlan->delay = 1;
++                continue;
++            }
+@@ -272,0 +274 @@
++            default:
+@@ -284,5 +286,4 @@
+-            if (upperLane > 7) {
+-                upperLane = 7;
+-            }
+-            /* This bound check reads one past the last candidate when all three lanes are open. */
+-            if (lowerLane <= candidateColumns[0] && candidateColumns[openLaneCount] <= upperLane) {
++            if (upperLane > 6) {
++                upperLane = 6;
++            }
++            if (lowerLane <= candidateColumns[0] && candidateColumns[openLaneCount - 1] <= upperLane) {
+@@ -351,0 +353,2 @@
++    /* The last retiring obstacle advances the cursor past all 22 routes. */
++    if ((u32)obstacleRow >= 22) return;
+@@ -356 +359 @@
+-    if (obstacleRow < 22) {
++    if ((u32)motion->column < 7) {

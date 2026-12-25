@@ -1,0 +1,31 @@
+--- a/src/REL/m673DLL/scene_init.cpp
++++ b/src/REL/m673DLL/scene_init.cpp
+@@ -39,6 +39,4 @@
+-void fn_1_6898(std::vector<OwnedModel *> *models)
+-{
+-    OwnedModel **first = models->begin();
+-    OwnedModel **last = models->end();
+-    while (first != last) {
+-        delete *first++;
++void fn_1_6898(RelVector<OwnedModel *> *models)
++{
++    for (OwnedModel *model : *models) {
++        delete model;
+@@ -165 +163 @@
+-// Accumulates elapsed time and polls the HUD timer. Play ends when the timer expires
++// Polls the HUD timer. Play ends when the timer expires
+@@ -173,2 +170,0 @@
+-    static f32 elapsed = 0.0f;
+-    elapsed += 1.0 / 60.0;
+@@ -179 +175 @@
+-    std::vector<GameObject *> players;
++    RelVector<GameObject *> players;
+@@ -206 +202 @@
+-    std::vector<GameObject *> players;
++    RelVector<GameObject *> players;
+@@ -220 +216 @@
+-    std::vector<GameObject *> actors;
++    RelVector<GameObject *> actors;
+@@ -232 +228 @@
+-    std::vector<GameObject *> players;
++    RelVector<GameObject *> players;

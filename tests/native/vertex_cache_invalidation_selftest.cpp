@@ -20,10 +20,23 @@ struct Logger {
 } Log;
 namespace gfx { struct Range { u32 offset=0, size=0; }; }
 #include "array.inc"
-struct State { std::array<AttrArray,GX_VA_MAX_ATTR> arrays{}; bool stateDirty=false; } g_gxState;
+struct State {
+    std::array<AttrArray,GX_VA_MAX_ATTR> arrays{};
+    u32 positionBounds = 0;
+    bool stateDirty = false;
+} g_gxState;
 static std::vector<u8> storage;
 static std::vector<std::array<u8,3>> draws;
 static unsigned groups, uploads;
+namespace gfx {
+static Range push_storage(const u8* data, u32 size) {
+    const auto offset = u32(storage.size());
+    storage.insert(storage.end(), data, data + size);
+    ++uploads;
+    return {offset, size};
+}
+}
+static gfx::Range stage_vertex_array(const void* data, const void* bytes, u32 size);
 static u32 read_u32(const u8* p, bool be) {
     u32 v; std::memcpy(&v,p,4); return be ? __builtin_bswap32(v) : v;
 }
@@ -50,11 +63,7 @@ static void handle_draw(u8, const u8*, u32&, u32, bool) {
     std::array<u8,3> values{}; unsigned n=0;
     for(auto attr : {GX_VA_POS,GX_VA_NRM,GX_VA_TEX0}) {
         auto& a=g_gxState.arrays[attr];
-        if(!a.cachedRange.size) {
-            a.cachedRange={u32(storage.size()),a.size};
-            auto* data=static_cast<const u8*>(a.data);
-            storage.insert(storage.end(),data,data+a.size); ++uploads;
-        }
+        if(!a.cachedRange.size) a.cachedRange = stage_vertex_array(a.data, a.data, a.size);
         values[n++]=storage[a.cachedRange.offset];
     }
     draws.push_back(values);
@@ -84,6 +93,7 @@ int main() {
     const u8 invalidate[]={GX_CMD_INVL_VC};
     process(invalidate,sizeof(invalidate),false);
     process(invalidate,sizeof(invalidate),true);
+    assert(!g_pipelineConfigDirty);
     assert(g_gxState.stateDirty && uploads==6); // lazy upload, not a copy on invalidation
     for(unsigned i=0;i<arrays.size();++i) {
         const auto& a=g_gxState.arrays[i];

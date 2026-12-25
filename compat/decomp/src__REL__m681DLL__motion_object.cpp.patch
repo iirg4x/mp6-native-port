@@ -1,0 +1,10 @@
+--- a/src/REL/m681DLL/motion_object.cpp
++++ b/src/REL/m681DLL/motion_object.cpp
+@@ -9 +9 @@
+-    const unsigned long *modelData;
++    const u32 *modelData;
+@@ -15,2 +15,2 @@
+-extern const unsigned long lbl_1_rodata_180[2] = { 0x008C0011, 0x008C0012 };
+-extern const unsigned long lbl_1_rodata_188[2] = { 0x008C0014, 0x008C0015 };
++extern const u32 lbl_1_rodata_180[2] = { 0x008C0011, 0x008C0012 };
++extern const u32 lbl_1_rodata_188[2] = { 0x008C0014, 0x008C0015 };

@@ -5,6 +5,7 @@
 #include <dolphin/pad.h>
 #include <cmath>
 #include <algorithm>
+#include <cstring>
 
 namespace mp6::touch
 {
@@ -146,11 +147,18 @@ struct Model
     Mp6TouchConfig config = mp6_touch_defaults();
     Finger fingers[16] = {};
     Mp6TouchState released = {};
+    // Press queue: touches that landed on a button since the last collect,
+    // counted per PAD button bit. collect() turns each into its own down tick
+    // (with an up tick between), so two taps inside one 60 Hz tick both count.
+    uint8_t pressCount[16] = {};
+    uint16_t reported = 0;
     void reset()
     {
         for (auto &f : fingers)
             f = {};
         released = {};
+        std::memset(pressCount, 0, sizeof(pressCount));
+        reported = 0;
     }
     void configure(float w, float h, const Mp6TouchConfig &c)
     {
@@ -244,6 +252,9 @@ struct Model
                 f.originX = config.floating ? x : r.x;
                 f.originY = config.floating ? y : r.y;
                 f.pending = sample(f);
+                for (int b = 0; b < 16; ++b)
+                    if ((f.pending.buttons & (1u << b)) && pressCount[b] < 4)
+                        ++pressCount[b];
                 return true;
             }
         return false;
@@ -267,6 +278,10 @@ struct Model
                 merge(released, f->pending);
                 merge(released, sample(*f));
             }
+            else
+                for (int b = 0; b < 16; ++b) // a cancelled touch was never a tap
+                    if ((f->pending.buttons & (1u << b)) && pressCount[b])
+                        --pressCount[b];
             *f = {};
         }
     }
@@ -284,6 +299,20 @@ struct Model
         Mp6TouchState out = held();
         merge(out, released);
         released = {};
+        for (int b = 0; b < 16; ++b)
+        {
+            const uint16_t bit = uint16_t(1u << b);
+            if (!pressCount[b])
+                continue;
+            if (reported & bit)
+                out.buttons &= uint16_t(~bit); // the previous tap needs its release tick
+            else
+            {
+                out.buttons |= bit;
+                --pressCount[b];
+            }
+        }
+        reported = out.buttons;
         for (auto &f : fingers)
             f.pending = {};
         return out;

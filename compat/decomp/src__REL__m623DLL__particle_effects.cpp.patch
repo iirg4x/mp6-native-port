@@ -1,0 +1,23 @@
+--- a/src/REL/m623DLL/particle_effects.cpp
++++ b/src/REL/m623DLL/particle_effects.cpp
+@@ -86 +86 @@
+-extern ListRoot<ScatterParticles> lbl_1_bss_48C;
++extern ListRoot<ScatterParticles> &lbl_1_bss_48C;
+@@ -142 +142 @@
+-extern ListRoot<ItemHitParticles> lbl_1_bss_4A0;
++extern ListRoot<ItemHitParticles> &lbl_1_bss_4A0;
+@@ -302 +302 @@
+-extern ListRoot<PlayerTrailParticles> lbl_1_bss_4B4;
++extern ListRoot<PlayerTrailParticles> &lbl_1_bss_4B4;
+@@ -352 +352 @@
+-ListRoot<ScatterParticles> lbl_1_bss_48C;
++MP6_REL_OBJECT(ListRoot<ScatterParticles>, lbl_1_bss_48C);
+@@ -354 +354 @@
+-ListRoot<ItemHitParticles> lbl_1_bss_4A0;
++MP6_REL_OBJECT(ListRoot<ItemHitParticles>, lbl_1_bss_4A0);
+@@ -356 +356 @@
+-ListRoot<PlayerTrailParticles> lbl_1_bss_4B4;
++MP6_REL_OBJECT(ListRoot<PlayerTrailParticles>, lbl_1_bss_4B4);
+@@ -392 +392 @@
+-            static f32 frameTime = 1.0f / 60.0f;
++            const f32 frameTime = 1.0f / 60.0f;

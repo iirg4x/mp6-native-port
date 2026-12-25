@@ -12,9 +12,118 @@ GXRenderModeObj mode;
 GXRenderModeObj *RenderMode = &mode;
 static float scale = 1.0f;
 float mp6_widescreen_scale_factor(void) { return scale; }
+static HU3D_MODEL models[HU3D_MODEL_MAX];
+HU3D_MODEL *Hu3DData = models;
+void fn_80022E38(Mtx m, float x, float y, float z)
+{
+    (void)x; (void)z; /* the native-fade check below turns models about Y only */
+    float s = sinf(y * 0.017453292f), c = cosf(y * 0.017453292f);
+    memset(m, 0, sizeof(Mtx));
+    m[0][0] = c; m[0][2] = s; m[1][1] = 1; m[2][0] = -s; m[2][2] = c;
+}
 #include "camera_subject.inc"
 
 static void close_to(float actual, float expected) { assert(fabsf(actual - expected) < 0.001f); }
+
+/* A Boo-like card above its origin fades by its drawn centre's share of the
+ * native 4:3 width; nothing fades at 4:3 or once unregistered. */
+static void native_fade_checks(void)
+{
+    static HSF_OBJECT object;
+    static HSF_DATA hsf;
+    Hu3DCameraAllKill();
+    Hu3DCameraCreate(1);
+    Hu3DCameraPerspectiveSet(1, 45, 20, 8000, 4.0f / 3.0f);
+    Hu3DCamera[0].pos = (Vec){0, 0, 1000};
+    Hu3DCamera[0].target = (Vec){0, 0, 0};
+    Hu3DCamera[0].up = (Vec){0, 1, 0};
+    const float half = 1000.0f * tanf(22.5f * 0.017453292f) * (4.0f / 3.0f);
+    object.type = 2;
+    object.mesh.mesh.min = (HuVecF){-10, 90, -10};
+    object.mesh.mesh.max = (HuVecF){10, 110, 10};
+    hsf.object = &object;
+    hsf.objectNum = 1;
+    HU3D_MODEL *model = &Hu3DData[7];
+    model->hsf = &hsf;
+    model->scale = (HuVecF){1, 1, 1};
+    model->rot = (HuVecF){0, 0, 0};
+    mp6_widescreen_native_fade(7, 1, 50.0f);
+    assert(mp6_widescreen_native_fade_registered(7) && !mp6_widescreen_native_fade_registered(8));
+    for (int step = 0; step < 2; ++step) {
+        scale = step ? 1.75f : 1.0f;
+        mp6_widescreen_camera_reapply();
+        for (float x = -900; x <= 900; x += 25) {
+            model->pos = (HuVecF){x, -100, 0}; /* the card's centre sits at y=0 */
+            float a = mp6_widescreen_native_fade_model(7);
+            float want = step ? fminf(1, fmaxf(0, (half - (fabsf(x) - 50)) / 100)) : 1;
+            close_to(a, want);
+            close_to(mp6_widescreen_native_fade_model(8), 1);
+        }
+        model->pos = (HuVecF){half, -100, 0};
+        close_to(mp6_widescreen_native_fade_model(7), step ? 0.5f : 1.0f);
+        /* Rotation about Y moves an off-axis centre with the model. */
+        object.mesh.mesh.min.x = 90; object.mesh.mesh.max.x = 110;
+        mp6_widescreen_native_fade(7, 1, 50.0f);
+        model->pos = (HuVecF){half - 100, -100, 0};
+        model->rot.y = 0;
+        close_to(mp6_widescreen_native_fade_model(7), step ? 0.5f : 1.0f);
+        model->rot.y = 180;
+        close_to(mp6_widescreen_native_fade_model(7), step ? 1.0f : 1.0f);
+        model->rot.y = 0;
+        object.mesh.mesh.min.x = -10; object.mesh.mesh.max.x = 10;
+        mp6_widescreen_native_fade(7, 1, 50.0f);
+        /* A follower (face, shadow caster) takes its leader's factor wherever
+         * it is drawn itself. */
+        mp6_widescreen_native_fade_follow(9, 7);
+        Hu3DData[9].pos = (HuVecF){0, 0, 0};
+        model->pos = (HuVecF){half, -100, 0};
+        close_to(mp6_widescreen_native_fade_model(9), step ? 0.5f : 1.0f);
+        assert(mp6_widescreen_native_fade_registered(9));
+        /* Particles: model-space points, each with its own size. */
+        model->pos = (HuVecF){100, 0, 0};
+        const float p[3] = {half - 100, 0, 0};
+        close_to(mp6_widescreen_native_fade_particle(7, p, 20.0f), step ? 0.5f : 1.0f);
+    }
+    mp6_widescreen_native_fade(7, 0, 0.0f);
+    model->pos = (HuVecF){2000, 0, 0};
+    close_to(mp6_widescreen_native_fade_model(7), 1);
+    /* Forgetting the leader releases its followers. */
+    assert(!mp6_widescreen_native_fade_registered(9));
+    close_to(mp6_widescreen_native_fade_model(9), 1);
+    Hu3DCameraAllKill();
+    memset(model, 0, sizeof(*model));
+}
+
+/* M657's results fly-by: the stretch offset keeps a point at the same
+ * fraction of the wide frame's width as of the native one (so a loser parked
+ * past the 4:3 edge stays past the wide edge), and is zero at 4:3. */
+static void native_stretch_checks(void)
+{
+    Hu3DCameraAllKill();
+    Hu3DCameraCreate(1);
+    Hu3DCameraPerspectiveSet(1, 45, 20, 100000, 1.2f);
+    Hu3DCamera[0].pos = (Vec){0, 202, 583};
+    Hu3DCamera[0].target = (Vec){0, 0, -800};
+    Hu3DCamera[0].up = (Vec){0, 1, 0};
+    for (int step = 0; step < 3; ++step) {
+        scale = (float)(int[]){640, 848, 1120}[step] / 640;
+        mp6_widescreen_camera_reapply();
+        for (float x = -1000; x <= 1000; x += 125) {
+            const float p[3] = {x, 300, -1000};
+            float off[3];
+            int moved = mp6_widescreen_native_stretch_offset(1, p, off);
+            assert(moved == (step != 0));
+            close_to(off[0], x * (scale - 1));
+            close_to(off[1], 0);
+            close_to(off[2], 0);
+        }
+        const float behind[3] = {500, 0, 2000};
+        float off[3];
+        assert(!mp6_widescreen_native_stretch_offset(1, behind, off));
+        assert(!mp6_widescreen_native_stretch_offset(2, behind, off));
+    }
+    Hu3DCameraAllKill();
+}
 
 int main(void)
 {
@@ -94,6 +203,40 @@ int main(void)
     assert(Hu3DCamera[5].scissorY==470 && Hu3DCamera[5].scissorH==10);
     mp6_widescreen_camera_cutout(32,NAN,INFINITY,90,128);
     assert(Hu3DCamera[5].scissorW==0 && Hu3DCamera[5].scissorH==0);
+    Hu3DCameraAllKill();
+    /* M603's four gameplay panes keep their 4:3 framing and layout, centred
+     * as one block; turning it off widens the pane again. */
+    Hu3DCameraCreate(15);
+    for (int tick=0;tick<30;++tick) {
+        scale=(float)(int[]){640,848,1120}[tick%3]/640;
+        float shift=320*(scale-1);
+        for (int i=0;i<4;++i) {
+            float x=17+0.84f*362*(i%2), w=0.84f*359;
+            Hu3DCameraPerspectiveSet(1<<i,45,100,5000,1.35375f);
+            Hu3DCameraViewportSet(1<<i,x,39,w,200,0,1);
+            Hu3DCameraScissorSet(1<<i,(unsigned)x,39,(unsigned)w,200);
+            mp6_widescreen_camera_native_centered(1<<i,1);
+        }
+        mp6_widescreen_camera_reapply();
+        for (int i=0;i<4;++i) {
+            float x=17+0.84f*362*(i%2);
+            close_to(Hu3DCamera[i].aspect,1.35375f);
+            close_to(Hu3DCamera[i].viewportX,x+shift);
+            close_to(Hu3DCamera[i].viewportW,0.84f*359);
+            assert(Hu3DCamera[i].scissorX==(unsigned)((unsigned)x+shift+.5f));
+            assert(Hu3DCamera[i].scissorW==(unsigned)(0.84f*359));
+            close_to(mp6_widescreen_camera_view_scale(i),1);
+        }
+        Hu3DCameraViewportSet(1,17,39,301,200,0,1);
+        close_to(Hu3DCamera[0].viewportX,17+shift);
+    }
+    mp6_widescreen_camera_native_centered(1,0);
+    close_to(Hu3DCamera[0].aspect,1.35375f*scale);
+    close_to(Hu3DCamera[0].viewportX,17*scale);
+    close_to(mp6_widescreen_camera_view_scale(0),scale);
+    Hu3DCameraKill(2); Hu3DCameraCreate(2);
+    Hu3DCameraPerspectiveSet(2,45,100,5000,1.35375f);
+    close_to(Hu3DCamera[1].aspect,1.35375f*scale);
     Hu3DCameraAllKill();
     /* M602's three 192x288 views populate a fixed 576x288 atlas. The fourth
      * camera displays that texture on the wide stage and must remain wide. */
@@ -188,5 +331,7 @@ int main(void)
     for (int i=0;i<100;++i) mp6_widescreen_camera_reapply();
     close_to(Hu3DCamera[0].viewportX, -280);
     close_to(Hu3DCamera[0].viewportH, 240);
+    native_fade_checks();
+    native_stretch_checks();
     return 0;
 }

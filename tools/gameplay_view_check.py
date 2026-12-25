@@ -4,7 +4,7 @@ Plays each recovered minigame twice from the same start -- every player a
 computer (MP6_TEST_ALL_COM), the random streams pinned (MP6_TEST_FRAND_SEED),
 the same scripted input -- once in a 4:3 window and once in a 21:9 window
 with widescreen on, and compares the per-tick gameplay hashes the game
-prints (MP6_GAMEPLAY_TRACE, include/mp6_gameplay_trace.h): random stream,
+prints (MP6_GAMEPLAY_TRACE, include/mp6_diag.h): random stream,
 collision world, objects, model transforms and player records. Any
 difference is gameplay that depends on the screen shape.
 
@@ -57,7 +57,7 @@ def play(module, size, wide, extra=None):
                MP6_WINDOW_SIZE=size, MP6_FREE_ASPECT='1',
                MP6_ENH_WIDESCREEN=str(int(wide)), MP6_WIDESCREEN=str(int(wide)),
                SDL_AUDIODRIVER='dummy', SDL_AUDIO_DRIVER='dummy', **(extra or {}))
-    script = f'timeout:{TICKS};waitev:ovl.start/{module};' + 'press:a;wait:30;' * 1500
+    script = f'timeout:{TICKS};waitev:ovl.start/{module};period:30;pressuntil:a/ovl.start'
     flags = BELOW_NORMAL if os.name == 'nt' else 0
     out = subprocess.run([str(EXE), str(TICKS), '--input-script', script], cwd=EXE.parent, env=env,
                          capture_output=True, text=True, encoding='utf-8', errors='replace',

@@ -1,0 +1,8 @@
+--- a/include/REL/m611DLL/burst_models.h
++++ b/include/REL/m611DLL/burst_models.h
+@@ -19,0 +20 @@
++    MP6_REL_ALLOCATORS
+@@ -25,0 +27 @@
++    MP6_REL_ALLOCATORS
+@@ -31,0 +34 @@
++    MP6_REL_ALLOCATORS

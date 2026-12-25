@@ -1,7 +1,0 @@
---- a/src/game/mggamemes.c
-+++ b/src/game/mggamemes.c
-@@ -2422,3 +2422 @@
--    /* This condition rejects no value; the consumed type does not select text,
--     * which is always the winner message. */
--    if(type < 0 && type >= 6) {
-+    if(type < 0 || type >= 6) {

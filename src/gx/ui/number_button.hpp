@@ -4,13 +4,15 @@
 
 #pragma once
 
-#include "string_button.hpp"
+#include "select_button.hpp"
 
 #include <climits>
+#include <optional>
 
 namespace mp6::ui {
 
-class NumberButton : public BaseStringButton {
+// Range control for player settings.
+class SliderButton final : public SelectButton {
 public:
     struct Props {
         Rml::String key;
@@ -23,50 +25,21 @@ public:
         int step = 1;
         Rml::String prefix;
         Rml::String suffix;
+        std::optional<int> defaultValue; // where Reset goes
     };
-
-    NumberButton(Rml::Element *parent, Props props);
-
-    bool modified() const override;
-    bool disabled() const override;
-
-protected:
-    Rml::String format_value() override;
-    Rml::String input_value() override;
-    void set_value(Rml::String value) override;
-    bool handle_nav_command(NavCommand cmd) override;
-
-private:
-    std::function<int()> mGetValue;
-    std::function<void(int)> mSetValue;
-    std::function<bool()> mIsDisabled;
-    std::function<bool()> mIsModified;
-    int mMin;
-    int mMax;
-    int mStep;
-    Rml::String mPrefix;
-    Rml::String mSuffix;
-};
-
-// Range control for player settings. NumberButton keeps numeric entry for tools.
-class SliderButton : public BaseControlledSelectButton {
-public:
-    using Props = NumberButton::Props;
     SliderButton(Rml::Element *parent, Props props);
-    bool can_step(int direction) const override {
-        return !disabled() && (direction<0 ? mSliderProps.getValue()>mSliderProps.min : mSliderProps.getValue()<mSliderProps.max);
-    }
     void update() override;
+    bool can_step(int direction) const override;
     bool disabled() const override;
     bool modified() const override;
+    bool reset() override;
+    Rml::String step_label(int direction) const override;
 protected:
-    Rml::String format_value() override;
+    Rml::String format_value() const override;
     bool handle_nav_command(NavCommand cmd) override;
 private:
-    void set_value(int value);
+    int adjacent(int direction) const;
     Props mSliderProps;
-    Rml::Element *mRange = nullptr;
-    int mLastValue = INT_MIN;
 };
 
 } // namespace mp6::ui

@@ -1,0 +1,5 @@
+--- a/src/REL/m625Dll/player.c
++++ b/src/REL/m625Dll/player.c
+@@ -2028 +2028 @@
+-    s16 nearbyPlayer;
++    s16 nearbyPlayer = 0;

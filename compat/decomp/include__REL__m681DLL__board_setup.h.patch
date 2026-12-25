@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/board_setup.h
++++ b/include/REL/m681DLL/board_setup.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS

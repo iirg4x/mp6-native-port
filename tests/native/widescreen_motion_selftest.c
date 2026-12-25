@@ -86,7 +86,7 @@ static void setup_scene(void)
     g_motion.track = g_tracks;
 
     g_objects[0].name = (char *)"scenery";
-    g_objects[0].type = HSF_OBJ_NULL1;
+    g_objects[0].type = 0;
     g_objects[0].mesh.base.pos.x = 10.0f;
     g_objects[0].mesh.base.pos.y = 20.0f;
     g_objects[0].mesh.base.pos.z = 30.0f;
@@ -106,7 +106,7 @@ static void setup_scene(void)
                         HSF_CURVE_LINEAR, 2, g_linearKeys);
     set_transform_track(&g_tracks[2], 0, HSF_CHANNEL_POSX,
                         HSF_CURVE_BEZIER, 2, g_bezierKeys);
-    set_transform_track(&g_tracks[3], 0, HSF_CHANNEL_POSY,
+    set_transform_track(&g_tracks[3], 0, 9,
                         HSF_CURVE_LINEAR, 2, g_yKeys);
     set_transform_track(&g_tracks[4], 1, HSF_CHANNEL_POSX,
                         HSF_CURVE_LINEAR, 2, g_otherKeys);

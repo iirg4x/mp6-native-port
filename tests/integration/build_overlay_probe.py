@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[2]
 def build_probe(name, instrumenters, jobs=2):
     """Transform only explicit (source-directory-name, filename) matches."""
     os.environ.setdefault('MP6_DISC_ROOT', str(ROOT / 'build/disc-cache/orig/GP6E01'))
-    os.environ.setdefault('MP6_DECOMP_INC_DATA', str(ROOT / 'build/disc-cache/split/include'))
     sys.path.insert(0, str(ROOT / 'tools'))
     import build
 

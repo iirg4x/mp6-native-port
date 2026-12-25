@@ -30,13 +30,16 @@ void mbSavePartyInit(BOOL teams, BOOL bonus, s32 pack, s32 turns,
 }
 MGDATA MgDataTbl[40];
 static int unlocks[100], unlockCalls;
-void GWMgUnlockSet(int game)
+void fn_8003CCAC(int game)
 {
-    assert(game >= GW_MGNO_BASE && game < GW_MGNO_BASE+100);
-    ++unlocks[game-GW_MGNO_BASE];
+    assert(game >= 601 && game < 601+100);
+    ++unlocks[game-601];
     ++unlockCalls;
 }
 static int loads[CHARNO_MAX];
+/* The subject uses the decomp's address names for these two. */
+#define GwMgNightF lbl_802C0278
+#define CharMotionInit fn_800565B4
 s16 GwMgNightF;
 static const char *qaNight;
 static const char *qaCpu, *qaDifficulty, *qaLevels;
@@ -137,7 +140,7 @@ int main(void)
     MgDataTbl[0].ovl=DLL_m602dll;
     MgDataTbl[1].ovl=DLL_m616dll;
     MgDataTbl[2].ovl=DLL_m670dll;
-    MgDataTbl[3].ovl=DLL_m601dll; /* Unported: never unlocked by admission setup. */
+    MgDataTbl[3].ovl=DLL_m603dll; /* Unported: never unlocked by admission setup. */
     MgDataTbl[4].ovl=DLL_NONE;
     const s16 modes[] = {DLL_mdminidll,DLL_mgmfreedll,DLL_mgmbattledll,
         DLL_mgmbingodll,DLL_mgmdecathlondll,DLL_mgmrenshodll,DLL_mgmtournamentdll};

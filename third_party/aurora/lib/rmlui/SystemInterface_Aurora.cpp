@@ -45,6 +45,14 @@ SystemInterface_Aurora::SystemInterface_Aurora() : SystemInterface_SDL(window::g
 
 void SystemInterface_Aurora::SetInputType(InputType type) noexcept { mTextInputType = type; }
 
+double SystemInterface_Aurora::GetElapsedTime() {
+  const double now = SystemInterface_SDL::GetElapsedTime() + mFrameLead.load(std::memory_order_relaxed);
+  double last = mLastElapsed.load(std::memory_order_relaxed);
+  while (now > last && !mLastElapsed.compare_exchange_weak(last, now, std::memory_order_relaxed)) {
+  }
+  return std::max(now, last);
+}
+
 void SystemInterface_Aurora::ActivateKeyboard(Rml::Vector2f caret_position, float line_height) {
   SDL_Window* sdlWindow = window::get_sdl_window();
   if (sdlWindow == nullptr) {

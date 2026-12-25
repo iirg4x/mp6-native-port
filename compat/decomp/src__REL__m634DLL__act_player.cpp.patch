@@ -1,0 +1,55 @@
+--- a/src/REL/m634DLL/act_player.cpp
++++ b/src/REL/m634DLL/act_player.cpp
+@@ -88 +88 @@
+-extern f32 lbl_1_data_44;
++extern constexpr f32 lbl_1_data_44 = 980.665f;
+@@ -102,9 +102,9 @@
+-int lbl_1_bss_0 = secondsToFrames(2L);
+-}
+-
+-extern "C" {
+-int lbl_1_bss_4 = (int)secondsToFrames(3.5);
+-}
+-
+-extern "C" {
+-int lbl_1_bss_8 = (int)secondsToFrames(3.5);
++int lbl_1_bss_0 = 60 * 2;
++}
++
++extern "C" {
++int lbl_1_bss_4 = (int)(60 * 3.5);
++}
++
++extern "C" {
++int lbl_1_bss_8 = (int)(60 * 3.5);
+@@ -116,3 +115,0 @@
+-
+-template <> Scene *MinigameSingleton<Scene>::self = 0;
+-template <> GameObjectManager *MinigameSingleton<GameObjectManager>::self = 0;
+@@ -154,3 +150,0 @@
+-}
+-extern "C" {
+-f32 lbl_1_data_44 = 980.665f;
+@@ -254 +248 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_353C), this), 0);
++        [this](const EventPacket &event) { this->fn_1_353C(event); }, 0);
+@@ -256 +250 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_3638), this), 2);
++        [this](const EventPacket &event) { this->fn_1_3638(event); }, 2);
+@@ -258 +252 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_36D4), this), 3);
++        [this](const EventPacket &event) { this->fn_1_36D4(event); }, 3);
+@@ -260 +254 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_37FC), this), 4);
++        [this](const EventPacket &event) { this->fn_1_37FC(event); }, 4);
+@@ -262 +256 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_3A28), this), 5);
++        [this](const EventPacket &event) { this->fn_1_3A28(event); }, 5);
+@@ -264 +258 @@
+-        std::bind1st(std::mem_fun(&ActPlayer::fn_1_3D18), this), 1);
++        [this](const EventPacket &event) { this->fn_1_3D18(event); }, 1);
+@@ -306,2 +300,2 @@
+-    static NightScale lbl_1_data_104[2] = { { 2.0f, 2.0f, 2.0f }, { 0.5f, 0.5f, 0.5f } };
+-    static Vec lbl_1_data_11C = { 0.85f, 0.85f, 0.85f };
++    static const NightScale lbl_1_data_104[2] = { { 2.0f, 2.0f, 2.0f }, { 0.5f, 0.5f, 0.5f } };
++    Vec lbl_1_data_11C = { 0.85f, 0.85f, 0.85f };

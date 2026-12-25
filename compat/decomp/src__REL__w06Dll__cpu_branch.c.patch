@@ -1,0 +1,4 @@
+--- a/src/REL/w06Dll/cpu_branch.c
++++ b/src/REL/w06Dll/cpu_branch.c
+@@ -0,0 +1 @@
++#include "game/board/masu.h"

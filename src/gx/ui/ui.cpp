@@ -7,6 +7,7 @@
 #include <RmlUi/Core.h>
 #include <SDL3/SDL_filesystem.h>
 #ifdef __EMSCRIPTEN__
+#include "mp6_build.h"
 #include "mp6_web_content.h"
 #endif
 #include <absl/container/flat_hash_set.h>
@@ -14,6 +15,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <ranges>
@@ -74,13 +76,10 @@ bool initialize() noexcept
         return false;
     }
 
-    /* Storybook menus, notices and dialogs use Titan One. Inter remains for
-     * dense developer-console data; the original UI faces are retained for
-     * compatibility. All redistributed licenses live beside the font files. */
-    load_font("fonts/AlegreyaSC-Regular.ttf");
-    load_font("fonts/AlegreyaSC-Bold.ttf");
+    /* Storybook menus, notices and dialogs use Titan One and Bree Serif; Inter
+     * is the body and developer-console face; Material Symbols draws the
+     * icons. Their licenses live beside the font files. */
     load_font("fonts/MaterialSymbolsRounded-Regular.ttf");
-    load_font("fonts/N64Party-Monochromatic.otf");
     load_font("fonts/Inter-Regular.ttf");
     load_font("fonts/BreeSerif-Regular.ttf");
     load_font("fonts/TitanOne-Regular.ttf");
@@ -240,18 +239,19 @@ bool any_document_visible() noexcept
     return std::any_of(sDocumentStack.begin(), sDocumentStack.end(), [](const auto &doc) { return doc && doc->visible(); });
 }
 
-bool is_prelaunch_open() noexcept
+bool settings_presenting() noexcept
 {
+    // A hidden console or a confirmation can sit above the settings window.
     return std::any_of(sDocumentStack.begin(), sDocumentStack.end(), [](const auto &doc) {
-        const auto *prelaunch = dynamic_cast<const Prelaunch *>(doc.get());
-        return prelaunch != nullptr && !prelaunch->pending_close() && !prelaunch->closed();
+        const auto *settings = dynamic_cast<const SettingsWindow *>(doc.get());
+        return settings && settings->presenting();
     });
 }
 
 Document *top_document() noexcept
 {
     for (auto &doc : std::views::reverse(sDocumentStack)) {
-        if (!doc->closed() && !doc->pending_close()) {
+        if (doc->can_resume()) {
             return doc.get();
         }
     }
@@ -291,7 +291,9 @@ void update() noexcept
     if (auto *context = aurora::rmlui::get_context();
         context != nullptr && (context->GetFocusElement() == nullptr || context->GetFocusElement() == context->GetRootElement())) {
         for (auto &doc : std::views::reverse(sDocumentStack)) {
-            if (!doc->closed() && !doc->pending_close() && doc->focus()) {
+            // A hidden parent may still be a valid Back destination. It
+            // should only receive keyboard focus after it is shown again.
+            if (doc->visible() && doc->can_resume() && doc->focus()) {
                 break;
             }
         }
@@ -416,11 +418,6 @@ Insets safe_area_insets(Rml::Context *context) noexcept
 void push_toast(Toast toast) noexcept
 {
     sToasts.push_back(std::move(toast));
-}
-
-std::vector<std::unique_ptr<Document>> &get_document_stack() noexcept
-{
-    return sDocumentStack;
 }
 
 std::deque<Toast> &get_toasts() noexcept

@@ -1,0 +1,5 @@
+--- a/include/REL/m655DLL/heiho.h
++++ b/include/REL/m655DLL/heiho.h
+@@ -6 +6 @@
+-void sendEvent(int channel, unsigned long value, float delay);
++void sendEvent(int channel, u32 value, float delay); /* PC: framework event.h takes u32 */

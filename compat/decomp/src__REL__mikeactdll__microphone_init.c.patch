@@ -1,0 +1,10 @@
+--- a/src/REL/mikeactdll/microphone_init.c
++++ b/src/REL/mikeactdll/microphone_init.c
+@@ -20,0 +21,2 @@
++#include "game/audio.h"
++
+@@ -69,0 +72 @@
++#include "mp6_window.h"
+@@ -503 +506 @@
+-        HuWinInsertMesSet(lbl_1_bss_2C, (u32) lbl_1_bss_28, 0);
++        mp6_window_insert_text(lbl_1_bss_2C, lbl_1_bss_28, 0);

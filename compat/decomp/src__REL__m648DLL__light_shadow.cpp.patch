@@ -1,0 +1,109 @@
+--- a/src/REL/m648DLL/light_shadow.cpp
++++ b/src/REL/m648DLL/light_shadow.cpp
+@@ -1,0 +2 @@
++#include <string.h>
+@@ -6,0 +8 @@
++#include "mp6_widescreen.h"
+@@ -15,0 +18,29 @@
++/* PC widescreen: a linked copy of the scene that shows only the named meshes
++ * (only those standing on the side of x that `side` gives, when it is not 0).
++ * Copies always exist, so model numbering is the same at every aspect, and
++ * show only when the scene is set up wide. */
++static s16 wideCopy(s16 model, const char *const *names, int side)
++{
++    s16 copy = fn_80025D4C(model);
++    HSF_DATA *hsf = lbl_802C01C8[copy].hsf;
++    for (int object = 0; object < hsf->objectNum; ++object) {
++        HSF_OBJECT *mesh = &hsf->object[object];
++        bool keep = false;
++        for (const char *const *name = names; *name && mesh->name && !keep; ++name) {
++            keep = strcmp(mesh->name, *name) == 0;
++        }
++        if (keep && side) {
++            keep = (mesh->mesh.base.pos.x > 0.0f) == (side > 0);
++        }
++        if (mesh->type == HSF_OBJ_MESH && !keep) {
++            mesh->flags |= HSF_MATERIAL_DISPOFF;
++        }
++    }
++    fn_80026B8C(copy, 1);
++    fn_800269E8(copy, ((1 << 30) | (1 << 0)));
++    if (mp6_widescreen_scale_factor() <= 1.0f) {
++        fn_800269E8(copy, 1);
++    }
++    return copy;
++}
++
+@@ -23,0 +55,23 @@
++    /* Widescreen: the lawn is only as wide as the 4:3 view and stops short of
++     * the horizon, and the sky panel ends just past the right-hand stand.
++     * Carry the lawn out to the sides and back to the sky, and the sky on. */
++    mp6_widescreen_extend_floor_at(currentModel, "zimenn", 0, -10.0f, 0.0f, -427.49f, 4.5f);
++    mp6_widescreen_extend_sides(currentModel, "BG", 1);
++    /* The lawn's grass is blade cards (562 wide) in rows about 150 apart,
++     * laid only where a 4:3 view looks: a column of rows either side of the
++     * tee, each row ending at the tee's rim, and rows behind and in front of
++     * the tee. A wide view also sees the bare lawn beside the tee and past
++     * the columns. Every card of the two columns carries its row on outward
++     * two more card widths (before the copies below link the scene, so they
++     * carry theirs on too). */
++    static const char *const columns[2][6] = {
++        { "kusa1", "kusa2", "kusa3", "kusa4", NULL },
++        { "kusa13", "kusa14", "kusa15", "kusa16", "kusa17", NULL },
++    };
++    static const float cardMin[3] = { -190.0f, -1.0f, -1.0f };
++    static const float cardMax[3] = { 190.0f, 55.0f, 35.0f };
++    for (int side = 0; side < 2; ++side) {
++        for (const char *const *name = columns[side]; *name; ++name) {
++            mp6_widescreen_repeat_faces_x(currentModel, *name, cardMin, cardMax, side ? 375.0f : -375.0f, 2);
++        }
++    }
+@@ -25,0 +80,40 @@
++    /* Each stand ends in one upright plane that cuts all its rows; a mirror
++     * image of the stand stands on that plane, so every row meets its own
++     * reflection edge to edge and the stands turn on toward the camera. The
++     * wall is half a ring whose ends lie on the plane through its centre; its
++     * mirror image there closes the ring. Mirror images face the other way
++     * (attribute bit 23). */
++    static const char *const stand[] = { "seki_R3", "seki_R5", NULL };
++    static const char *const wall[] = { "cyl6", NULL };
++    int copyIndex = 0;
++    for (int side = -1; side <= 1; side += 2) {
++        s16 copy = wideCopies[copyIndex++] = wideCopy(currentModel, stand, side);
++        fn_80026760(copy, side * -425.38f, 0.0f, -636.89f);
++        fn_80026808(copy, 0.0f, side * -112.52f, 0.0f);
++        fn_800268B0(copy, -1.0f, 1.0f, 1.0f);
++        fn_800269E8(copy, 1 << 23);
++    }
++    s16 ring = wideCopies[copyIndex++] = wideCopy(currentModel, wall, 0);
++    fn_80026760(ring, 0.0f, 0.0f, -920.0f);
++    fn_800268B0(ring, 1.0f, 1.0f, -1.0f);
++    fn_800269E8(ring, 1 << 23);
++    /* Grass: a copy of each column one card width out and one column depth
++     * back carries the rows on behind it; beside the tee, single cards carry
++     * the column's rows on toward the camera, 150 apart, each starting at the
++     * rim (the cards' blades stop short of their ends). */
++    static const char *const cards[2][2] = { { "kusa4", NULL }, { "kusa13", NULL } };
++    /* Row base z and the distance from the tee's axis that a card starts at. */
++    static const f32 rows[][2] = {
++        { -193.0f, 715.0f }, { -43.0f, 681.0f }, { 117.0f, 607.0f }, { 267.0f, 492.0f },
++        { 417.0f, 750.0f }, { 567.0f, 700.0f },
++    };
++    for (int side = 0; side < 2; ++side) {
++        f32 sign = side ? 1.0f : -1.0f;
++        s16 back = wideCopies[copyIndex++] = wideCopy(currentModel, columns[side], 0);
++        fn_80026760(back, sign * 562.3f, 0.0f, -600.0f);
++        HuVecF base = fn_80026BF4(currentModel, (char *)cards[side][0])->mesh.base.pos;
++        for (int row = 0; row < (int)(sizeof(rows) / sizeof(rows[0])); ++row) {
++            s16 copy = wideCopies[copyIndex++] = wideCopy(currentModel, cards[side], 0);
++            fn_80026760(copy, sign * (rows[row][1] + 281.15f) - base.x, 0.0f, rows[row][0] - base.z);
++        }
++    }
+@@ -63 +157,6 @@
+-CallbackModelOwner::~CallbackModelOwner() {}
++CallbackModelOwner::~CallbackModelOwner()
++{
++    for (s16 copy : wideCopies) {
++        fn_800262D0(copy);
++    }
++}

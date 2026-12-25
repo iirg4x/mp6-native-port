@@ -1,0 +1,8 @@
+--- a/include/REL/m603DLL/zako.h
++++ b/include/REL/m603DLL/zako.h
+@@ -14,0 +15,2 @@
++    MP6_REL_ALLOCATORS
++public:
+@@ -16 +18 @@
+-    std::vector<s16> m_mot_id;
++    RelVector<s16> m_mot_id;

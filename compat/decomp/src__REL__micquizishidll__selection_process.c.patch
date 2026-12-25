@@ -1,0 +1,5 @@
+--- a/src/REL/micquizishidll/selection_process.c
++++ b/src/REL/micquizishidll/selection_process.c
+@@ -0,0 +1,2 @@
++void fn_1_2670(void);
++#include "mp6_micquiz.h"

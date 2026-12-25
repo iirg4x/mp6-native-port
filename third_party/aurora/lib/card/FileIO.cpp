@@ -4,8 +4,13 @@
 #include <SDL3/SDL_filesystem.h>
 
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -23,12 +28,180 @@
 #endif
 
 #include "../fs_helper.hpp"
+#include "../internal.hpp"
 
 namespace aurora::card {
+namespace {
+Module Log("aurora::card");
+bool replaceFileAtomically(const std::string& path, const uint8_t* data, size_t size);
+
+// mp6: card files live in memory once touched, and saves reach the disk from
+// one background writer thread. The game saves on its own thread (results
+// screens), and opening, flushing and renaming a file there cost 18-31 ms a
+// save. Reads are served from memory, so they always see the latest write.
+// The writer takes a copy of a file's newest contents and replaces the file
+// atomically, as before, so the disk only ever holds a complete version the
+// game wrote, never an older one after a newer (versions written in quick
+// succession may be skipped); a crash loses at most the writes of the last
+// few milliseconds. Writes that fail are retried every second, and exit
+// waits for the writer (the destructor of g_files).
+struct CardFiles {
+  struct Image {
+    std::vector<uint8_t> data;
+    bool dirty = false;
+    bool failed = false; // its last background write failed (fileWrite then reports an error)
+  };
+  std::mutex mutex;
+  std::condition_variable wake; // the game wrote something, or exit
+  std::condition_variable idle; // the writer caught up, or a write failed
+  std::unordered_map<std::string, Image> images;
+  std::thread writer;
+  bool writing = false;
+  bool failed = false;
+  bool stop = false;
+
+  Image* find(const std::string& path) {
+    const auto it = images.find(path);
+    return it == images.end() ? nullptr : &it->second;
+  }
+
+  bool anyDirty() const {
+    for (const auto& [path, image] : images) {
+      if (image.dirty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The file's contents, read whole from disk the first time. Caller holds mutex.
+  Image* load(const std::string& path) {
+    if (Image* image = find(path)) {
+      return image;
+    }
+    SDL_IOStream* stream = FileIO::fileOpen(path, "rb");
+    if (stream == nullptr) {
+      return nullptr;
+    }
+    const Sint64 size = SDL_GetIOSize(stream);
+    std::vector<uint8_t> data(size > 0 ? static_cast<size_t>(size) : 0);
+    size_t total = 0;
+    while (total < data.size()) {
+      const size_t read = SDL_ReadIO(stream, data.data() + total, data.size() - total);
+      if (read == 0) {
+        break;
+      }
+      total += read;
+    }
+    SDL_CloseIO(stream);
+    if (size < 0 || total != data.size()) {
+      return nullptr;
+    }
+    return &(images[path] = Image{std::move(data), false});
+  }
+
+  void changed(std::unique_lock<std::mutex>& lock) {
+#ifndef __EMSCRIPTEN__
+    if (!stop) {
+      if (!writer.joinable()) {
+        writer = std::thread([this] { run(); });
+      }
+      wake.notify_one();
+      return;
+    }
+#endif
+    // No threads on the web, and none to start once exit has begun (a new
+    // thread inside the destructor would terminate): write now (a failed
+    // file stays dirty for the next write).
+    while (anyDirty() && writeOne(lock)) {
+    }
+  }
+
+  // Writes one dirty file. Caller holds lock; it is released during the write.
+  bool writeOne(std::unique_lock<std::mutex>& lock) {
+    // Never two writes at once: they share one .tmp name.
+    while (writing) {
+      idle.wait(lock);
+    }
+    for (auto& [path, image] : images) {
+      if (!image.dirty) {
+        continue;
+      }
+      const std::string name = path;
+      const std::vector<uint8_t> data = image.data;
+      image.dirty = false;
+      writing = true;
+      lock.unlock();
+      const bool ok = replaceFileAtomically(name, data.data(), data.size());
+      lock.lock();
+      writing = false;
+      idle.notify_all();
+      if (!ok) {
+        Log.error("Failed to write card file '{}'; trying again", name);
+      }
+      if (Image* again = find(name)) {
+        again->failed = !ok;
+        again->dirty = again->dirty || !ok;
+      }
+      failed = !ok;
+      return ok;
+    }
+    return false;
+  }
+
+  void run() {
+    std::unique_lock lock(mutex);
+    for (;;) {
+      if (anyDirty()) {
+        if (writeOne(lock)) {
+          continue;
+        }
+        idle.notify_all(); // a waiting flush gives up on a failed write
+        if (stop) {
+          return; // exit: one last try failed
+        }
+        wake.wait_for(lock, std::chrono::seconds(1));
+        continue;
+      }
+      idle.notify_all();
+      if (stop) {
+        return;
+      }
+      wake.wait(lock);
+    }
+  }
+
+  // Returns once everything written so far is on disk (or a write failed).
+  void flush(std::unique_lock<std::mutex>& lock) {
+    idle.wait(lock, [this] { return !writing && (!anyDirty() || failed); });
+  }
+
+  // Pushes pending writes to disk now (bounded: a failing file is not waited on for ever).
+  void flushAll() {
+    std::unique_lock lock(mutex);
+    if (writer.joinable()) {
+      wake.notify_one();
+    }
+    idle.wait_for(lock, std::chrono::seconds(2), [this] { return !writing && !anyDirty(); });
+  }
+
+  ~CardFiles() {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    wake.notify_one();
+    if (writer.joinable()) {
+      writer.join();
+    }
+  }
+};
+
+CardFiles g_files;
+} // namespace
 
 FileIO::FileIO(const std::filesystem::path& filename, bool truncate) {
   m_path = fs_path_to_string(filename);;
-  SDL_IOStream* stream = nullptr;
 
   if (truncate) {
     // Created (or emptied) by the first write -- see m_truncatePending.
@@ -36,13 +209,15 @@ FileIO::FileIO(const std::filesystem::path& filename, bool truncate) {
     m_truncatePending = true;
     return;
   }
-  stream = fileOpen(m_path, "r+b");
-
-  if (stream != nullptr) {
-    SDL_FlushIO(stream);
-    SDL_CloseIO(stream);
-    m_ready = true;
+  // mp6: no open-and-flush probe on every card access (it was most of a
+  // save's cost); a file already in memory exists, else ask the file system.
+  if (m_path.empty()) {
+    return;
   }
+  std::lock_guard lock(g_files.mutex);
+  SDL_PathInfo info;
+  m_ready = g_files.find(m_path) != nullptr ||
+            (SDL_GetPathInfo(m_path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE);
 }
 
 FileIO::FileIO(FileIO&& other) noexcept {
@@ -61,32 +236,18 @@ FileIO& FileIO::operator=(FileIO&& other) noexcept {
 }
 
 bool FileIO::fileRead(void* buf, size_t length, off_t offset) {
-  if (!isReady() || m_truncatePending) {
+  if (!isReady() || m_truncatePending || offset < 0) {
     return false;
   }
-
-  SDL_IOStream* stream = fileOpen(m_path, "rb");
-  if (stream == nullptr) {
+  std::lock_guard lock(g_files.mutex);
+  const CardFiles::Image* image = g_files.load(m_path);
+  if (image == nullptr || static_cast<size_t>(offset) > image->data.size() ||
+      length > image->data.size() - static_cast<size_t>(offset)) {
     return false;
   }
-
-  if (SDL_SeekIO(stream, offset, SDL_IO_SEEK_SET) < 0) {
-    SDL_CloseIO(stream);
-    return false;
+  if (length != 0) {
+    std::memcpy(buf, image->data.data() + offset, length);
   }
-
-  size_t total = 0;
-  auto* dst = static_cast<uint8_t*>(buf);
-  while (total < length) {
-    const size_t read = SDL_ReadIO(stream, dst + total, length - total);
-    if (read == 0) {
-      SDL_CloseIO(stream);
-      return false;
-    }
-    total += read;
-  }
-
-  SDL_CloseIO(stream);
   return true;
 }
 
@@ -94,9 +255,10 @@ bool FileIO::fileRead(void* buf, size_t length, off_t offset) {
 // (open, seek, write, close) left a torn .gci whenever the process died
 // mid-write -- Android kills a backgrounded app without warning, and power
 // can go at any time -- and the game then refuses the save. The file is
-// small (MP6's save is 40 KB), so each write reads it, applies the change in
-// memory, writes the result to <name>.tmp, makes it durable, and renames it
-// over the original: a reader only ever sees the old file or the new one.
+// small (MP6's save is 40 KB), so each write applies the change to the file's
+// image in memory, and the writer thread (CardFiles above) writes the result
+// to <name>.tmp, makes it durable, and renames it over the original: a reader
+// only ever sees the old file or the new one.
 namespace {
 
 #ifdef _WIN32
@@ -182,10 +344,20 @@ bool FileIO::fileWrite(const void* buf, size_t length, off_t offset) {
   if (!isReady() || offset < 0) {
     return false;
   }
-  std::vector<uint8_t> contents(m_truncatePending ? 0 : fileSize());
-  if (!contents.empty() && !fileRead(contents.data(), contents.size(), 0)) {
+  std::unique_lock lock(g_files.mutex);
+  CardFiles::Image* image = nullptr;
+  if (m_truncatePending) {
+    const CardFiles::Image* old = g_files.find(m_path);
+    const bool failed = old != nullptr && old->failed;
+    image = &(g_files.images[m_path] = {});
+    image->failed = failed;
+  } else {
+    image = g_files.load(m_path);
+  }
+  if (image == nullptr) {
     return false;
   }
+  std::vector<uint8_t>& contents = image->data;
   const size_t end = static_cast<size_t>(offset) + length;
   if (contents.size() < end) {
     contents.resize(end);
@@ -193,26 +365,27 @@ bool FileIO::fileWrite(const void* buf, size_t length, off_t offset) {
   if (length != 0) {
     std::memcpy(contents.data() + offset, buf, length);
   }
-  if (!replaceFileAtomically(m_path, contents.data(), contents.size())) {
-    return false;
-  }
+  image->dirty = true;
+  g_files.changed(lock);
   m_truncatePending = false;
-  return true;
+  // The copy is kept and retried, but the game is told while the disk refuses it.
+  return !image->failed;
 }
 
 size_t FileIO::fileSize() const {
   if (m_truncatePending) {
     return 0;
   }
-  SDL_PathInfo info;
-  const auto tr = fs_path_to_string(m_path);
-  if (SDL_GetPathInfo(m_path.c_str(), &info)) {
-    return info.size;
-  }
-  return 0;
+  std::lock_guard lock(g_files.mutex);
+  const CardFiles::Image* image = g_files.load(m_path);
+  return image != nullptr ? image->data.size() : 0;
 }
 
 bool FileIO::deleteFile() {
+  // The writer must not put the file back after it is gone.
+  std::unique_lock lock(g_files.mutex);
+  g_files.flush(lock);
+  g_files.images.erase(m_path);
   if (SDL_RemovePath(m_path.c_str())) {
     m_ready = false;
     m_path.clear();
@@ -223,4 +396,9 @@ bool FileIO::deleteFile() {
 
 FileIO::operator bool() const { return isReady(); }
 
+void flushAll() { g_files.flushAll(); }
+
 } // namespace aurora::card
+
+// For the C side (savestate.c's _exit skips the destructor that waits for the writer).
+extern "C" void aurora_card_flush(void) { aurora::card::flushAll(); }

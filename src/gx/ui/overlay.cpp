@@ -8,9 +8,11 @@
 /* [MP6] dropped: #include "port/achievements.h" */
 /* [MP6] dropped: #include "magic_enum.hpp" */
 #include "window.hpp"
-#include <aurora/aurora.h> /* aurora_frame_hidden: the badge counts shown frames */
+#include <aurora/aurora.h> /* aurora_presented_frames */
+#include <aurora/gfx.h>    /* aurora_pipeline_warmup_poll: the shader build chip */
 
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <dolphin/pad.h>
@@ -19,21 +21,10 @@
 extern "C" int mp6_web_touch_device(void); /* src/android/touch_pad.cpp (EM_JS) */
 #endif
 
-/* [MP6] EVERY STAT PANEL IS AN OVERLAY, and they all live in THIS document.
- *
- * `stat unit` was the precedent: a corner HUD that replaced the FPS badge
- * below (same screen furniture, same corner, never both at once) and survived
- * the console closing. This increment generalizes that -- each panel is its
- * own latch in console_core.c, and each latched one gets an element here.
- *
- * The console's own document holds no panel at all any more, for the reason
- * the latch existed in the first place: a panel that dies when the console
- * closes cannot be watched while playing. This document is passive (never
- * focused, never a nav target, `pointer-events: none`), so overlays never
- * capture input -- only the bar does.
- *
- * build_stat_records() is the console's own record layout, shared so the
- * reference's colours and right-aligned columns are defined once. */
+/* Every stat panel is an overlay in this document, each with its own latch in
+ * console_core.c, so panels stay visible while playing after the console
+ * closes. The document is passive (never focused, pointer-events: none), so
+ * only the bar takes input. build_stat_records() is shared with the console. */
 #include "console.hpp"
 #include "mp6_console.h"
 #include "mp6_boot.h" /* mp6_tick_count -- the overlays' tick-based refresh limit */
@@ -44,8 +35,8 @@ extern "C" int mp6_web_touch_device(void); /* src/android/touch_pad.cpp (EM_JS) 
  * restored. Must sit AFTER this TU's own includes and at preprocessor TOP
  * LEVEL (build.py rejects a conditionally-nested include -- a platform
  * branch would silently uncarve the TU). See mp6_host_section.h. */
+extern "C" int mp6_ft_active(void);
 #include "mp6_host_section.h"
-
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -59,11 +50,13 @@ namespace {
 <rml>
 <head>
     <link type="text/rcss" href="res/rml/overlay.rcss" />
+)RML"
+R"RML(
 </head>
 <body>
     <fps id="fps" />
-    <statunit id="statunit" />
-    <statstack id="statstack" />
+)RML"
+R"RML(
 </body>
 </rml>
 )RML";
@@ -72,29 +65,6 @@ namespace {
 
     constexpr std::array<const char *, 4> kFpsCorners = { "tl", "tr", "bl", "br" };
 
-    /* [MP6] How often a stat overlay is rebuilt, in GAME TICKS.
-     *
-     * Ticks, not wall time, on purpose: mp6_tick_count only advances on a REAL
-     * tick, so an interpolated present -- which also calls
-     * mp6_launcher_frame_overlay() and therefore also reaches update() -- can
-     * never trigger a rebuild. That is the mitigation for the one way these
-     * overlays could hurt the thing they measure: anything expensive done
-     * inside the replay path lands in the interval fi_cost_observe() measures,
-     * and fi_budget_observe() latches any larger cost immediately while giving
-     * ground only a quarter at a time, so one heavy replay frame throttles
-     * replays for several windows afterwards.
-     *
-     * 15 ticks is 4 Hz at 60 Hz -- twice the FPS badge's own refresh rate,
-     * which is the precedent for "fast enough to read, slow enough not to
-     * matter". Each panel keeps its OWN last-rebuild tick, so raising a second
-     * overlay staggers against the first instead of doubling one tick's cost. */
-    constexpr long kPanelRefreshTicks = 15;
-
-    /* [MP6] Which corner-shaped panel is the HUD. It is the one latch whose
-     * element is NOT a stacked table: `stat unit` is the reference's compact
-     * corner block and it absorbs the FPS badge, so it keeps the badge's
-     * corner setting and its own element. */
-    constexpr int kHudPanel = MP6_CONSOLE_PANEL_UNIT;
 
     /* [MP6] replaces magic_enum::enum_name in the nav-command warn log. */
     const char *nav_command_name(NavCommand cmd)
@@ -140,7 +110,6 @@ namespace {
             if (toast.type == "achievement") {
                 auto *icon = append(heading, "icon");
                 icon->SetClass("trophy", true);
-                // mDoAud_seStartMenu(kSoundAchievementUnlock); // TODO PC
             }
             else if (toast.type == "controller") {
                 auto *icon = append(heading, "icon");
@@ -214,13 +183,13 @@ namespace {
         return "Back";
     }
 
-/* [MP6] desktop: F10 is the documented in-game menu hotkey (F1 and the
+/* [MP6] desktop: Esc and F10 are the documented in-game menu hotkeys (F1 and the
  * R+Start chord also work -- the ripped partyboard bindings); Android: the
  * gear button on the touch overlay or a 3-finger tap. */
 #if defined(__ANDROID__) || defined(TARGET_ANDROID) || (defined(__APPLE__) && TARGET_OS_IOS && !TARGET_OS_MACCATALYST)
     constexpr auto kMenuNotificationPrefix = "Gear button, 3-finger tap or";
 #else
-    constexpr auto kMenuNotificationPrefix = "Press F10 or";
+    constexpr auto kMenuNotificationPrefix = "Press Esc or";
 #endif
 
     Rml::Element *create_menu_notification(Rml::Element *parent)
@@ -310,61 +279,10 @@ namespace {
 
 } // namespace
 
-// https://vplesko.com/posts/how_to_implement_an_fps_counter.html
-void Overlay::advance_fps_counter(float &outFps, Uint64 perfFreq)
-{
-    /* Count only frames that reach the screen. Smooth mode records each tick
-     * frame hidden (never presented) and shows the replays around it, so
-     * counting every recorded frame read 180 on a 120 Hz panel: 60 hidden
-     * tick frames + 120 shown (Galaxy Tab S10 Ultra report, 0.5.0-rc1). */
-    if (aurora_frame_hidden()) {
-        outFps = mFpsLast;
-        return;
-    }
-    if (perfFreq == 0) {
-        outFps = 0.f;
-        return;
-    }
-
-    const Uint64 curr = SDL_GetPerformanceCounter();
-    if (!mFpsHavePrevCounter) {
-        mFpsPrevCounter = curr;
-        mFpsHavePrevCounter = true;
-        outFps = 0.f;
-        return;
-    }
-
-    const Uint64 processingTicks = curr - mFpsPrevCounter;
-    mFpsPrevCounter = curr;
-
-    mFpsFrameEvents.push_back({ curr, processingTicks });
-    mFpsSumTicks += processingTicks;
-
-    while (!mFpsFrameEvents.empty() && mFpsFrameEvents.front().endCounter + perfFreq < curr) {
-        mFpsSumTicks -= mFpsFrameEvents.front().processingTicks;
-        mFpsFrameEvents.pop_front();
-    }
-
-    const auto n = mFpsFrameEvents.size();
-    if (n == 0 || mFpsSumTicks == 0) {
-        outFps = 0.f;
-        return;
-    }
-
-    const double avgSeconds = static_cast<double>(mFpsSumTicks) / static_cast<double>(n) / static_cast<double>(perfFreq);
-    outFps = mFpsLast = static_cast<float>(1.0 / avgSeconds);
-}
-
 Overlay::Overlay()
     : Document(formatted_source(kDocumentSource))
 {
     mFpsCounter = mDocument->GetElementById("fps");
-    /* [MP6] the stat overlays: `stat unit` keeps its own corner element, every
-     * other panel is created on demand inside the tiling stack. */
-    mPanel.fill(nullptr);
-    mPanelTick.fill(-1);
-    mPanel[kHudPanel] = mDocument->GetElementById("statunit");
-    mPanelStack = mDocument->GetElementById("statstack");
 
     listen(mDocument, Rml::EventId::Focus, [](Rml::Event &) { Log.warn("Overlay received focus"); });
     listen(mDocument, Rml::EventId::Transitionend, [this](Rml::Event &event) {
@@ -386,107 +304,17 @@ Overlay::Overlay()
     });
 }
 
+#if defined(__ANDROID__) && defined(AURORA_PLAYER_BUILD)
+Overlay::~Overlay()
+{
+    if (mFrameRate.active()) aurora_set_present_counting(false);
+}
+#endif
+
 void Overlay::show()
 {
     if (mDocument != nullptr) {
         mDocument->Show(Rml::ModalFlag::None, Rml::FocusFlag::None, Rml::ScrollFlag::None);
-    }
-}
-
-/* [MP6] The stat overlays. One pass over the latch array per frame; the DOM is
- * touched only when a latch CHANGES or a panel's own refresh tick comes due.
- *
- * `stat unit` is the corner HUD -- its element pre-exists in the document
- * source and it takes the FPS badge's corner. Every other panel is a table
- * created inside <statstack> when its latch goes up and REMOVED when it goes
- * down: an overlay nobody asked for must cost one predicate and no elements,
- * because this document runs on every frame of every launcher session whether
- * or not anyone ever opened the console.
- *
- * Panels are appended in enum order, so the stack's reading order does not
- * shuffle when a latch in the middle is dropped and re-raised... which it
- * would if new panels were always appended last. That is what the insert-
- * before search below buys. */
-void Overlay::refresh_stat_overlays()
-{
-    /* Tell the stack which corner the HUD is occupying so it can yield it
-     * (res/rml/overlay.rcss statstack[hud=...]). RCSS cannot ask whether the
-     * HUD is up; this view already knows, so one attribute is the whole
-     * mechanism -- and without it a `stat unit` in the default top-left corner
-     * would sit on top of the first stacked panel. */
-    if (mPanelStack != nullptr) {
-        if (mp6_console_overlay(kHudPanel) != 0) {
-            const char *corner = kFpsCorners[cfg().fpsCorner];
-            if (mPanelStack->GetAttribute<Rml::String>("hud", "") != corner) {
-                mPanelStack->SetAttribute("hud", corner);
-            }
-        }
-        else if (mPanelStack->HasAttribute("hud")) {
-            mPanelStack->RemoveAttribute("hud");
-        }
-    }
-
-    for (int i = MP6_CONSOLE_PANEL_NONE + 1; i < MP6_CONSOLE_PANEL_COUNT; ++i) {
-        const bool on = mp6_console_overlay(i) != 0;
-        Rml::Element *elem = mPanel[i];
-
-        if (!on) {
-            if (elem == nullptr) {
-                continue;
-            }
-            if (i == kHudPanel) {
-                if (elem->HasAttribute("open")) {
-                    elem->RemoveAttribute("open");
-                    elem->SetInnerRML("");
-                }
-            }
-            else if (auto *parent = elem->GetParentNode()) {
-                parent->RemoveChild(elem);
-                mPanel[i] = nullptr;
-            }
-            mPanelTick[i] = -1;
-            continue;
-        }
-
-        if (elem == nullptr) {
-            if (mPanelStack == nullptr) {
-                continue;
-            }
-            auto owned = mDocument->CreateElement("statpanel");
-            elem = owned.get();
-            if (elem == nullptr) {
-                continue;
-            }
-            elem->SetAttribute("panel", mp6_console_panel_name(i));
-            /* Keep enum order in the stack: insert before the first later
-             * panel that is already up. */
-            Rml::Element *before = nullptr;
-            for (int j = i + 1; j < MP6_CONSOLE_PANEL_COUNT && before == nullptr; ++j) {
-                if (j != kHudPanel && mPanel[j] != nullptr) {
-                    before = mPanel[j];
-                }
-            }
-            if (before != nullptr) {
-                mPanelStack->InsertBefore(std::move(owned), before);
-            }
-            else {
-                mPanelStack->AppendChild(std::move(owned));
-            }
-            mPanel[i] = elem;
-        }
-        if (i == kHudPanel) {
-            if (!elem->HasAttribute("open")) {
-                elem->SetAttribute("open", "");
-            }
-            const char *corner = kFpsCorners[cfg().fpsCorner];
-            if (elem->GetAttribute<Rml::String>("corner", "") != corner) {
-                elem->SetAttribute("corner", corner);
-            }
-        }
-        if (mPanelTick[i] < 0 || mp6_tick_count - mPanelTick[i] >= kPanelRefreshTicks) {
-            mPanelTick[i] = mp6_tick_count;
-            build_stat_records(elem, mp6_console_panel_text(i));
-        }
     }
 }
 
@@ -497,85 +325,51 @@ void Overlay::update()
         return;
     }
 
-    /* [MP6] every latched stat panel, drawn over the live game. */
-    refresh_stat_overlays();
-    const bool hudOn = mp6_console_overlay(kHudPanel) != 0;
+    constexpr bool hudOn = false;
 
     if (mFpsCounter != nullptr) {
         if (cfg().showFps && !hudOn) { /* [MP6] our flat config in place of their ConfigVar registry */
-            const int idx = cfg().fpsCorner;
-            if (!mFpsCounter->HasAttribute("open")) {
-                mFpsCounter->SetAttribute("open", "");
-            }
-            const char *corner = kFpsCorners[idx];
-#if defined(__ANDROID__)
-            /* Android touch build: the in-game gear button (src/android/
-             * touch_pad.cpp) is pinned to the top-left corner and spans ~13% of
-             * the window height from the top. A top-left FPS counter overlaps
-             * it, so shift that one corner clear of the gear (overlay.rcss
-             * fps[corner=tl-gear]); the gear does not exist off Android, so
-             * every other build keeps the plain top-left placement unchanged. */
-            if (idx == 0) {
-                corner = "tl-gear";
-            }
+#if defined(__ANDROID__) && defined(AURORA_PLAYER_BUILD)
+            if (!mFrameRate.active()) aurora_set_present_counting(true);
 #endif
-            if (mFpsCounter->GetAttribute<Rml::String>("corner", "") != corner) {
-                mFpsCounter->SetAttribute("corner", corner);
-            }
-
-            const Uint64 perfFreq = SDL_GetPerformanceFrequency();
-            float fps = 0.f;
-            advance_fps_counter(fps, perfFreq);
-
-            const Uint64 now = SDL_GetPerformanceCounter();
-            // Limit updates to twice per second
-            const bool refreshLabel
-                = perfFreq == 0 || mFpsLastUpdate == 0 || static_cast<double>(now - mFpsLastUpdate) >= 0.5 * static_cast<double>(perfFreq);
-            if (refreshLabel) {
-                mFpsLastUpdate = now;
-                /* A bare number is unreadable, and that is not a cosmetic
-                 * complaint: this badge counts PRESENTS, and with present sync
-                 * on the present cadence is capped by the refresh rate of
-                 * whichever OUTPUT the window is on -- not by the tick rate and
-                 * not by what the engine could manage. A user reading "70" has
-                 * no way to tell a 70 Hz cap from a 70 fps struggle. Naming the
-                 * cap and the present mode beside the measurement makes the
-                 * number explain itself: "75 / 75 Hz FIFO" says "this IS the
-                 * ceiling", where "75 / 240 Hz FIFO" would not.
-                 *
-                 * The query hangs off THIS twice-per-second gate, so it costs
-                 * two SDL calls per 0.5 s rather than per present, and the
-                 * display walk behind isHighestRefresh is itself memoized.
-                 *
-                 * The fallback keeps today's exact string: if the display query
-                 * ever fails, the badge degrades to what it always showed
-                 * rather than to a blank chip or an invented refresh rate. */
-                Mp6DisplayInfo di;
-                Rml::String text;
-                if (mp6_display_info_get(&di) && di.refreshHz > 0) {
-                    text = escape(fmt::format("{:.0f} / {} Hz {}", fps, di.refreshHz, di.presentMode));
-                } else {
-                    text = escape(fmt::format("{:.0f} FPS", fps));
-                }
+            if (const auto reading = mFrameRate.update(SDL_GetTicksNS(), aurora_presented_frames)) {
+                const double fps = *reading;
+                const int idx = cfg().fpsCorner;
+                const char *corner = kFpsCorners[idx];
+#if defined(__ANDROID__)
+                if (idx == 0) corner = "tl-gear";
+#endif
+                if (mFpsCounter->GetAttribute<Rml::String>("corner", "") != corner)
+                    mFpsCounter->SetAttribute("corner", corner);
+                set_attribute_presence(mFpsCounter, "open", true);
+                const Rml::String text = fmt::format("{:.0f}", fps);
                 if (mFpsCounter->GetInnerRML() != text) {
                     mFpsCounter->SetInnerRML(text);
                 }
             }
         }
-        else {
-            if (mFpsCounter->HasAttribute("open")) {
-                mFpsCounter->RemoveAttribute("open");
-            }
-            mFpsFrameEvents.clear();
-            mFpsSumTicks = 0;
-            mFpsHavePrevCounter = false;
-            mFpsLastUpdate = 0;
+        else if (mFrameRate.active()) {
+#if defined(__ANDROID__) && defined(AURORA_PLAYER_BUILD)
+            aurora_set_present_counting(false);
+#endif
+            mFpsCounter->RemoveAttribute("open");
+            mFrameRate.reset();
         }
     }
 
     u32 buttonCount;
     bool showControllerWarning = PADGetIndexForPort(PAD_CHAN0) < 0 && PADGetKeyButtonBindings(PAD_CHAN0, &buttonCount) == nullptr
         && dynamic_cast<Window *>(top_document()) == nullptr && dynamic_cast<WindowSmall *>(top_document()) == nullptr;
+#ifndef __ANDROID__
+    // The launcher runs before the first gameplay poll. The same keyboard
+    // state used by mp6_pump_keyboard_to_pad already controls player one.
+    if (showControllerWarning) {
+        int keyCount = 0;
+        if (SDL_GetKeyboardState(&keyCount) && keyCount > SDL_SCANCODE_RETURN) {
+            showControllerWarning = false;
+        }
+    }
+#endif
 #ifdef __EMSCRIPTEN__
     // Phones and tablets: the on-screen controller is port 1's controller.
     if (mp6_web_touch_device()) {

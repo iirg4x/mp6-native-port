@@ -1,0 +1,6 @@
+--- a/src/REL/micquizishidll/tutorial.c
++++ b/src/REL/micquizishidll/tutorial.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -45,0 +47 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "front", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);

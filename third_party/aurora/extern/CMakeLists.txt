@@ -200,7 +200,6 @@ if (AURORA_ENABLE_GX)
 
     add_library(imgui STATIC
       ${imgui_SOURCE_DIR}/imgui.cpp
-      ${imgui_SOURCE_DIR}/imgui_demo.cpp
       ${imgui_SOURCE_DIR}/imgui_draw.cpp
       ${imgui_SOURCE_DIR}/imgui_tables.cpp
       ${imgui_SOURCE_DIR}/imgui_widgets.cpp
@@ -208,10 +207,19 @@ if (AURORA_ENABLE_GX)
     )
     target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR})
 
+    if (AURORA_PLAYER_BUILD)
+      set(imgui_wgpu_source ${imgui_SOURCE_DIR}/backends/imgui_impl_wgpu.cpp)
+      target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_DEMO_WINDOWS)
+    else ()
+      target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/imgui_demo.cpp)
+      configure_file(imgui_impl_wgpu_counted.cpp.in imgui_impl_wgpu_counted.cpp @ONLY)
+      set(imgui_wgpu_source ${CMAKE_CURRENT_BINARY_DIR}/imgui_impl_wgpu_counted.cpp)
+      target_compile_definitions(imgui PUBLIC AURORA_PROFILE_IMGUI_DRAWS)
+    endif ()
     add_library(imgui_backends STATIC
       ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
       ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp
-      ${imgui_SOURCE_DIR}/backends/imgui_impl_wgpu.cpp
+      ${imgui_wgpu_source}
     )
     target_compile_definitions(imgui_backends PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
     target_link_libraries(imgui_backends PRIVATE imgui ${AURORA_SDL3_TARGET} dawn::webgpu_dawn)
@@ -313,6 +321,9 @@ if (NOT TARGET TracyClient)
 
   # Default to off, users can enable the cache variable if they want to use it.
   set(TRACY_ENABLE OFF CACHE BOOL "Enable Tracy profiling")
+  if (AURORA_PLAYER_BUILD AND TRACY_ENABLE)
+    message(FATAL_ERROR "TRACY_ENABLE is incompatible with AURORA_PLAYER_BUILD")
+  endif ()
   set(TRACY_ON_DEMAND ON CACHE BOOL "On-demand profiling")
   set(TRACY_STATIC ON CACHE BOOL "Whether to build Tracy as a static library" FORCE)
 

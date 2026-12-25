@@ -1,0 +1,425 @@
+--- a/src/REL/m604DLL/stage.cpp
++++ b/src/REL/m604DLL/stage.cpp
+@@ -21,0 +22 @@
++#include "mp6_widescreen.h"
+@@ -47,0 +49,392 @@
++
++/* PC widescreen. The scenery is flat cloud cards: thirteen parallax layers
++ * that follow each view, and the lower cloud banks of the floor model. They
++ * are only as wide as a 4:3 view needs, so a widened view sees past their
++ * sides. Each model gets two link copies of its widest cards, reflected at
++ * their left and right edges, so the clouds carry on edge to edge (mirrored,
++ * nothing overlapping or coplanar with the original). The smaller props on a
++ * layer (rainbows, the sun, islands, the start platform) stay single. The
++ * copies are made at every aspect, so model numbering never depends on it,
++ * and are shown only while widened. Drawing state only: no gameplay reads
++ * them. */
++struct WideCard {
++    s16 source;
++    s16 copies[2];
++    u32 repeated; /* the source's object indices the copies show */
++    f32 edges[2]; /* model-space X of those objects' left and right edges */
++};
++static WideCard wideCards[14];
++
++#ifndef HSF_MATERIAL_DISPOFF
++#define HSF_MATERIAL_DISPOFF (1 << 10)
++#endif
++
++#define WIDE_CARD_OBJECTS 32
++
++/* The X extent of a mesh's vertices under a matrix (the floor's stored
++ * bounds are the whole model's, so they cannot be used). */
++static void wideMeshExtent(HSF_OBJECT *object, Mtx matrix, f32 *extent)
++{
++    const HuVecF *vertex = (const HuVecF *)object->mesh.vertex->data;
++    for (s32 index = 0; index < (s32)object->mesh.vertex->count; index++) {
++        f32 x = matrix[0][0] * vertex[index].x + matrix[0][1] * vertex[index].y +
++                matrix[0][2] * vertex[index].z + matrix[0][3];
++        if (index == 0 || x < extent[0]) {
++            extent[0] = x;
++        }
++        if (index == 0 || x > extent[1]) {
++            extent[1] = x;
++        }
++    }
++}
++
++/* The model-space X extent of each mesh object through the authored transforms. */
++static void wideObjectExtents(HSF_DATA *hsf, HSF_OBJECT *object, Mtx parent, f32 (*extent)[2])
++{
++    if (object == NULL || object->type == HSF_OBJ_CAMERA || object->type == HSF_OBJ_LIGHT) {
++        return;
++    }
++    Mtx rotation, local;
++    HSF_TRANSFORM *pose = &object->mesh.base;
++    mtxRot(rotation, pose->rot.x, pose->rot.y, pose->rot.z);
++    PSMTXScale(local, pose->scale.x, pose->scale.y, pose->scale.z);
++    PSMTXConcat(rotation, local, local);
++    mtxTransCat(local, pose->pos.x, pose->pos.y, pose->pos.z);
++    PSMTXConcat(parent, local, local);
++    s32 index = (s32)(object - hsf->object);
++    if (object->type == HSF_OBJ_MESH && object->mesh.vertex != NULL && index >= 0 && index < WIDE_CARD_OBJECTS) {
++        wideMeshExtent(object, local, extent[index]);
++    }
++    if (object->type != HSF_OBJ_REPLICA) {
++        for (u32 child = 0; child < object->mesh.childNum; child++) {
++            wideObjectExtents(hsf, object->mesh.child[child], local, extent);
++        }
++    }
++}
++
++/* Once per tick, outside drawing: which objects repeat and where their
++ * edges are. Those are the widest object and any as wide beside it (the
++ * floor's three cloud banks). An animated model is measured in its current
++ * pose, through the engine's object-matrix query. */
++static void wideCardMeasure(WideCard *card)
++{
++    HU3D_MODEL *source = &Hu3DData[card->source];
++    HSF_DATA *hsf = source->hsf;
++    card->repeated = 0;
++    if (hsf == NULL || hsf->objectNum > WIDE_CARD_OBJECTS || mp6_widescreen_scale_factor() <= 1.0f) {
++        return;
++    }
++    f32 extent[WIDE_CARD_OBJECTS][2];
++    for (s32 index = 0; index < hsf->objectNum; index++) {
++        extent[index][0] = 1.0f;
++        extent[index][1] = 0.0f;
++    }
++    if (source->motId >= 0) {
++        for (s32 index = 0; index < hsf->objectNum; index++) {
++            HSF_OBJECT *object = &hsf->object[index];
++            if (object->type != HSF_OBJ_MESH || object->mesh.vertex == NULL || object->name == NULL) {
++                continue;
++            }
++            Mtx matrix;
++            fn_80023398(card->source, object->name, matrix); /* Hu3DModelObjMtxGet */
++            wideMeshExtent(object, matrix, extent[index]);
++            /* The query includes the model's own pose: back to model space. */
++            extent[index][0] -= source->pos.x;
++            extent[index][1] -= source->pos.x;
++        }
++    } else {
++        Mtx identity;
++        PSMTXIdentity(identity);
++        wideObjectExtents(hsf, hsf->root, identity, extent);
++    }
++    /* Cards are single quads; the rainbows and the platform are not. */
++    for (s32 index = 0; index < hsf->objectNum; index++) {
++        HSF_OBJECT *object = &hsf->object[index];
++        if (object->type != HSF_OBJ_MESH || object->mesh.face == NULL || object->mesh.face->count != 1) {
++            extent[index][0] = 1.0f;
++            extent[index][1] = 0.0f;
++        }
++    }
++    f32 widest = 0.0f;
++    for (s32 index = 0; index < hsf->objectNum; index++) {
++        if (extent[index][1] - extent[index][0] > widest) {
++            widest = extent[index][1] - extent[index][0];
++        }
++    }
++    for (s32 index = 0; widest > 0.0f && index < hsf->objectNum; index++) {
++        if (extent[index][1] - extent[index][0] < 0.9f * widest) {
++            continue;
++        }
++        if (card->repeated == 0 || extent[index][0] < card->edges[0]) {
++            card->edges[0] = extent[index][0];
++        }
++        if (card->repeated == 0 || extent[index][1] > card->edges[1]) {
++            card->edges[1] = extent[index][1];
++        }
++        card->repeated |= 1u << index;
++    }
++}
++
++static void wideCardCreate(WideCard *card, s16 source)
++{
++    card->source = source;
++    card->repeated = 0;
++    card->edges[0] = card->edges[1] = 0.0f;
++    for (s32 side = 0; side < 2; side++) {
++        s16 copy = Hu3DModelLink(source);
++        card->copies[side] = copy;
++        if (copy < 0) {
++            continue;
++        }
++        Hu3DModelCameraSet(copy, Hu3DData[source].cameraBit);
++        Hu3DModelLayerSet(copy, Hu3DData[source].layerNo);
++        Hu3DModelAttrSet(copy, HU3D_ATTR_DISPOFF);
++    }
++}
++
++static void wideCardKill(WideCard *card)
++{
++    for (s32 side = 0; side < 2; side++) {
++        if (card->copies[side] >= 0) {
++            Hu3DModelKill(card->copies[side]);
++        }
++        card->copies[side] = -1;
++    }
++}
++
++/* Once per tick, outside drawing: the copies take the source's state. */
++static void wideCardSync(WideCard *card)
++{
++    const u32 mirrored = HU3D_ATTR_DISPOFF | HU3D_ATTR_ZWRITE_OFF | (1u << 30);
++    HU3D_MODEL *source = &Hu3DData[card->source];
++    bool wide = mp6_widescreen_scale_factor() > 1.0f;
++    for (s32 side = 0; side < 2; side++) {
++        if (card->copies[side] < 0) {
++            continue;
++        }
++        HU3D_MODEL *copy = &Hu3DData[card->copies[side]];
++        copy->attr = (copy->attr & ~mirrored) | (source->attr & mirrored);
++        /* Reflection reverses the winding, not what is visible. */
++        copy->attr = (copy->attr & ~HU3D_ATTR_CULL_FRONT) | ((source->attr & HU3D_ATTR_CULL_FRONT) ^ HU3D_ATTR_CULL_FRONT);
++        copy->motId = source->motId;
++        copy->motWork = source->motWork;
++        copy->motAttr = source->motAttr;
++        if (!wide || card->repeated == 0) {
++            copy->attr |= HU3D_ATTR_DISPOFF;
++        }
++        /* A link owns its object records: only the repeated cards show. */
++        HSF_DATA *hsf = source->hsf;
++        for (s32 index = 0; index < hsf->objectNum && index < WIDE_CARD_OBJECTS; index++) {
++            HSF_OBJECT *object = &copy->hsf->object[index];
++            if (object->type != HSF_OBJ_MESH) {
++                continue;
++            }
++            if (card->repeated & (1u << index)) {
++                object->flags = (object->flags & ~HSF_MATERIAL_DISPOFF) | (hsf->object[index].flags & HSF_MATERIAL_DISPOFF);
++            } else {
++                object->flags |= HSF_MATERIAL_DISPOFF;
++            }
++        }
++    }
++}
++
++/* After the source is posed for the view being drawn. */
++static void wideCardPlace(WideCard *card)
++{
++    HU3D_MODEL *source = &Hu3DData[card->source];
++    for (s32 side = 0; side < 2; side++) {
++        if (card->copies[side] < 0) {
++            continue;
++        }
++        HU3D_MODEL *copy = &Hu3DData[card->copies[side]];
++        copy->pos = source->pos;
++        copy->rot = source->rot;
++        copy->scale = source->scale;
++        /* x' = 2 * edge - x about the card's edge plane. */
++        copy->pos.x += 2.0f * card->edges[side] * source->scale.x;
++        copy->scale.x = -source->scale.x;
++    }
++}
++
++/* PC widescreen. The puffy yellow cloud platforms (the start and landing
++ * platform in the floor model, and the cloud platforms of the climb) are 3D
++ * cloud lobes as wide as a 4:3 view. Each gets link copies that carry the
++ * bank on to both sides: each overlapping the body before it by a tenth of
++ * its width, so their lobes run into each other as one longer bank,
++ * alternately mirrored so no shape simply repeats, and each a little lower
++ * and further back, so the original stays in front where they overlap and no
++ * surface is coplanar with another. Only the platform's own
++ * objects repeat; collision and the platforms themselves are untouched. */
++#define WIDE_BANK_COPIES 4 /* two per side */
++struct WideBank {
++    s16 source;
++    s16 copies[WIDE_BANK_COPIES];
++    u32 shown;     /* the source's object indices the copies draw */
++    f32 extent[2]; /* world X of the platform's body, in the source's current pose */
++    bool measured;
++};
++static WideBank wideBanks[9]; /* the floor, and the eight platforms of the climb */
++
++/* The platform objects: the solid (puffy) meshes, not the flat cloud cards
++ * or the rainbow strip that share the floor model. */
++static u32 wideBankObjects(HSF_DATA *hsf)
++{
++    u32 shown = 0;
++    for (s32 index = 0; index < hsf->objectNum && index < WIDE_CARD_OBJECTS; index++) {
++        HSF_OBJECT *object = &hsf->object[index];
++        if (object->type != HSF_OBJ_MESH || object->mesh.vertex == NULL || object->mesh.vertex->count == 0) {
++            continue;
++        }
++        const HuVecF *vertex = (const HuVecF *)object->mesh.vertex->data;
++        HuVecF low = vertex[0], high = vertex[0];
++        for (s32 n = 1; n < (s32)object->mesh.vertex->count; n++) {
++            low.x = vertex[n].x < low.x ? vertex[n].x : low.x;
++            low.y = vertex[n].y < low.y ? vertex[n].y : low.y;
++            low.z = vertex[n].z < low.z ? vertex[n].z : low.z;
++            high.x = vertex[n].x > high.x ? vertex[n].x : high.x;
++            high.y = vertex[n].y > high.y ? vertex[n].y : high.y;
++            high.z = vertex[n].z > high.z ? vertex[n].z : high.z;
++        }
++        if (high.x - low.x > 1.0f && high.y - low.y > 1.0f && high.z - low.z > 1.0f) {
++            shown |= 1u << index;
++        }
++    }
++    return shown;
++}
++
++s32 m604WideBankCreate(s16 source)
++{
++    for (s32 slot = 0; slot < (s32)(sizeof(wideBanks) / sizeof(wideBanks[0])); slot++) {
++        WideBank *bank = &wideBanks[slot];
++        if (bank->source > 0) {
++            continue;
++        }
++        bank->source = source;
++        bank->shown = wideBankObjects(Hu3DData[source].hsf);
++        bank->measured = false;
++        for (s32 copy = 0; copy < WIDE_BANK_COPIES; copy++) {
++            s16 id = Hu3DModelLink(source);
++            bank->copies[copy] = id;
++            if (id < 0) {
++                continue;
++            }
++            Hu3DModelLayerSet(id, Hu3DData[source].layerNo);
++            Hu3DModelAttrSet(id, HU3D_ATTR_DISPOFF);
++            HSF_DATA *hsf = Hu3DData[id].hsf;
++            for (s32 index = 0; index < hsf->objectNum && index < WIDE_CARD_OBJECTS; index++) {
++                if (hsf->object[index].type == HSF_OBJ_MESH && !(bank->shown & (1u << index))) {
++                    hsf->object[index].flags |= HSF_MATERIAL_DISPOFF;
++                }
++            }
++        }
++        return slot;
++    }
++    return -1;
++}
++
++static WideBank *wideBankOf(s16 source)
++{
++    for (s32 slot = 0; slot < (s32)(sizeof(wideBanks) / sizeof(wideBanks[0])); slot++) {
++        if (wideBanks[slot].source == source && source > 0) {
++            return &wideBanks[slot];
++        }
++    }
++    return NULL;
++}
++
++void m604WideBankKill(s16 source)
++{
++    WideBank *bank = wideBankOf(source);
++    if (bank == NULL) {
++        return;
++    }
++    for (s32 copy = 0; copy < WIDE_BANK_COPIES; copy++) {
++        if (bank->copies[copy] >= 0) {
++            Hu3DModelKill(bank->copies[copy]);
++        }
++    }
++    bank->source = 0;
++}
++
++/* After the source is posed for the tick, outside drawing. */
++void m604WideBankUpdate(s16 source)
++{
++    WideBank *bank = wideBankOf(source);
++    if (bank == NULL) {
++        return;
++    }
++    HU3D_MODEL *model = &Hu3DData[source];
++    HSF_DATA *hsf = model->hsf;
++    bool show = mp6_widescreen_scale_factor() > 1.0f && bank->shown != 0 && !(model->attr & HU3D_ATTR_DISPOFF);
++    if (show) {
++        /* Measured in the current pose (the platforms turn and bob). The
++         * copies are spaced by the platform's body: the narrowest of its
++         * large pieces (the floor's puffs reach past its body, and the climb
++         * clouds' small lobes do not count). */
++        f32 extent[WIDE_CARD_OBJECTS][2];
++        f32 low = 0.0f, high = 0.0f;
++        bool first = true;
++        for (s32 index = 0; index < hsf->objectNum && index < WIDE_CARD_OBJECTS; index++) {
++            if (!(bank->shown & (1u << index))) {
++                continue;
++            }
++            Mtx matrix;
++            fn_80023398(source, hsf->object[index].name, matrix); /* Hu3DModelObjMtxGet */
++            wideMeshExtent(&hsf->object[index], matrix, extent[index]);
++            low = first || extent[index][0] < low ? extent[index][0] : low;
++            high = first || extent[index][1] > high ? extent[index][1] : high;
++            first = false;
++        }
++        bool found = false;
++        for (s32 index = 0; index < hsf->objectNum && index < WIDE_CARD_OBJECTS; index++) {
++            f32 width = extent[index][1] - extent[index][0];
++            if (!(bank->shown & (1u << index)) || width < 0.5f * (high - low)) {
++                continue;
++            }
++            if (!found || width < bank->extent[1] - bank->extent[0]) {
++                bank->extent[0] = extent[index][0];
++                bank->extent[1] = extent[index][1];
++                found = true;
++            }
++        }
++        bank->measured = found;
++    }
++    f32 width = bank->extent[1] - bank->extent[0];
++    f32 centre = 0.5f * (bank->extent[0] + bank->extent[1]);
++    bool flat = model->rot.x == 0.0f && model->rot.y == 0.0f && model->rot.z == 0.0f;
++    for (s32 copy = 0; copy < WIDE_BANK_COPIES; copy++) {
++        s16 id = bank->copies[copy];
++        if (id < 0) {
++            continue;
++        }
++        HU3D_MODEL *link = &Hu3DData[id];
++        if (!show || !bank->measured || !(width > 0.0f)) {
++            link->attr |= HU3D_ATTR_DISPOFF;
++            continue;
++        }
++        s32 side = (copy & 1) ? 1 : -1;
++        s32 step = copy / 2 + 1;
++        /* Mirror the nearer copies (about their own centre) when the platform
++         * is unrotated, so they read as new lobes, not the same ones again. */
++        bool mirrored = flat && (step & 1);
++        f32 offset = centre - model->pos.x; /* the bank's centre from the model's origin */
++        f32 target = centre + side * step * 0.9f * width;
++        link->pos = model->pos;
++        link->rot = model->rot;
++        link->scale = model->scale;
++        link->pos.x = mirrored ? target + offset : target - offset;
++        link->pos.y -= 10.0f * step;
++        link->pos.z -= 200.0f * step;
++        if (mirrored) {
++            link->scale.x = -model->scale.x;
++        }
++        const u32 kept = HU3D_ATTR_DISPOFF | HU3D_ATTR_ZWRITE_OFF | (1u << 30);
++        link->attr = (link->attr & ~kept) | (model->attr & kept);
++        link->attr = (link->attr & ~HU3D_ATTR_CULL_FRONT) |
++                     ((model->attr & HU3D_ATTR_CULL_FRONT) ^ (mirrored ? HU3D_ATTR_CULL_FRONT : 0));
++        link->cameraBit = model->cameraBit;
++        link->motId = model->motId;
++        link->motWork = model->motWork;
++        link->motAttr = model->motAttr;
++    }
++}
+@@ -118,0 +512,6 @@
++
++    for (int index = 0; index < 13; index++) {
++        wideCardCreate(&wideCards[index], *heightModels[index]); /* PC */
++    }
++    wideCardCreate(&wideCards[13], *floorModel); /* PC */
++    m604WideBankCreate(*floorModel); /* PC */
+@@ -160,0 +560,4 @@
++    for (int index = 0; index < 14; index++) {
++        wideCardKill(&wideCards[index]); /* PC */
++    }
++    m604WideBankKill(*floorModel); /* PC */
+@@ -196,0 +600,5 @@
++    for (index = 0; index < 14; index++) {
++        wideCardMeasure(&wideCards[index]); /* PC */
++        wideCardSync(&wideCards[index]);
++    }
++    m604WideBankUpdate(*floorModel); /* PC */
+@@ -239,0 +648,4 @@
++    for (modelIndex = 0; modelIndex < 14; modelIndex++) {
++        wideCardSync(&wideCards[modelIndex]); /* PC */
++        wideCardPlace(&wideCards[modelIndex]);
++    }
+@@ -248,0 +661,4 @@
++        /* PC widescreen: the drifting clouds wrap and hide just outside a
++         * 4:3 pane. Drawn that much further out, they still do so outside
++         * the widened pane instead of popping in its margins. */
++        modelPosition.x *= mp6_widescreen_scale_factor();

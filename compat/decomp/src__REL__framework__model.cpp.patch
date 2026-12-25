@@ -1,0 +1,14 @@
+--- a/src/REL/framework/model.cpp
++++ b/src/REL/framework/model.cpp
+@@ -4 +4 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
+@@ -102 +102 @@
+-void Model::setAttribute(unsigned long attributes)
++void Model::setAttribute(u32 attributes)
+@@ -108 +108 @@
+-void Model::resetAttribute(unsigned long attributes)
++void Model::resetAttribute(u32 attributes)
+@@ -403 +403 @@
+-void Model::setObjectAttribute(char *name, unsigned long attributes)
++void Model::setObjectAttribute(char *name, u32 attributes)

@@ -1,0 +1,33 @@
+--- a/src/REL/framework/gxdl.cpp
++++ b/src/REL/framework/gxdl.cpp
+@@ -23,1 +22,0 @@
+-#include <algorithm>
+@@ -29,2 +27,0 @@
+-#undef NDEBUG
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
+@@ -31,0 +29,1 @@
++#include <cassert>
+@@ -41,1 +39,1 @@
+-    : buffer(new unsigned char[byteCount]), next(buffer.get()), remain(byteCount)
++    : buffer(byteCount), next(buffer.data()), remain(byteCount)
+@@ -43,1 +40,0 @@
+-    std::fill(next, next + byteCount, 0);
+@@ -49,1 +45,0 @@
+-    std::printf("remain = 0x%x\n", remain);
+@@ -56,5 +52,3 @@
+-    std::vector<DisplayListEntry>::iterator entry = lists.begin();
+-    std::vector<DisplayListEntry>::iterator limit = lists.end();
+-    for (; entry != limit; ++entry) {
+-        if (entry->first == key) {
+-            callDisplayList(entry->second);
++    for (const DisplayListEntry &entry : lists) {
++        if (entry.first == key) {
++            callDisplayList(entry.second);
+@@ -68,2 +61,0 @@
+-    // GXBeginDisplayList resets the pipe too; this cache explicitly resets it again.
+-    GXResetWriteGatherPipe();
+@@ -84,0 +77,4 @@
++    if (size_of_used == 0) {
++        lists.pop_back();
++        return;
++    }

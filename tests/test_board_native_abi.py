@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def patched(relative):
     source = (Path(build.DECOMP) / relative).read_text(encoding='utf-8')
-    patch = ROOT / 'compat/decomp' / (relative + '.patch')
+    patch = ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')
     return apply_patches.apply_unified_diff(source, patch.read_text()) if patch.exists() else source
 
 
@@ -89,7 +89,7 @@ static void subject_load(LoadCtx *ctx, const u8 *trec, HSF_TRACK *out) {
         self.assertNotEqual(broken_destination, subject)
         self.compile_run(broken_destination, 'wipe_cross_copy_selftest.c', expect_success=False)
         self.assertRegex(body, r'GXGetTexBufferSize\(\s*HU_FB_WIDTH\s*/\s*2\s*,\s*HU_FB_HEIGHT\s*/\s*2\s*,')
-        self.assertRegex(body, r'Hu3DTexLoad\(\s*wipeData\.image\[0\]\s*,\s*HU_FB_WIDTH\s*/\s*2\s*,\s*HU_FB_HEIGHT\s*/\s*2\s*,')
+        self.assertRegex(body, r'fn_800360D8\(\s*wipeData\.image\[0\]\s*,\s*HU_FB_WIDTH\s*/\s*2\s*,\s*HU_FB_HEIGHT\s*/\s*2\s*,')
 
     def test_crack_sqrt_uses_native_double_intrinsic(self):
         source=patched('src/board/capsule.c')
@@ -108,11 +108,11 @@ static void subject_load(LoadCtx *ctx, const u8 *trec, HSF_TRACK *out) {
 
     def test_last5_schedule_uses_match_round_not_day_cycle(self):
         body = function(patched('src/board/board.c'), 'mbMain')
-        start = body.index('    if (GwSystem.turnPlayerNo == 0 && !turnInterruptF && GwSystem.turnMax')
+        start = body.index('    if (lbl_80265B70.turnPlayerNo == 0 && !turnInterruptF')
         end = body.index('    mbMusBoardPlay();', start)
         subject = 'static void check_last5(int turnInterruptF) {\n' + body[start:end] + '\n}'
         self.compile_run(subject, 'last5_schedule_selftest.c')
-        self.compile_run(subject.replace('GwSystem.turnMax - GwSystem.turnNo < 5', 'GwSystem.turnNo >= 2'),
+        self.compile_run(subject.replace('lbl_80265B70.turnMax - lbl_80265B70.turnNo < 5', 'lbl_80265B70.turnNo >= 2'),
                          'last5_schedule_selftest.c', expect_success=False)
 
     def test_snpc_effects_use_live_widescreen_board_camera(self):
@@ -132,7 +132,7 @@ static void subject_load(LoadCtx *ctx, const u8 *trec, HSF_TRACK *out) {
         # Whole definitions, including backslash-continued lines.
         defs = '\n'.join(re.findall(r'^#define HU3D_MOTATTR_(?:[^\n]*\\\n)*[^\n]*', motion, re.M))
         playback = defs + '\n' + '\n'.join(function(motion, name) for name in
-                                          ('Hu3DMotionShiftSet', 'Hu3DMotionNext'))
+                                          ('fn_8002CCC0', 'fn_8002DCE0'))
         def subject(source):
             event = re.search(r'^static int ev_CapDonkeyStart\([^;]+?\)\n\{.*?^\}',
                               source, re.M | re.S).group()
@@ -185,7 +185,7 @@ static void subject_load(LoadCtx *ctx, const u8 *trec, HSF_TRACK *out) {
         # board/mgcall.c hands off to instdll and the board reloads after the
         # results overlay, where mbMain's own end-of-match check runs. The
         # stub-era continue-in-place patch to board.c is gone.
-        self.assertFalse((ROOT / 'compat/decomp/src/board/board.c.patch').exists())
+        self.assertFalse((ROOT / 'compat/decomp/src__board__board.c.patch').exists())
         self.assertIn('src/board/mgcall.c', dict(build.board_sources()))
 
     def test_duel_keeps_the_games_own_no_minigame_roll(self):
@@ -203,7 +203,7 @@ static void subject_load(LoadCtx *ctx, const u8 *trec, HSF_TRACK *out) {
         def subject(source):
             # data.c's own size/mask macros come along with the function.
             defs = '\n'.join(re.findall(r'^#define DATA_\w+.*$', source, re.M))
-            return defs + '\n' + re.search(r'^void \*HuDataReadNumHeapShortForce\([^;]+?\)\n\{.*?^\}',
+            return defs + '\n' + re.search(r'^void \*fn_80009B04\([^;]+?\)\n\{.*?^\}',
                                            source,re.M|re.S).group()
         self.compile_run(subject(original), 'data_short_read_selftest.c', expect_success=False)
         self.compile_run(subject(patched('src/game/data.c')), 'data_short_read_selftest.c')
@@ -314,32 +314,18 @@ typedef struct {int num; CAP_EFF_DATA *data; HuVecF *vertex; HuVec2f *st;} QA_EF
         self.assertNotIn('work->guideObj', source)
         self.assertIn('work->eventData[i + 2] = ids[i];', source)
         self.assertIn('ids[i] = work->eventData[i + 2];', source)
-        declarations = []
-        for tag in ['EvCapWork', 'CapWorkFlag', 'CapWork']:
-            declarations.append(re.search(r'typedef struct ' + tag + r' \{.*?^\} \w+;',
-                                          source, re.M | re.S).group())
-        owner = patched('src/board/capevent.c')
-        owner_layout = re.search(r'typedef struct CapWork \{.*?^\} CAPWORK;', owner, re.M | re.S).group()
-        # The owners name the payload's first word differently (_unkB6C,
-        # effectModelId, unusedWorkValueB6C); the selftest checks its offset.
-        def payload_named(layout):
-            return re.sub(r'(CAPWORKFLAG flags;[^\n]*\n\s*int )\w+;', r'\1_unkB6C;', layout, count=1)
-        declarations.append(payload_named(owner_layout).replace('struct CapWork', 'struct OwnerCapWork')
-                            .replace('} CAPWORK;', '} OWNER_CAPWORK;'))
+        # Every capsule owner views the event through the one shared
+        # definition in game/board/capevent_work.h; a private copy of the
+        # layout (the old per-file views) could drift from the allocator.
+        for name in ('capevent', 'capspecial', 'capthrow', 'captrap'):
+            owner = patched('src/board/' + name + '.c')
+            self.assertIn('#include "game/board/capevent_work.h"', owner, name)
+            self.assertNotRegex(owner, r'struct (?:CapWork|EvCapWork|CapWorkFlag) \{', name)
+            self.assertNotRegex(owner, r'\}\s*(?:CAPWORK|EVCAPWORK|CAPWORKFLAG);', name)
         copy = re.search(r'    omObj->data = HuMemDirectMallocNum\([^\n]+\n'
                          r'    memcpy\(omObj->data, work, [^\n]+', source).group()
-        declarations.append('static void subject_copy(OMOBJ *omObj, CAPWORK *work) {\n' + copy + '\n}')
-        self.compile_run('\n\n'.join(declarations), 'capsule_work_selftest.c')
-        # Every other capsule owner must agree, not just the allocator.
-        for name in ('capmove', 'capthrow', 'captrap'):
-            other = patched('src/board/'+name+'.c')
-            layout = re.search(r'typedef struct(?: \w+)? \{[^{}]*\} CAPWORK;',
-                               other, re.M | re.S).group()
-            layout = re.sub(r'typedef struct(?: \w+)? \{',
-                            'typedef struct OwnerCapWork {', layout, count=1)
-            layout = payload_named(layout.replace('} CAPWORK;', '} OWNER_CAPWORK;'))
-            self.compile_run('\n\n'.join(declarations[:3]+[layout, declarations[-1]]),
-                             'capsule_work_selftest.c')
+        self.compile_run('static void subject_copy(OMOBJ *omObj, CAPWORK *work) {\n' + copy + '\n}',
+                         'capsule_work_selftest.c')
 
     def test_capspecial_native_api_matches_recovered_owners(self):
         source = patched('src/board/capspecial.c')

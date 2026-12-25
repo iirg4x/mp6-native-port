@@ -17,7 +17,7 @@ class NativePadRumble(unittest.TestCase):
         decomp = Path(apply_patches.require_pinned_decomp())
         relative = "src/game/pad.c"
         source = (decomp / relative).read_text(encoding="utf-8")
-        patch = ROOT / "compat/decomp" / (relative + ".patch")
+        patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
         source = apply_patches.apply_unified_diff(
             source, patch.read_text(encoding="utf-8"), relative
         )

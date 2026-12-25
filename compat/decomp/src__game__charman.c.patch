@@ -1,0 +1,500 @@
+--- a/src/game/charman.c
++++ b/src/game/charman.c
+@@ -117,1 +117,2 @@
+-static u16 dustFlags[14];
++/* Teardown clears fifteen flags. NPC IDs start at 15 and use a zero-based slot. */
++static u16 dustFlags[CHAR_NPC_NO_BASE];
+@@ -243,2 +244,2 @@
+-    HUDATASTAT *statusP;
+-    OSTime start = OSGetTick();
++    s32 closeFirst, closeSecond;
++    if(!statList) return;
+@@ -246,0 +248,2 @@
++            /* The requested order only covers the four active players. */
++            if(cnt >= (s16)(sizeof(workList)/sizeof(workList[0]))) return;
+@@ -267,0 +271,1 @@
++                break;
+@@ -277,4 +281,7 @@
+-                data1 = fn_80055D40(workList[j]->motAMemP);
+-                while(fn_80055FB4()) {}
+-                data2 = fn_80055D40(workList[j+1]->motAMemP);
+-                while(fn_80055FB4()) {}
++                data1 = mp6_aram_acquire_motion(workList[j]->motAMemP, &closeFirst);
++                if(!data1) return;
++                data2 = mp6_aram_acquire_motion(workList[j+1]->motAMemP, &closeSecond);
++                if(!data2) {
++                    if(closeFirst >= 0) fn_800097F4(closeFirst);
++                    return;
++                }
+@@ -287,4 +294,5 @@
+-                statusP = fn_800077AC(data1);
+-                fn_800097F4(statusP->dirId << 16);
+-                statusP = fn_800077AC(data2);
+-                fn_800097F4(statusP->dirId << 16);
++                /* If a cache block could not be recreated, leave its
++                 * archive resident so the normal loader can still use it. */
++                if(closeFirst >= 0 && workList[j]->motAMemP) fn_800097F4(closeFirst);
++                if(closeSecond >= 0 && workList[j+1]->motAMemP) fn_800097F4(closeSecond);
++                if(!workList[j]->motAMemP || !workList[j+1]->motAMemP) return;
+@@ -297,1 +304,0 @@
+-    printf("Time %dmsec\n", OSTicksToMilliseconds(OSGetTick()-start));
+@@ -438,1 +445,7 @@
+-    workP->modelId = modelId = fn_80025A04(modelData);
++    workP->modelId = modelId = modelData ? fn_80025A04(modelData) : -1;
++    if (modelId < 0) {
++        if (modelData) {
++            HuMemDirectFree(modelData);
++        }
++        return -1;
++    }
+@@ -609,11 +622,7 @@
+-static s16 EffectDustCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale,
+-                            EFFECTPARAM *param);
+-static s16 EffectHitCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale,
+-                           EFFECTPARAM *param);
+-static s16 EffectSmokeCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale,
+-                             EFFECTPARAM *param);
+-
+-static inline s16 EffectWarnCreate(HU3D_MODELID modelId, float posX, float posY, float posZ,
+-                                   float scale, float ofsY, EFFECTPARAM *param);
+-static s16 EffectBirdCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale,
+-                            s16 charNo, float ofsY, EFFECTPARAM *param);
++static s16 EffectDustCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, EFFECTPARAM *param);
++static s16 EffectHitCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, EFFECTPARAM *param);
++static s16 EffectSmokeCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, EFFECTPARAM *param);
++
++static inline void EffectWarnCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, float ofsY, EFFECTPARAM *param);
++static void EffectBirdCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, s16 charNo, float ofsY, EFFECTPARAM *param);
++
+@@ -1212,2 +1221,14 @@
+-// Plays a character sound at the model position or with its configured volume and pan; no value is
+-// assigned to this function's declared s16 return.
++/* Host-UB fix, and only that -- no behaviour change. This is declared s16
++ * (game/charman.h), but every path fell off the end of it without ever
++ * executing a return. On the real hardware's PowerPC ABI that "worked" by
++ * accident: the tail call it makes leaves its own result sitting in r3,
++ * which is exactly where this function's caller then reads the return
++ * value from, so the handle came back for free. Falling off the end of a
++ * value-returning function is undefined the moment any caller reads the
++ * result, though, and this port's host compilers are free to leave the
++ * return register holding something else entirely. Every path already
++ * computes the handle it was accidentally returning -- returning it
++ * explicitly, and -1 for the muted (voiceFlag & 0x1) early-out that plays
++ * no sound at all and had nothing to hand back, is observably identical
++ * while being defined. Every call site in the game discards the result,
++ * so no caller can tell the difference either way. */
+@@ -1220,1 +1241,1 @@
+-            CharFXPlayPos(charNo, seNo, &modelP->pos);
++            return CharFXPlayPos(charNo, seNo, &modelP->pos);
+@@ -1222,7 +1243,11 @@
+-            CharFXPlayVolPan(charNo, seNo, workP->vol, workP->pan);
+-        }
+-    }
+-}
+-
+-// Plays the win voice selected for the current minigame, falling back to the standard win voice.
+-// The playback is the useful result; ret is returned without being assigned in this function.
++            return CharFXPlayVolPan(charNo, seNo, workP->vol, workP->pan);
++        }
++    }
++    return -1;
++}
++
++/* Same shape one function down: the local it returned was declared and
++ * returned but never assigned, so this handed back an uninitialised
++ * value (on PowerPC, in practice, whatever the call on the line above had
++ * just left in r3 -- i.e. the handle it meant all along). It now returns
++ * that handle explicitly instead. All call sites discard it. */
+@@ -1233,1 +1257,0 @@
+-    s16 ret;
+@@ -1244,2 +1268,1 @@
+-    fn_800591C8(charNo, seNo, voiceFlag);
+-    return ret;
++    return fn_800591C8(charNo, seNo, voiceFlag);
+@@ -1432,3 +1455,14 @@
+-// Emits warning particles around the model and records model and height data for animation.
+-static inline s16 EffectWarnCreate(HU3D_MODELID modelId, float posX, float posY, float posZ,
+-                                   float scale, float ofsY, EFFECTPARAM *param)
++/* The two file-local, side-effect-only members of this file's Effect*Create
++ * family. Unlike EffectDustCreate / EffectHitCreate / EffectSmokeCreate
++ * above -- each of which forwards the single id EffectCreate produced --
++ * these two run a per-camera loop and have no single id to hand back: the
++ * decompiled source types them s16, yet every path (including the bare
++ * early return taken when EffectCreate reports -1) falls off the end
++ * without a value, which is undefined behaviour on the host the moment a
++ * caller reads it. Both are static to this file and all four call sites in
++ * it -- UpdateCharAnim's two warn cases and its bird case, plus
++ * CharEffectWarnCreate at the bottom of the file -- discard the result, so
++ * typing them as what they actually are removes the undefined behaviour
++ * without touching a single caller. The bare early return inside keeps its
++ * original meaning exactly: give up on the remaining cameras. */
++static inline void EffectWarnCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, float ofsY, EFFECTPARAM *param)
+@@ -1471,3 +1505,1 @@
+-// Emits orbiting bird particles and records which character and head-height offset they follow.
+-static s16 EffectBirdCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale,
+-                            s16 charNo, float ofsY, EFFECTPARAM *param)
++static void EffectBirdCreate(HU3D_MODELID modelId, float posX, float posY, float posZ, float scale, s16 charNo, float ofsY, EFFECTPARAM *param)
+@@ -1816,0 +1849,4 @@
++    if (!data) {
++        workP->motNoTbl[motNo] = -1;
++        return -1;
++    }
+@@ -1817,0 +1854,5 @@
++    if (workP->motId[motNo] < 0) {
++        workP->motNoTbl[motNo] = -1;
++        HuMemDirectFree(data);
++        return -1;
++    }
+@@ -1842,0 +1884,3 @@
++    if (motId >= 384) {
++        return;
++    }
+@@ -1848,2 +1892,4 @@
+-    workP->motId[i] = -1;
+-    fn_8002C624(motId);
++    if (i < 32 && fn_8002C624(motId)) {
++        workP->motId[i] = -1;
++        workP->motNoTbl[i] = -1;
++    }
+@@ -1899,0 +1946,5 @@
++        /* A playing motion cannot be released while the model still references it. */
++        if(workP->modelId != -1) {
++            fn_800262D0(workP->modelId);
++        }
++        workP->modelId = -1;
+@@ -1907,4 +1957,0 @@
+-        if(workP->modelId != -1) {
+-            fn_800262D0(workP->modelId);
+-        }
+-        workP->modelId = -1;
+@@ -1953,1 +2000,3 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
++    if (workP->modelId < 0) {
++        return;
++    }
+@@ -2099,1 +2148,3 @@
+-    HU3D_MOTION *motP = &lbl_802624B8[motId];
++    if (workP->modelId < 0) {
++        return;
++    }
+@@ -2667,1 +2718,7 @@
+-// Character and NPC controllers use this flag to suppress or restore their sound and effect cues.
++static int NpcDustIndex(int id)
++{
++    int slot = id - CHAR_NPC_NO_BASE;
++    return (unsigned)slot < CHAR_NPC_MAX ? slot : -1;
++}
++
++/* Character and NPC controllers can suppress or restore their effects. */
+@@ -2670,4 +2727,3 @@
+-    CHARWORK *workP = &CharWork[charNo];
+-    if(charNo >= 14) {
+-        if(!fxFlag) {
+-            dustFlags[charNo] |= CHAR_ATTR_FX_OFF;
++    if ((unsigned)charNo < sizeof(CharWork) / sizeof(CharWork[0])) {
++        if (!fxFlag) {
++            CharWork[charNo].attr |= CHAR_ATTR_FX_OFF;
+@@ -2675,3 +2731,2 @@
+-            dustFlags[charNo] &= ~CHAR_ATTR_FX_OFF;
+-        }
+-        return;
++            CharWork[charNo].attr &= ~CHAR_ATTR_FX_OFF;
++        }
+@@ -2679,2 +2734,6 @@
+-        if(!fxFlag) {
+-            workP->attr |= CHAR_ATTR_FX_OFF;
++        int slot = NpcDustIndex(charNo);
++        if (slot < 0) {
++            return;
++        }
++        if (!fxFlag) {
++            dustFlags[slot] |= CHAR_ATTR_FX_OFF;
+@@ -2682,1 +2741,1 @@
+-            workP->attr &= ~CHAR_ATTR_FX_OFF;
++            dustFlags[slot] &= ~CHAR_ATTR_FX_OFF;
+@@ -2690,3 +2749,3 @@
+-    CHARWORK *workP = &CharWork[charNo];
+-    s16 i;
+-    if(charNo >= 14) {
++    CHARWORK *workP;
++    s16 i;
++    if ((unsigned)charNo >= sizeof(CharWork) / sizeof(CharWork[0])) {
+@@ -2694,0 +2754,1 @@
++    workP = &CharWork[charNo];
+@@ -2720,1 +2780,12 @@
+-// Starts motion-timed dust and sound effects for an NPC or character.
++/* Declared s32 in game/charman.h, but the child-process-creation failure
++ * path was a bare valueless return and the success path fell off the end
++ * of the function entirely -- so the forwarding wrapper right below it
++ * (CharNpcDustVoiceOffSet) was passing an undefined value straight out to
++ * its own caller. The value this was always meant to report is the child
++ * process it just created, 0 when it could not be created, so that is what
++ * it reports now; the success path's own work is untouched. The added
++ * allocation guard is not a behaviour change either: without it a failed
++ * HuMemDirectMallocNum walks directly into the next line's field store and
++ * dereferences NULL, so the guard can only fire where the original already
++ * crashed -- and it reaps the orphaned child process the original would
++ * have leaked on the way down. */
+@@ -2722,0 +2794,3 @@
++    if ((unsigned)modelId >= 512 || (unsigned)motId >= 384) {
++        return 0;
++    }
+@@ -2726,1 +2800,1 @@
+-        return;
++        return 0;
+@@ -2728,0 +2803,4 @@
++        if(!work) {
++            HuPrcKill(process);
++            return 0;
++        }
+@@ -2735,0 +2814,1 @@
++    return (s32)(uintptr_t)process;
+@@ -2742,2 +2821,1 @@
+-    fn_8005E128(modelId, motId, type, -1);
+-    return ret;
++    return fn_8005E128(modelId, motId, type, -1);
+@@ -2783,0 +2862,32 @@
++/* Each voice needs two cue frames. Some tables cover only four actors. */
++static void NpcStepPlay(int slot, int time, const s8 *frames, unsigned frameCount,
++                        const u16 *sounds, unsigned soundCount)
++{
++    if ((unsigned)slot >= frameCount / 2 || (unsigned)slot >= soundCount) {
++        return;
++    }
++    if (frames[slot * 2] == time * 2 || frames[slot * 2 + 1] == time * 2) {
++        HuAudFXPlay(sounds[slot]);
++    }
++}
++
++#define NPC_STEP(slot, time, frames, sounds) \
++    NpcStepPlay(slot, time, frames, sizeof(frames) / sizeof((frames)[0]), \
++                sounds, sizeof(sounds) / sizeof((sounds)[0]))
++
++static void NpcStepDust(HU3D_MODELID modelId, int slot, int time, int period, int speed)
++{
++    HU3D_MODEL *modelP = &lbl_802C01C8[modelId];
++    Vec pos;
++    if ((time & (period - 1)) != 0 || (slot >= 0 && (dustFlags[slot] & CHAR_ATTR_FX_OFF))) {
++        return;
++    }
++    dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*speed;
++    dustEffParam.vel.y = speed/2 + (0.1*frandmod(10));
++    dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*speed;
++    pos.x = modelP->pos.x+(frandmod(50)-25);
++    pos.y = modelP->pos.y;
++    pos.z = modelP->pos.z+(frandmod(50)-25);
++    EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10)+30, &dustEffParam);
++}
++
+@@ -2791,2 +2901,2 @@
+-    s16 npcNo = work->npcNo-15;
+-    Vec pos;
++    /* Unvoiced dust still animates, but has no NPC flag or sound-table entry. */
++    int npcNo = NpcDustIndex(work->npcNo);
+@@ -2805,20 +2915,2 @@
+-                if((time & (16 - 1)) == 0) {
+-                    if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+-                        dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*2;
+-                        dustEffParam.vel.y = 1+(0.1*frandmod(10));
+-                        dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*2;
+-                        pos.x = modelP->pos.x+(frandmod(50)-25);
+-                        pos.y = modelP->pos.y;
+-                        pos.z = modelP->pos.z+(frandmod(50)-25);
+-                        EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10) + 30,
+-                                         &dustEffParam);
+-                    }
+-                }
+-                if(work->npcNo != -1) {
+-                    for(i=0; i<2; i++) {
+-                        if(npcSeTimeTbl[(npcNo*2)+i] == (time*2)) {
+-                            HuAudFXPlay(npcSeTbl[npcNo]);
+-                            break;
+-                        }
+-                    }
+-                }
++                NpcStepDust(modelId, npcNo, time, 16, 2);
++                NPC_STEP(npcNo, time, npcSeTimeTbl, npcSeTbl);
+@@ -2828,20 +2920,2 @@
+-                if((time & (4 - 1)) == 0) {
+-                    if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+-                        dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*4;
+-                        dustEffParam.vel.y = 2+(0.1*frandmod(10));
+-                        dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*4;
+-                        pos.x = modelP->pos.x+(frandmod(50)-25);
+-                        pos.y = modelP->pos.y;
+-                        pos.z = modelP->pos.z+(frandmod(50)-25);
+-                        EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10) + 30,
+-                                         &dustEffParam);
+-                    }
+-                }
+-                if(work->npcNo != -1) {
+-                    for(i=0; i<2; i++) {
+-                        if(npcSeTimeTbl[(npcNo*2)+i] == (time*2)) {
+-                            HuAudFXPlay(npcSeTbl2[npcNo]);
+-                            break;
+-                        }
+-                    }
+-                }
++                NpcStepDust(modelId, npcNo, time, 4, 4);
++                NPC_STEP(npcNo, time, npcSeTimeTbl, npcSeTbl2);
+@@ -2851,21 +2925,2 @@
+-                if(npcNo == -1) {
+-                    continue;
+-                }
+-                if((time & (32 - 1)) == 0) {
+-                    if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+-                        dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*2;
+-                        dustEffParam.vel.y = 1+(0.1*frandmod(10));
+-                        dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*2;
+-                        pos.x = modelP->pos.x+(frandmod(50)-25);
+-                        pos.y = modelP->pos.y;
+-                        pos.z = modelP->pos.z+(frandmod(50)-25);
+-                        EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10) + 30,
+-                                         &dustEffParam);
+-                    }
+-                }
+-                for(i=0; i<2; i++) {
+-                    if(npcSeTimeTbl2[(npcNo*2)+i] == (time*2)) {
+-                        HuAudFXPlay(npcSeTbl3[npcNo]);
+-                        break;
+-                    }
+-                }
++                NpcStepDust(modelId, npcNo, time, 32, 2);
++                NPC_STEP(npcNo, time, npcSeTimeTbl2, npcSeTbl3);
+@@ -2875,21 +2930,2 @@
+-                if(npcNo == -1) {
+-                    continue;
+-                }
+-                if((time & (4 - 1)) == 0) {
+-                    if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+-                        dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*2;
+-                        dustEffParam.vel.y = 1+(0.1*frandmod(10));
+-                        dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*2;
+-                        pos.x = modelP->pos.x+(frandmod(50)-25);
+-                        pos.y = modelP->pos.y;
+-                        pos.z = modelP->pos.z+(frandmod(50)-25);
+-                        EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10) + 30,
+-                                         &dustEffParam);
+-                    }
+-                }
+-                for(i=0; i<2; i++) {
+-                    if(npcSeTimeTbl3[(npcNo*2)+i] == (time*2)) {
+-                        HuAudFXPlay(npcSeTbl4[npcNo]);
+-                        break;
+-                    }
+-                }
++                NpcStepDust(modelId, npcNo, time, 4, 2);
++                NPC_STEP(npcNo, time, npcSeTimeTbl3, npcSeTbl4);
+@@ -2899,21 +2935,2 @@
+-                if(npcNo == -1) {
+-                    continue;
+-                }
+-                if((time & (8 - 1)) == 0) {
+-                    if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+-                        dustEffParam.vel.x = -sin(M_PI*modelP->rot.y/180.0)*2;
+-                        dustEffParam.vel.y = 1+(0.1*frandmod(10));
+-                        dustEffParam.vel.z = -cos(M_PI*modelP->rot.y/180.0)*2;
+-                        pos.x = modelP->pos.x+(frandmod(50)-25);
+-                        pos.y = modelP->pos.y;
+-                        pos.z = modelP->pos.z+(frandmod(50)-25);
+-                        EffectDustCreate(modelId, pos.x, pos.y, pos.z, frandmod(10) + 30,
+-                                         &dustEffParam);
+-                    }
+-                }
+-                for(i=0; i<2; i++) {
+-                    if(npcSeTimeTbl4[(npcNo*2)+i] == (time*2)) {
+-                        HuAudFXPlay(npcSeTbl5[npcNo]);
+-                        break;
+-                    }
+-                }
++                NpcStepDust(modelId, npcNo, time, 8, 2);
++                NPC_STEP(npcNo, time, npcSeTimeTbl4, npcSeTbl5);
+@@ -2926,1 +2943,1 @@
+-                if(!(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
++                if (npcNo < 0 || !(dustFlags[npcNo] & CHAR_ATTR_FX_OFF)) {
+@@ -2947,1 +2964,1 @@
+-                    if(npcNo != -1) {
++                    if (npcNo >= 0) {
+@@ -2954,0 +2972,1 @@
++#undef NPC_STEP
+@@ -2962,2 +2980,7 @@
+-// Selects the character's footstep sound and spatial playback when UpdateCharAnim reaches a step;
+-// its configured-volume/pan path returns an unassigned s16.
++/* Third instance of the same shape in this file: the local it returns on
++ * one path is declared and returned but never assigned, and the muted
++ * early-out at the top was a bare valueless return. Both now hand back the
++ * value that path already had -- the helper call's own handle, and the -1
++ * that this function's other muted early-out (in the 0x8000 branch below)
++ * already returns for exactly the same condition. Every call site in the
++ * file discards the result. */
+@@ -2968,1 +2990,0 @@
+-    s16 ret;
+@@ -2970,1 +2992,1 @@
+-        return;
++        return -1;
+@@ -2985,2 +3007,1 @@
+-            fn_800591C8(charNo, seId, voiceFlag);
+-            return ret;
++            return fn_800591C8(charNo, seId, voiceFlag);
+@@ -3254,1 +3275,7 @@
+-    s16 motNo;
++    /* MP6_NATIVE_PORT: the motId search below breaks on the first match and
++     * leaves motNo untouched when there is none, so the switch dispatched on
++     * an indeterminate stack slot (-Werror=sometimes-uninitialized). -1 is
++     * the fail-closed default: every case label is a CHAR_MOTNO(...) value
++     * and none is negative, so a no-match now plays no win/lose voice
++     * instead of jumping on whatever the slot happened to hold. */
++    s16 motNo = -1;
+@@ -3513,0 +3541,52 @@
++
++/* Port addition (include/mp6_minigame.h): the motion each player's
++ * character model plays as a minigame ends, beside MgSeq's winners, as one
++ * `mg.result` event for tools/minigame_result_sweep.py. */
++#include "game/gamework.h"
++#include "mp6_events.h"
++#include "mp6_minigame.h"
++#include <stdio.h>
++
++/* The character motion file the model plays (or shifts to), -1 without a
++ * model, or 1000 + the motion ID for a motion charman did not load. */
++static s32 mp6_char_motion_now(s16 charNo)
++{
++    CHARWORK *workP;
++    HU3D_MOTIONID motId;
++    s32 i;
++
++    if (charNo < 0 || charNo >= CHARNO_MAX || CharWork[charNo].modelId == HU3D_MODELID_NONE) {
++        return -1;
++    }
++    workP = &CharWork[charNo];
++    motId = Hu3DData[workP->modelId].motIdShift;
++    if (motId == HU3D_MOTIONID_NONE) {
++        motId = Hu3DData[workP->modelId].motId;
++    }
++    for (i = 0; i < CHAR_MOT_MAX; i++) {
++        if (motId != HU3D_MOTIONID_NONE && workP->motId[i] == motId && workP->motNoTbl[i] >= 0) {
++            return workP->motNoTbl[i];
++        }
++    }
++    return 1000 + motId;
++}
++
++void mp6_mg_result_report(BOOL decided, const s16 *winnerCharNo)
++{
++    char text[128];
++    s32 i, len = 0;
++
++    len += sprintf(text + len, "w=");
++    for (i = 0; i < 4; i++) {
++        len += sprintf(text + len, "%s%d", i ? "," : "", decided ? winnerCharNo[i] : -2);
++    }
++    len += sprintf(text + len, " c=");
++    for (i = 0; i < 4; i++) {
++        len += sprintf(text + len, "%s%d", i ? "," : "", GwPlayerConf[i].charNo);
++    }
++    len += sprintf(text + len, " m=");
++    for (i = 0; i < 4; i++) {
++        len += sprintf(text + len, "%s%d", i ? "," : "", mp6_char_motion_now(GwPlayerConf[i].charNo));
++    }
++    mp6_event_post("mg.result", (long)omcurovl, text);
++}

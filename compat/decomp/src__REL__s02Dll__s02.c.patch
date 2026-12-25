@@ -1,0 +1,22 @@
+--- a/src/REL/s02Dll/s02.c
++++ b/src/REL/s02Dll/s02.c
+@@ -8,0 +9 @@
++#include "mp6_rt_scene.h"
+@@ -459,0 +461,2 @@
++    /* The route completion burst is fixed to the center of the screen. */
++    mp6_rt_scene_mark_ui(mbObjModelIDGet(modelId), TRUE);
+@@ -494,0 +498,3 @@
++    if (id == MASU_NULL) {
++        return;
++    }
+@@ -499,0 +506,2 @@
++    } else {
++        return;
+@@ -502,0 +511,3 @@
++    if (targetMasu == MASU_NULL) {
++        return;
++    }
+@@ -875,0 +887,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

@@ -18,16 +18,14 @@ read-only decomp -> local adapted game/board source
 ```
 
 Native code is grouped by subsystem: `src/gx/` (rendering, presentation and UI),
-`src/audio/`, `src/hsf/`, `src/dvd/`, `src/os/` (scheduler, heaps and saves),
+`src/audio/`, `src/hsf/`, `src/dvd/`, `src/os/` (scheduler, heaps and saves), `src/mods/`, `src/diag/`,
 and `src/host/` (Windows/Android OS calls). See [Code map](CODE_MAP.md).
 
 Boards run the recovered minigame flow (`board/mgcall.c`): roulette, battle,
 duel, Donkey Kong and Bowser calls, instructions (`instdll`), the minigame
-module, then results (`resultdll`) and the board's reload. A minigame whose
-module is not recovered yet is the only stand-in: `src/os/overlay_fallback.c`
-ends it at once with nobody scoring and returns one step, so results, the
-turn save and the board continue unchanged. Mini-Game mode uses the same
-fallback but unwinds to its menu.
+module, then results (`resultdll`) and the board's reload. Every overlay the
+game calls is compiled natively; nothing is stubbed. An overlay id with no
+native build stops the game with a `[FATAL] OSLink` line naming it.
 
 Aurora is vendored in `third_party/aurora/`: the pinned upstream commit with
 the port's renderer changes in place, one source for PC, Android and web
@@ -40,6 +38,11 @@ beside the executable. It is adapted from partyboard; see
 [UI provenance](PARTYBOARD_PROVENANCE.md). Automated runs bypass user config
 unless explicitly put in launcher mode. See [Testing](TESTING.md) and
 [Settings](SETTINGS.md).
+
+The settings document owns input and presents a separate native book at
+window resolution. The renderer composites it after scene effects, including
+the final closing frames after input has returned to the game. See the
+[menu lifecycle and frame-order rules](SETTINGS.md#animation-and-frame-order).
 
 ## The memory model (low 4GB everywhere)
 

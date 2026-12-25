@@ -1,0 +1,5 @@
+--- a/include/REL/m677DLL/koopa_bomb_event.h
++++ b/include/REL/m677DLL/koopa_bomb_event.h
+@@ -47 +47 @@
+-    std::vector<int> pendingFrames;
++    RelVector<int> pendingFrames;

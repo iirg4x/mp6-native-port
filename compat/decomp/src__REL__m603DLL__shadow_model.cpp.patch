@@ -1,0 +1,56 @@
+--- a/src/REL/m603DLL/shadow_model.cpp
++++ b/src/REL/m603DLL/shadow_model.cpp
+@@ -7,0 +8 @@
++#include "mp6_widescreen.h"
+@@ -37,0 +39,31 @@
++    /* Widescreen: the town and its sky panel fill exactly the arc a 4:3 pane
++     * can turn through (the panel's ends are 52.29 degrees either side of the
++     * cameras, which all stand at the origin), so a wide pane sees past both
++     * ends. Stand a mirror image of the town on each end, turned so the two
++     * panels meet edge to edge. The copies always exist, so model numbering is
++     * the same at every aspect, and show when the scene is set up wide.
++     * A copy leaves out the props lying across its own mirror plane whose
++     * level faces would share a plane with their reflection and flicker: the
++     * barrel and the crate beside the players at the end, and the grass and
++     * shadow patches on the ground. The houses there stay: their walls meet
++     * the reflection at an angle, and without them the copy has a hole. */
++    static const char *const acrossMirror[2][4] = {
++        { "tarub", "kusa_c", "shadow_d" },
++        { "bigbox", "kusa_a", "shadow_b", "shadow_c" },
++    };
++    for (cameraIndex = 0; cameraIndex < 2; ++cameraIndex)
++    {
++        s16 copy = wideCopies[cameraIndex] = fn_80025D4C(model);
++        fn_80026B8C(copy, 1);
++        fn_80026808(copy, 0.0f, cameraIndex ? 104.58f : -104.58f, 0.0f);
++        fn_800268B0(copy, -1.0f, 1.0f, 1.0f);
++        fn_800269E8(copy, 1 << 23); /* a mirror image faces the other way */
++        configureShadowModelAttributes(copy);
++        fn_80026B64(copy, 0xF);
++        for (int object = 0; object < 4 && acrossMirror[cameraIndex][object]; ++object) {
++            fn_80026BF4(copy, (char *)acrossMirror[cameraIndex][object])->flags |= HSF_MATERIAL_DISPOFF;
++        }
++        if (mp6_widescreen_scale_factor() <= 1.0f) {
++            fn_800269E8(copy, 1);
++        }
++    }
+@@ -66,0 +99,2 @@
++ fn_800262D0(wideCopies[0]);
++ fn_800262D0(wideCopies[1]);
+@@ -72 +106,15 @@
+-void ShadowModelOwner::update() {}
++void ShadowModelOwner::update()
++{
++    /* PC: the copies are only for the wide full-screen shots (opening and
++     * results). The gameplay panes keep their 4:3 view, and a camera stepped
++     * back for a photo could otherwise catch a copy at its edge. */
++    if (mp6_widescreen_scale_factor() > 1.0f) {
++        for (int side = 0; side < 2; ++side) {
++            if (mp6_widescreen_camera_view_scale(0) > 1.0f) {
++                fn_80026A44(wideCopies[side], 1);
++            } else {
++                fn_800269E8(wideCopies[side], 1);
++            }
++        }
++    }
++}

@@ -1,0 +1,20 @@
+--- a/include/REL/m622DLL/scene_owner.h
++++ b/include/REL/m622DLL/scene_owner.h
+@@ -10,0 +11 @@
++    MP6_REL_ALLOCATORS
+@@ -25,0 +27,15 @@
++    /* PC, widescreen: stand-ins for what the belts carry left and right of the
++     * 4:3 frame. They are drawn only; no game object knows them. */
++    OwnedModel *wideArriving[2][4][2]; /* box, tray */
++    struct WideLeaving {
++        OwnedModel *models[5]; /* box, tray, then the coin, the bag or the glove out of the box */
++        f32 x;
++        f32 itemY;
++        u8 state; /* 0 free, 1 riding, 2 taken over this tick */
++        u8 shown; /* one bit per model */
++    } wideLeaving[4][2];
++    u8 wideLeavingBoxed[4];
++    s8 wideLeavingSlot[4];
++    void wideLeave(s32 row, f32 x);
++    void wideLeaveItem(s32 row, s32 item, s16 itemModel, f32 y, f32 scale);
++    void wideUpdate();

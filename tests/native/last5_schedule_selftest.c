@@ -4,8 +4,8 @@
 #include "game/flag.h"
 GW_SYSTEM GwSystem;
 static int last5, ceremony, telop;
-BOOL _CheckFlag(u32 flag) { return flag==FLAG_BOARD_LAST5 && last5; }
-void _SetFlag(u32 flag) { if (flag==FLAG_BOARD_LAST5) last5=1; }
+BOOL fn_8006A124(u32 flag) { return flag==3 && last5; }
+void _SetFlag(u32 flag) { if (flag==3) last5=1; }
 void mbev_Last5(void) { ceremony++; }
 void mbTelopLastTurnCreate(void) { telop++; }
 void mbSingleCall(int id,int unused) { }

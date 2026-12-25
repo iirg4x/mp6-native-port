@@ -18,10 +18,10 @@ void fn_1_AF2C(M631MotionPairNode *object, void *owner,
                HuVecF *position);
 
 M631AnimationNode *fn_1_31D8(M631AnimationQueue *owner);
-void fn_1_32C8(void *callbackData);
+void fn_1_32C8(M631AnimationNode *inputWork);
 s32 fn_1_37FC(void *callbackData);
 void fn_1_38E8(M631MotionPairNode *callback,
-               M631MotionPairNode *context, f32 distance);
+               M631MotionPairNode *context, f32 value);
 void fn_1_228C(HU3D_MODELID *models);
 M631AnimationQueue *fn_1_2E9C(void);
 void fn_1_3B44(M631ActorWork *actor);
@@ -47,7 +47,7 @@ void fn_1_AB60(void);
 void fn_1_AF94(M631MotionPairNode *object);
 M631MotionPairNode *fn_1_B004(void);
 void fn_1_B014(void);
-M631Job *fn_1_B0B8(s32 (*callback)(void *), void *data);
+void *fn_1_B0B8(s32 (*callback)(void *), void *data);
 void fn_1_B120(M631Job **job);
 void fn_1_B1AC(void);
 

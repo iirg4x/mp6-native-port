@@ -1,0 +1,4 @@
+--- a/src/REL/m681DLL/board_setup.cpp
++++ b/src/REL/m681DLL/board_setup.cpp
+@@ -3,0 +4 @@
++#include "REL/m681DLL/player_object.h"

@@ -1,0 +1,79 @@
+--- a/src/REL/mdmicdll/mic_mode.c
++++ b/src/REL/mdmicdll/mic_mode.c
+@@ -1,0 +2,2 @@
++#include "game/hsfex.h"
++#include "game/audio.h"
+@@ -11,0 +14 @@
++#include "mp6_widescreen.h"
+@@ -604 +607 @@
+-s16 fn_1_276E0(void);
++s16 fn_1_276E0(s16 unused);
+@@ -942 +945 @@
+-        if ((void *) fn_80056598((s16) lbl_80265750[playerNo].charNo) == NULL) {
++        if (fn_80056598((s16) lbl_80265750[playerNo].charNo) == 0) {
+@@ -976 +979 @@
+-        if ((void *) fn_80056598((s16) lbl_80265750[playerNo].charNo) == NULL) {
++        if (fn_80056598((s16) lbl_80265750[playerNo].charNo) == 0) {
+@@ -2225 +2228 @@
+-    s16 playerCount;
++    const s16 playerCount = 4;
+@@ -2232,7 +2234,0 @@
+-    if (lbl_1_bss_9DC.modeSelection == 0) {
+-        playerCount = 4;
+-    } else if (lbl_1_bss_9DC.modeSelection == 1) {
+-        playerCount = 4;
+-    } else if (lbl_1_bss_9DC.modeSelection == 2) {
+-        playerCount = 4;
+-    }
+@@ -2304,4 +2300,3 @@
+-    s16 count;
+-    s16 includeSelected;
+-
+-    includeSelected = 0;
++    const s16 count = 4;
++    const s16 includeSelected = lbl_1_bss_9DC.modeSelection == 0;
++
+@@ -2309,8 +2303,0 @@
+-    if (lbl_1_bss_9DC.modeSelection == 0) {
+-        count = 4;
+-        includeSelected = 1;
+-    } else if (lbl_1_bss_9DC.modeSelection == 1) {
+-        count = 4;
+-    } else if (lbl_1_bss_9DC.modeSelection == 2) {
+-        count = 4;
+-    }
+@@ -2367,2 +2354,2 @@
+-    s16 playerCount;
+-    s16 humanPlayersOnly;
++    const s16 playerCount = 4;
++    const s16 humanPlayersOnly = lbl_1_bss_9DC.modeSelection == 0;
+@@ -2371,9 +2357,0 @@
+-    humanPlayersOnly = 0;
+-    if (lbl_1_bss_9DC.modeSelection == 0) {
+-        playerCount = 4;
+-        humanPlayersOnly = 1;
+-    } else if (lbl_1_bss_9DC.modeSelection == 1) {
+-        playerCount = 4;
+-    } else if (lbl_1_bss_9DC.modeSelection == 2) {
+-        playerCount = 4;
+-    }
+@@ -2528,0 +2507,8 @@
++        if (modeNo == 0) {
++            /* Separate floor backing for the wide margins; the shadow
++             * receiver above stays native, as in Party and Solo. */
++            mp6_widescreen_floor_border_fill_dup(DATANUM(DATA_mdmic, 0), "yuka");
++        } else if (modeNo == 2) {
++            /* Continue the cloud-frame outer edges, as in Party and Solo. */
++            mp6_widescreen_extend_pillar_edge(obj->mdlId[modeNo], "pillar");
++        }
+@@ -2553,0 +2540 @@
++        mp6_widescreen_floor_border_fill_dup_kill_all();
+@@ -6859 +6846 @@
+-    memset(state, 0, 80U);
++    memset(state, 0, sizeof(*state));
+@@ -7286,0 +7274,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -7380 +7369 @@
+-s16 fn_1_276E0(void) {
++s16 fn_1_276E0(s16 unused) {

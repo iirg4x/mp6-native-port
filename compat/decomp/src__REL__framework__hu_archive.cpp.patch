@@ -1,0 +1,230 @@
+--- a/src/REL/framework/hu_archive.cpp
++++ b/src/REL/framework/hu_archive.cpp
+@@ -1,2 +1,2 @@
+-// Loads framework archive resources and resolves their public names.
+-/* Retail fixes the next assert's line; the earlier lines are unknown: 50 lines are left blank. */
++// Loads the public resources of the minigame collision archives.
++#include "REL/framework/hu_archive.h"
+@@ -4,56 +3,0 @@
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-static const char rcsid[] = "$Id: hu_archive.cpp,v 1.22 2004/09/09 12:24:38 saf Exp $";
+-
+-#include "REL/framework/hu_archive.h"
+-#undef NDEBUG
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
+-
+-// Reads a minigame archive into the model heap, then binds its tables during construction.
+@@ -60,0 +5 @@
++    : image(fn_80008DD0(dataNumber, 0x10000000, 2), fn_80009740)
+@@ -62,22 +7,4 @@
+-    fillArchiveRange((signed char *)&header, (signed char *)&allocation, 0);
+-    // Loads the archive using allocation tag 0x10000000.
+-    allocation = static_cast<ArchiveHeader *>(fn_80008DD0(dataNumber, 0x10000000, 2));
+-    relocated = false;
+-    Load(allocation, 0);
+-}
+-
+-// Archive destruction leaves the loaded model-heap allocation in place.
+-HuArchive::~HuArchive() {}
+-
+-// Called by Load to replace resource-relative pointer words with addresses in the loaded image.
+-void HuArchive::Relocate()
+-{
+-    if (resources && relocations && !relocated) {
+-        char *firstAddress = *(char **)(resources + relocations[0]);
+-        // The first pointer is treated as an offset only if it lies before the resource block.
+-        if (firstAddress < resources) {
+-            for (unsigned long index = 0; index < header.relocationCount; ++index) {
+-                char **address = (char **)(resources + relocations[index]);
+-                *address += (unsigned long)resources;
+-            }
+-            relocated = true;
++    if (image) {
++        const int bytes = fn_8000963C(dataNumber);
++        if (bytes > 0) {
++            Load(static_cast<const u8 *>(image.get()), bytes);
+@@ -88 +15,47 @@
+-// Supplies the public entry count used by indexed resource access.
++void HuArchive::Load(const u8 *image, std::size_t size)
++{
++    constexpr std::size_t headerSize = 32;
++    constexpr std::size_t entrySize = 8;
++    if (size < headerSize) {
++        return;
++    }
++
++    const std::size_t imageSize = archiveU32(image);
++    const std::size_t resourceSize = archiveU32(image + 4);
++    const std::size_t relocationCount = archiveU32(image + 8);
++    const std::size_t publicEntries = archiveU32(image + 12);
++    const std::size_t privateEntries = archiveU32(image + 16);
++    // The collision archives have no pointer fixups. Raw relocation words cannot
++    // hold host pointers and require a consumer-specific decoder.
++    if (imageSize < headerSize || imageSize > size || resourceSize > imageSize - headerSize
++        || relocationCount != 0) {
++        return;
++    }
++    const u8 *resourceStart = image + headerSize;
++    const u8 *directory = resourceStart + resourceSize;
++    const std::size_t directoryCapacity = (imageSize - headerSize - resourceSize) / entrySize;
++    if (publicEntries > directoryCapacity || privateEntries > directoryCapacity - publicEntries) {
++        return;
++    }
++    const std::size_t entryCount = publicEntries + privateEntries;
++    const u8 *nameStart = directory + entryCount * entrySize;
++    const std::size_t nameBytes = image + imageSize - nameStart;
++
++    for (std::size_t i = 0; i < entryCount; ++i) {
++        const u8 *entry = directory + i * entrySize;
++        const u32 resourceOffset = archiveU32(entry);
++        const u32 nameOffset = archiveU32(entry + 4);
++        if (resourceOffset >= resourceSize || nameOffset >= nameBytes
++            || !std::memchr(nameStart + nameOffset, 0, nameBytes - nameOffset)) {
++            entries.clear();
++            return;
++        }
++        entries.push_back({resourceOffset, nameOffset});
++    }
++
++    resources = resourceStart;
++    resourceBytes = resourceSize;
++    names = nameStart;
++    publicCount = static_cast<int>(publicEntries);
++}
++
+@@ -91 +64 @@
+-    return header.publicCount;
++    return publicCount;
+@@ -94,2 +67 @@
+-// Called for indexed access and by FindPublic; the assertion accepts index equal to the count.
+-void *HuArchive::GetPublic(int idx) const
++void *HuArchive::GetPublic(int index) const
+@@ -97,2 +69,4 @@
+-    assert(idx >=0 && idx <= GetPublicNum());
+-    return resources + publicEntries[idx].resourceOffset;
++    if (index < 0 || index >= publicCount) {
++        return nullptr;
++    }
++    return const_cast<u8 *>(resources + entries[index].resourceOffset);
+@@ -101,2 +75 @@
+-// Called during construction to bind the image's tables and relocate resources; mode is ignored.
+-int HuArchive::Load(ArchiveHeader *loadedImage, int mode)
++const char *HuArchive::GetPublicName(int index) const
+@@ -104,15 +77,2 @@
+-    fillArchiveRange((signed char *)&header, (signed char *)&allocation, 0);
+-    initialized = 1;
+-    header.imageSize = loadedImage->imageSize;
+-    header.resourceSize = loadedImage->resourceSize;
+-    header.relocationCount = loadedImage->relocationCount;
+-    header.publicCount = loadedImage->publicCount;
+-    header.privateCount = loadedImage->privateCount;
+-    header.format = loadedImage->format;
+-    header.metadata = loadedImage->metadata;
+-    unsigned long offset = 0;
+-    offset += sizeof(ArchiveHeader);
+-    // The image stores resources, relocation offsets, both entry tables, then entry names.
+-    if (header.resourceSize) {
+-        resources = (char *)loadedImage + offset;
+-        offset += header.resourceSize;
++    if (index < 0 || index >= publicCount) {
++        return nullptr;
+@@ -120,16 +80 @@
+-    if (header.relocationCount) {
+-        relocations = (unsigned long *)((char *)loadedImage + offset);
+-        offset += header.relocationCount * sizeof(unsigned long);
+-    }
+-    if (header.publicCount) {
+-        publicEntries = (ArchiveEntry *)((char *)loadedImage + offset);
+-        offset += header.publicCount * sizeof(ArchiveEntry);
+-    }
+-    if (header.privateCount) {
+-        privateEntries = (ArchiveEntry *)((char *)loadedImage + offset);
+-        offset += header.privateCount * sizeof(ArchiveEntry);
+-    }
+-    if (offset < header.imageSize) names = (char *)loadedImage + offset;
+-    image = loadedImage;
+-    Relocate();
+-    return 0;
++    return reinterpret_cast<const char *>(names + entries[index].nameOffset);
+@@ -138,2 +83 @@
+-// Supplies a public entry's name for directory inspection, or null for an out-of-range index.
+-const char *HuArchive::GetPublicName(int index) const
++ArchiveResource HuArchive::GetResource(const char *name) const
+@@ -141,2 +85,11 @@
+-    if (index < 0 || header.publicCount <= (unsigned int)index) {
+-        return 0;
++    for (int index = 0; name && index < publicCount; ++index) {
++        if (std::strcmp(GetPublicName(index), name) == 0) {
++            const std::size_t start = entries[index].resourceOffset;
++            std::size_t end = resourceBytes;
++            for (const Entry &entry : entries) {
++                if (entry.resourceOffset > start && entry.resourceOffset < end) {
++                    end = entry.resourceOffset;
++                }
++            }
++            return {resources + start, end - start};
++        }
+@@ -144 +97 @@
+-    return names + publicEntries[index].nameOffset;
++    return {};
+@@ -147 +99,0 @@
+-// Called by Get to scan public entry names and return the resource, or null when absent.
+@@ -150,7 +102 @@
+-    ArchiveEntry *entries = publicEntries;
+-    char *nameTable = names;
+-    int entryCount = header.publicCount;
+-    for (int index = 0; index < entryCount; ++index) {
+-        if (strcmp(nameTable + entries[index].nameOffset, name) == 0) return GetPublic(index);
+-    }
+-    return 0;
++    return const_cast<u8 *>(GetResource(name).data);
+@@ -159 +104,0 @@
+-// Provides named resource lookup to minigame callers using the Archive interface.

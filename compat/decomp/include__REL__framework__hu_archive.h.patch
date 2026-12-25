@@ -1,0 +1,102 @@
+--- a/include/REL/framework/hu_archive.h
++++ b/include/REL/framework/hu_archive.h
+@@ -1 +1 @@
+-// Resolves named resources in the framework's loaded archive image.
++// Resolves named resources in the framework's big-endian archive image.
+@@ -7,2 +6,0 @@
+-#include <string.h>
+-#include "REL/framework/assertion.h"
+@@ -11 +9,4 @@
+-void operator delete(void *allocation);
++inline u16 archiveU16(const u8 *bytes)
++{
++    return (u16(bytes[0]) << 8) | u16(bytes[1]);
++}
+@@ -13 +14,10 @@
+-// Common interface for minigame resource containers that look up data by name.
++inline u32 archiveU32(const u8 *bytes)
++{
++    return (u32(bytes[0]) << 24) | (u32(bytes[1]) << 16) | (u32(bytes[2]) << 8) | u32(bytes[3]);
++}
++
++struct ArchiveResource {
++    const u8 *data;
++    std::size_t size;
++};
++
+@@ -15,0 +26 @@
++    MP6_REL_ALLOCATORS
+@@ -17,0 +29 @@
++    virtual ArchiveResource GetResource(const char *name) const = 0;
+@@ -20,35 +31,0 @@
+-// Clears the archive's header and table bindings during construction and Load.
+-template<class Iterator, class Value>
+-inline void fillArchiveRange(Iterator first, Iterator last, const Value& value)
+-{
+-    for (; first != last; ++first) *first = value;
+-}
+-
+-// Four-byte format field copied from the loaded archive header.
+-struct ArchiveFormat {
+-    unsigned char bytes[4]; // Archive format bytes.
+-};
+-
+-// Additional header information retained when an archive image is loaded.
+-struct ArchiveMetadata {
+-    unsigned long words[2]; // Header metadata words.
+-};
+-
+-// Describes the consecutive resource and directory sections of an archive image.
+-struct ArchiveHeader {
+-    unsigned long imageSize; // Total image length in bytes, including the header and names.
+-    unsigned long resourceSize; // Byte length of the resource block immediately after the header.
+-    unsigned long relocationCount; // Number of pointer offsets in the relocation table.
+-    unsigned long publicCount; // Number of entries exposed by indexed and named lookup.
+-    unsigned long privateCount; // Number of entries in the second directory table.
+-    ArchiveFormat format; // Format bytes retained from the image header.
+-    ArchiveMetadata metadata; // Additional header words retained from the image.
+-};
+-
+-// Locates one resource and its name within the loaded archive's two byte blocks.
+-struct ArchiveEntry {
+-    unsigned long resourceOffset; // Byte offset from the resource block's start.
+-    unsigned long nameOffset; // Byte offset from the entry-name table's start.
+-};
+-
+-// Loads model-heap archive images and exposes their public resources to minigames.
+@@ -57,3 +34 @@
+-    HuArchive(int dataNumber);
+-    virtual ~HuArchive();
+-    void Relocate();
++    explicit HuArchive(int dataNumber);
+@@ -62 +36,0 @@
+-    int Load(ArchiveHeader *image, int mode);
+@@ -65 +39,2 @@
+-    virtual void *Get(const char *name);
++    void *Get(const char *name) override;
++    ArchiveResource GetResource(const char *name) const override;
+@@ -68,11 +43,13 @@
+-    ArchiveHeader header; // Header fields copied from the current image.
+-    char *resources; // Resource block base; null when its byte length is zero.
+-    unsigned long *relocations; // Offsets of pointer words relative to the resource block.
+-    ArchiveEntry *publicEntries; // Public lookup table; null when the public count is zero.
+-    ArchiveEntry *privateEntries; // Second directory table; null when its entry count is zero.
+-    char *names; // Trailing entry-name strings; null when no bytes follow the directory tables.
+-    unsigned long directoryState[2]; // Two words cleared by Load and unused by these methods.
+-    int initialized; // Set to one after Load clears the header and table bindings.
+-    void *image; // Image whose resource and directory blocks are currently bound.
+-    ArchiveHeader *allocation; // Model-heap buffer read during construction.
+-    bool relocated; // True after pointer fixups; Load does not reset it when binding another image.
++    struct Entry {
++        u32 resourceOffset;
++        u32 nameOffset;
++    };
++
++    void Load(const u8 *image, std::size_t size);
++
++    std::unique_ptr<void, decltype(&fn_80009740)> image;
++    const u8 *resources = nullptr;
++    const u8 *names = nullptr;
++    std::size_t resourceBytes = 0;
++    RelVector<Entry> entries;
++    int publicCount = 0;

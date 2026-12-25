@@ -5,8 +5,8 @@ build.py -- the build driver for mp6native.exe.
 There is no CMake step for the game itself: CMAKE_C_COMPILER as a "zig;cc"
 list does not survive CMake's compiler-detection bootstrap (it mis-splits
 the value). This plain Python/subprocess driver compiles every .c file to
-a .o via `zig cc`, in parallel, incrementally (skips files whose .o is
-newer than both the source and this script), then links everything into
+a .o via `zig cc`, in parallel, incrementally (a unit rebuilds when its
+command or any dependency in its depfile changes), then links everything into
 build/mp6native.exe with a fixed low image base and ASLR disabled (see
 src/os/arena.c's header comment for why).
 
@@ -32,15 +32,8 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apply_patches  # noqa: E402 -- surgical patch queue, see its own docstring
 import fetch_nod  # noqa: E402 -- pinned nod artifact verification
-import native_minigames  # noqa: E402 -- explicit complete recovered overlays
-import native_mdmini  # noqa: E402 -- recovered entrance and native data owners
-import native_mgmfree  # noqa: E402 -- recovered Mini-game Tour menu
-import native_modes  # noqa: E402 -- explicit recovered mode inventories
-import native_boards  # noqa: E402 -- explicit recovered board inventories
-import native_support  # noqa: E402 -- explicit recovered system/support inventories
-import native_inst  # noqa: E402 -- recovered minigame instruction screen
+import native_overlays  # noqa: E402 -- recovered REL overlays and their namespaces
 import host_cpus  # noqa: E402 -- MP6_CPU_EXCLUDE affinity + default job count
-import native_namespace  # noqa: E402 -- shared REL-local namespace scanner
 
 NATIVE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # .../mp6-native
 PORT_ROOT = os.path.dirname(NATIVE_ROOT)                                    # .../port
@@ -83,7 +76,7 @@ ANDROID_MSL_OVERRIDE = os.path.join(ANDROID_BUILD_DIR, "msl_override")
 ANDROID_PATCHED_INCLUDE = os.path.join(ANDROID_BUILD_DIR, "patched_include")
 ANDROID_NATIVE_MANIFEST_VERSION = 2
 ANDROID_OPTIMIZATION = {"debug": "-O0", "release": "-O2"}
-ANDROID_RELEASE_SAFETY_FLAGS = ("-fno-strict-aliasing",)
+ANDROID_RELEASE_SAFETY_FLAGS = ("-fno-strict-aliasing", "-DNDEBUG")
 # The on-device smoke layout (everything
 # under /data/local/tmp/mp6. These bake the DEVICE-side fallback paths into
 # the .so the same way MP6_DVD_FILES_ROOT below bakes this repo's absolute
@@ -143,6 +136,17 @@ def _find_ndk_libc_dir(name):
     return None
 
 DECOMP_INCLUDE = os.path.join(DECOMP, "include")
+# The decomp's SDK headers (dolphin/, musyx/) are the console originals and no
+# longer build for a PC target. compat/sdk carries the last revision that did
+# (decomp 8d1bfae: TARGET_PC integer types, AT_ADDRESS declarations) and is
+# searched first.
+SDK_INCLUDE = os.path.join(NATIVE_ROOT, "compat", "sdk")
+
+
+def _decomp_header(rel):
+    """A decomp header by include path, preferring the PC-capable SDK copy."""
+    sdk = os.path.join(SDK_INCLUDE, rel.replace("/", os.sep))
+    return sdk if os.path.isfile(sdk) else os.path.join(DECOMP_INCLUDE, rel.replace("/", os.sep))
 SHIM_INCLUDE = os.path.join(NATIVE_ROOT, "include")  # moved up here: AURORA_FLAGS (below) needs it too
 # src/host/host.h -- the OS seam interface. On BOTH flag sets (like
 # SHIM_INCLUDE) since seam consumers span both flavors: common-flavor TUs
@@ -209,78 +213,32 @@ def mp6_port_release_defines():
 # above -- see MP6_ZLIB_LIB_ITEM/MP6_ZLIB_DLL usage further down.)
 
 # ---------------------------------------------------------------------------
-# Aurora (third_party/aurora), built standalone with the project's
-# own zig toolchain into build/aurora-debug/ (a CMake+Ninja tree; NOT reused here
-# as a build system -- this driver only reads its already-built artifacts:
-# the `simple` example's own `build.ninja` link line was inspected directly
-# to get the exact archive list/order and INCLUDES/DEFINES below, since
-# that's the one already proven to open a real window and render).
-#
-# Aurora's source is vendored, already carrying every port change
-# (third_party/aurora, see its MP6_PROVENANCE.md); there is no patch series.
-# Its CMake build trees live under build/: the Debug pair below, the optimized
-# Windows tree (configure_windows) and the Android tree further down.
-# AURORA_LEGACY_CHECKOUT is the former shared, in-place-patched checkout; it is
-# only read as a cache of already-fetched third-party sources (_deps) when
-# this workspace has no Debug tree of its own yet.
+# Aurora is vendored in third_party/aurora (see its MP6_PROVENANCE.md); this
+# driver only reads the artifacts of its CMake trees under build/.
+# AURORA_LEGACY_CHECKOUT, the former shared checkout, is only read as a cache of
+# already-fetched third-party sources (_deps) while this workspace has no Debug
+# tree of its own.
 AURORA_SOURCE = os.path.join(NATIVE_ROOT, "third_party", "aurora")
 AURORA_ROOT = AURORA_SOURCE
 AURORA_INCLUDE = os.path.join(AURORA_SOURCE, "include")
+HEADLESS_MATH_SOURCES = tuple(
+    os.path.join(AURORA_SOURCE, "lib", "dolphin", "mtx", name + ".c")
+    for name in ("vec", "mtx", "mtxvec", "mtx44", "mtxstack", "quat")
+)
 AURORA_LEGACY_CHECKOUT = os.path.normpath(os.path.join(PORT_ROOT, "..", "external_refs", "repos", "aurora"))
 AURORA_BUILD = os.path.join(BUILD_DIR, "aurora-debug")
 AURORA_DEPS = os.path.join(AURORA_BUILD, "_deps")
 
 # ---------------------------------------------------------------------------
-# The RmlUi-enabled aurora build tree. The ripped partyboard launcher UI
-# (src/gx/ui/) runs on aurora's own RmlUi module (lib/rmlui/*), which
-# AURORA_ENABLE_RMLUI compiles INTO aurora_core/aurora_gx as a PUBLIC define
-# -- i.e. enabling it changes those archives' content. To keep the
-# canonical aurora/build tree byte-untouched (and canonical mp6-native
-# builds unaffected), the module is enabled in this SEPARATE tree,
-# configured with the same recipe as aurora/build plus
-# -DAURORA_ENABLE_RMLUI=ON (same source checkout and pin -- the module is
-# simply not enabled in the plain tree):
-#
-#   cmake -S third_party/aurora -B build/aurora-debug-rmlui -G Ninja
-#     -DCMAKE_BUILD_TYPE=Debug
-#     -DCMAKE_C_COMPILER/<etc>=port/toolchain/zig-cc-wrappers/...
-#     -DCMAKE_EXE_LINKER_FLAGS=-L<wrappers>/stub-libs
-#     -DAURORA_DAWN_PROVIDER=package -DAURORA_SDL3_PROVIDER=package
-#     -DAURORA_ENABLE_RMLUI=ON
-#     -DCMAKE_CXX_FLAGS="-include <NATIVE_ROOT>/include/mp6_host_section.h"
-#     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
-#   (then apply compat/aurora/deps/abseil-*.patch to
-#    build-rmlui/_deps/abseil-cpp-src)
-#   cmake --build .../build-rmlui --target aurora_core aurora_gx aurora_main
-#     aurora_vi aurora_pad aurora_si aurora_card aurora_mtx
-#
-# THE LAST TWO FLAGS ARE THE SAVESTATE CARVE-OUT and
-# are NOT optional if savestates are to work in the windowed build. Aurora,
-# RmlUi, abseil et al are consumed as STATIC ARCHIVES from this out-of-band
-# tree, so their C++ globals -- the SDL_Window*, the WebGPU device/queue/
-# surface, two sqlite3 handles, a live render-worker std::thread, the gamepad
-# map, the RmlUi context -- are merged into mp6native.exe's ordinary writable
-# sections and would otherwise be captured and restored like game state,
-# installing the CAPTURING process's driver handles into a running process.
-# HOST_STATE_SECTION_SOURCES cannot reach them (it only covers TUs build.py
-# itself compiles); the tree's own CXX flags are the only seam that can.
-#
-# CMAKE_CXX_FLAGS only, deliberately NOT CMAKE_C_FLAGS: the pragma turns C
-# tentative definitions into strong per-TU ones, which breaks the link with
-# duplicate symbols in the C dependencies (the same trap that bit the port's
-# own TUs -- see host_section_flags()). C++ has no tentative definitions, and
-# every aurora global that matters is C++.
-#
-# DISABLE_PRECOMPILE_HEADERS is required because ~190 TUs here (all of RmlUi)
-# compile with a PCH, and the pragma's effect does not survive into a
-# PCH-using TU -- verified empirically: with PCH on, aurora's own non-PCH TUs
-# were carved correctly and a windowed rewind ran its whole post-restore span,
-# but RmlUi's own statics were still restored and the process died at exit in
-# Rml::PluginRegistry::NotifyShutdown walking a std::vector full of the
-# capturing process's heap pointers. With PCH off, that crash is gone.
-#
-# The WINDOWED link + its runtime DLLs consume THIS tree; --headless keeps
-# consuming aurora/build (its zlib import lib/DLL) byte-for-byte as before.
+# The windowed build links the RmlUi-enabled tree (setup/lib/step_aurora.py has
+# the recipe). That tree must be configured with
+# CMAKE_CXX_FLAGS="-include include/mp6_host_section.h" and precompiled headers
+# off: Aurora, RmlUi and abseil are static archives, so without the carve-out a
+# savestate would capture and restore their globals (window, WebGPU device,
+# render thread, RmlUi context) like game state. C++ only, because the pragma
+# turns C tentative definitions into duplicate symbols; PCH off, because the
+# pragma does not reach PCH-using TUs (RmlUi's statics were restored and the
+# process died at exit).
 AURORA_BUILD_RMLUI = os.path.join(BUILD_DIR, "aurora-debug-rmlui")
 AURORA_DEPS_RMLUI = os.path.join(AURORA_BUILD_RMLUI, "_deps")
 
@@ -293,10 +251,24 @@ def main_checkout_root():
                                  "--git-common-dir"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
-    path = common.stdout.strip()
+    path = native_path(common.stdout.strip())
     if common.returncode != 0 or os.path.basename(path) != ".git":
         return None
     return os.path.dirname(path)
+
+
+def native_path(path):
+    """MSYS2 git (devkitPro's is first on PATH here) prints POSIX paths such as
+    /home/... that Windows Python would read as C:\\home\\...; cygpath maps them."""
+    if os.name == "nt" and path.startswith("/"):
+        try:
+            converted = subprocess.run(["cygpath", "-w", path], capture_output=True, text=True,
+                                       timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            converted = ""
+        if converted:
+            return converted
+    return path
 
 
 def aurora_deps_cache(android=False):
@@ -477,11 +449,6 @@ AURORA_LINK_ITEMS = [
     "-ldbghelp",
     "-lsecur32",
     "_deps/zstd-build/lib/libzstd.a",
-    "-lwbemuuid",
-    # Aurora's CMake recipe includes MSVC's comsuppw library. Zig's MinGW
-    # comutil.h/comdef.h implement the used _bstr_t/COM error helpers inline;
-    # their real system calls resolve through oleaut32 below. No empty
-    # comsuppw stub archive is needed (or supplied) for this target.
     "-lntdll",
     "-lDXGI",
     "extern/libimgui.a",
@@ -510,67 +477,18 @@ AURORA_RUNTIME_DLLS = [
     os.path.join(AURORA_DEPS_RMLUI, "sdl3_prebuilt-src", "bin", "SDL3.dll"),
     os.path.join(AURORA_DEPS_RMLUI, "png-build", "libpng16d.dll"),
     os.path.join(AURORA_DEPS_RMLUI, "zlib-build", "libzlib1.dll"),
-    # nod runtime for the launcher's disc-image
-    # import (content_import.cpp links the import lib; the DLL is the
-    # official prebuilt package fetched by tools/fetch_nod.py). NOD_WIN_DLL
-    # is defined above -- inlined here to keep this list a plain constant.
+    # nod runtime for the launcher's disc-image import (tools/fetch_nod.py).
     os.path.join(PORT_ROOT, "toolchain", "nod", "windows-x86_64", "bin", "nod.dll"),
 ]
 # ---------------------------------------------------------------------------
-# aurora for Android -- the same
-# consumption model as Windows (aurora is built in its OWN CMake tree; this
-# driver only reads the already-built artifacts), pointed at the
-# build-android/ sibling of the Windows build/ tree:
-#
-#   cmake -S third_party/aurora -B build/android-aurora-plain -G Ninja
-#     -DCMAKE_BUILD_TYPE=RelWithDebInfo
-#     -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake
-#     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
-#     -DAURORA_DAWN_PROVIDER=package        (prebuilt dawn-android-aarch64 --
-#                                            the pin's own provider table has
-#                                            an android row, no from-source
-#                                            Dawn build needed)
-#     -DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=shared
-#     -DBUILD_SHARED_LIBS=OFF -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
-#   cmake --build .../build-android --target
-#     aurora_core aurora_gx aurora_vi aurora_pad aurora_si aurora_card
-#     aurora_mtx SDL3-shared
-#
-# SDL3 is STATIC inside libmp6game.so (AURORA_SDL3_LINKAGE=static) because
-# aurora's own android path requires it: lib/window.cpp's SurfaceLock calls
-# SDL-INTERNAL Android_Lock/UnlockActivityMutex, which no shared libSDL3.so
-# exports (hidden symbols; verified with llvm-nm -D) -- static linking into
-# the same .so is the only shape that resolves them, and it is exactly the
-# single-.so shape the MP4 port ships. The JNI consequence: SDL3's
-# RegisterNatives-based JNI_OnLoad lives inside the LOW-loaded game image,
-# so the APK bootstrap (src/android/mp6shell.c, libmain.so) chain-calls
-# it after android_dlopen_ext -- see that file's header for the full story.
-# Dawn/aurora/fmt/etc are static archives exactly like the Windows exe.
-AURORA_BUILD_ANDROID = os.path.join(BUILD_DIR, "android-aurora-plain")
-AURORA_DEPS_ANDROID = os.path.join(AURORA_BUILD_ANDROID, "_deps")
+# Android links Aurora's static archives into libmp6game.so. SDL3 is static
+# there too: Aurora's Android window code calls SDL-internal
+# Android_Lock/UnlockActivityMutex, which no shared libSDL3.so exports. So SDL's
+# JNI_OnLoad lives in the game image and libmain.so (src/android/mp6shell.c)
+# chain-calls it after android_dlopen_ext.
 ANDROID_AURORA_OUT_DIR = os.path.join(ANDROID_BUILD_DIR, "aurora")  # libmp6game.so + libmain.so
 
-# ---------------------------------------------------------------------------
-# the RmlUi-ENABLED android aurora tree -- the
-# exact same tree-split made earlier for Windows (AURORA_BUILD_RMLUI beside
-# AURORA_BUILD): AURORA_ENABLE_RMLUI is a PUBLIC define that changes the
-# aurora_core/aurora_gx archive CONTENT, so the android windowed row now
-# consumes this sibling tree wholesale (mixing archives across trees would
-# be an ODR hazard) while build-android stays byte-untouched for future
-# re-runs. Same recipe + the one flag:
-#
-#   cmake -S third_party/aurora -B build/android-aurora -G Ninja  (tools/build_android_aurora.py)
-#     -DCMAKE_BUILD_TYPE=RelWithDebInfo
-#     -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake
-#     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
-#     -DAURORA_DAWN_PROVIDER=package
-#     -DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=static
-#     -DBUILD_SHARED_LIBS=OFF -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
-#     -DAURORA_ENABLE_RMLUI=ON
-#   cmake --build .../build-android-rmlui --target
-#     aurora_core aurora_gx aurora_vi aurora_pad aurora_si aurora_card aurora_mtx
-#   (rmlui/rmlui_backends/freetype build as aurora_core dependencies; the
-#    ninja target names differ from the CMake ones, so they are not listed.)
+# The Android Aurora tree, RmlUi enabled (tools/build_android_aurora.py).
 AURORA_BUILD_ANDROID_RMLUI = os.path.join(BUILD_DIR, "android-aurora")
 AURORA_DEPS_ANDROID_RMLUI = os.path.join(AURORA_BUILD_ANDROID_RMLUI, "_deps")
 
@@ -587,9 +505,7 @@ AURORA_DEPS_ANDROID_RMLUI = os.path.join(AURORA_BUILD_ANDROID_RMLUI, "_deps")
 NOD_DIR = os.path.join(PORT_ROOT, "toolchain", "nod")
 NOD_INCLUDE = os.path.join(NOD_DIR, "include")
 NOD_WIN_LIB = os.path.join(NOD_DIR, "windows-x86_64", "lib", "nod.lib")
-NOD_WIN_DLL = os.path.join(NOD_DIR, "windows-x86_64", "bin", "nod.dll")
 NOD_ANDROID_LIB = os.path.join(NOD_DIR, "android-aarch64", "libnod.a")
-NOD_RECIPE_HINT = "run `python tools/fetch_nod.py`"
 
 
 def android_aurora_flags():
@@ -699,15 +615,8 @@ def _require_aurora_artifact_stamp(profile, items):
     if problems:
         raise RuntimeError("; ".join(problems))
 
-# Pre-generated .inc data blobs (font bitmaps, decode tables, splash-screen
-# packed sprites, ...) #include-d directly by several game/*.c and
-# REL/bootDll/data.c files. These are the decomp's OWN build-tool output
-# (asset conversion, not hand-written source), generated from the user's
-# disc rather than checked in. The override allows DTK output to live in
-# the Port build area without writing into the decomp checkout.
-DECOMP_INC_DATA = setup_common._workspace_path_override(
-    "MP6_DECOMP_INC_DATA", os.path.join(DECOMP, "build", "GP6E01", "include")
-)
+# Disc graphics are resolved at runtime by src/dvd/disc_art.c. Never put
+# the split disc data directory on the compiler include path.
 PATCHED_INCLUDE = os.path.join(BUILD_DIR, "patched_include")
 MSL_OVERRIDE = os.path.join(BUILD_DIR, "msl_override")
 
@@ -816,8 +725,13 @@ def patch_msl_override(dst_dir=None, find_real=None, libc_desc="zig's bundled li
         real_posix = humath_real.replace("\\", "/")
         patched, n = re.subn(r'#include\s+"math\.h"', f'#include "{real_posix}"', real_text, count=1)
         if n != 1:
-            print(f"[WARN] patch_msl_override: expected exactly 1 '#include \"math.h\"' in "
-                  f"include/humath.h, found {n} -- decomp header may have changed upstream")
+            # The decomp's humath.h relies on its own math.h being included
+            # first; here the system one stands in for it.
+            patched, n = re.subn(r'(#include\s+"dolphin/mtx\.h")', f'#include "{real_posix}"\n' + r'\1', real_text, count=1)
+        if n != 1:
+            print("[WARN] patch_msl_override: no include to anchor the system math.h on in include/humath.h")
+        # FloatAbs is MWCC inline assembly (one fabs instruction).
+        patched = re.sub(r'asm\s*\{\s*fabs\s+x\s*,\s*x\s*\}', 'x = __builtin_fabsf(x);', patched)
         header_note = (
             "/* MP6 native port: shadow of include/humath.h -- itself living in "
             "include/ (top-level), same as the real include/math.h it does "
@@ -861,28 +775,6 @@ def patch_msl_override(dst_dir=None, find_real=None, libc_desc="zig's bundled li
 # regenerated fresh from it on every build (can't silently go stale).
 AT_ADDRESS_PATCH_FILES = ["dolphin/os.h", "dolphin/os/OSExec.h"]
 _AT_ADDRESS_RE = re.compile(r"^(.*\S)[ \t]+AT_ADDRESS\([^()]*\)([ \t]*;.*)$", re.MULTILINE)
-
-# include/game/msm.h and the UNRELATED top-level include/msm.h both guard
-# themselves with `#ifndef MSM_H` / `#define MSM_H` -- apparently by
-# coincidence, not design. Tried decoupling them (rename one's guard so
-# both get fully processed regardless of order) and that made things
-# WORSE: the two headers turn out to declare ~30 of the SAME functions
-# (msmSeGetIndexPtr, msmMusSetMasterVolume, ...) with subtly different,
-# incompatible parameter/return types (game/msm.h's own game/msm_data.h
-# has its OWN independent `MSM_SE` struct, distinct from top-level msm.h's
-# `MSMSE`) -- decoupling surfaces a pile of "conflicting types for ..."
-# errors that the original, never-both-visible-at-once guard collision
-# was accidentally (or deliberately) hiding. So: LEAVE the shared guard
-# alone, letting whichever header a given TU reaches first keep winning
-# (matching what real compilation always did) -- and patch over the only
-# 2 gaps that leaves in the slice's actual call sites (both verified via
-# `grep -rl` to have exactly one user each, so the fix is precisely
-# targeted, not a blanket alias): MSMSE (src/REL/selmenuDll/selmenu.c
-# needs the top-level name; only game/msm.h's MSM_SE is ever visible to
-# it) and MSM_STREAMNO_NONE (src/game/audio.c needs it; only defined in
-# the top-level header, never reached from audio.c's side of the guard
-# race). See include/dolphin_compat.h.
-GUARD_RENAME_PATCH_FILES = []
 
 # Two structs decomp's own headers size
 # SMALLER than external_refs/repos/aurora's real, always-compiled-with-
@@ -981,14 +873,14 @@ HEADER_CONTENT_PATCHES = [
     (
         "game/hu3d.h",
         re.compile(
-            r"(HU3D_ANIMID Hu3DAnimCreate\(void \*dataP, HU3D_MODELID modelId, char \*bmpName\);\n)"
+            r"(HU3D_ANIMID fn_80030B2C\(void \*dataP, HU3D_MODELID modelId, char \*bmpName\);\n)"
         ),
         r"\1s32 Hu3DAnimSet(HU3D_MODEL *modelP, HSF_ATTRIBUTE *attrP, s16 texSlotNo);\n",
         "Hu3DAnimSet: expose the cross-TU texture-animation helper with its exact host ABI",
     ),
     (
         "game/object.h",
-        re.compile(r"(BOOL omCameraViewCheck\(u32 cameraBit\);\n)"),
+        re.compile(r"(BOOL fn_8003EB94\(u32 cameraBit\);\n)"),
         r"\1s16 omPadErrChk(s16 padNo);\n",
         "omPadErrChk: expose the cross-TU controller-status helper with its exact host ABI",
     ),
@@ -1078,7 +970,7 @@ def patch_abi_struct_headers(dst_root=None, extra_patches=()):
             order.append(rel)
         by_rel[rel].append((pattern, replacement, desc))
     for rel in order:
-        src = os.path.join(DECOMP_INCLUDE, rel.replace("/", os.sep))
+        src = _decomp_header(rel)
         dst = os.path.join(dst_root, rel.replace("/", os.sep))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(src, "r", encoding="utf-8", errors="replace") as f:
@@ -1106,7 +998,7 @@ def patch_headers(dst_root=None):
     if dst_root is None:
         dst_root = PATCHED_INCLUDE
     for rel in AT_ADDRESS_PATCH_FILES:
-        src = os.path.join(DECOMP_INCLUDE, rel.replace("/", os.sep))
+        src = _decomp_header(rel)
         dst = os.path.join(dst_root, rel.replace("/", os.sep))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(src, "r", encoding="utf-8", errors="replace") as f:
@@ -1121,24 +1013,6 @@ def patch_headers(dst_root=None):
             "patch_headers()/AT_ADDRESS_PATCH_FILES for why). Regenerated from the real "
             "external_refs/repos/marioparty6/include/" + rel + " on every build -- do not "
             "hand-edit. */\n"
-        )
-        _write_if_changed(dst, header_note + patched)
-
-    for rel, old_guard, new_guard in GUARD_RENAME_PATCH_FILES:
-        src = os.path.join(DECOMP_INCLUDE, rel.replace("/", os.sep))
-        dst = os.path.join(dst_root, rel.replace("/", os.sep))
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(src, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        patched, n = re.subn(r"\b" + re.escape(old_guard) + r"\b", new_guard, text)
-        if n < 2:
-            print(f"[WARN] patch_headers: expected >=2 occurrences of guard {old_guard} in {rel}, found {n}")
-        header_note = (
-            f"/* MP6 native port: build-generated shadow copy of this header with its include "
-            f"guard renamed {old_guard} -> {new_guard} (see tools/build.py's "
-            f"GUARD_RENAME_PATCH_FILES for why -- it collides with an unrelated header's guard "
-            f"name otherwise). Regenerated from the real "
-            f"external_refs/repos/marioparty6/include/{rel} on every build -- do not hand-edit. */\n"
         )
         _write_if_changed(dst, header_note + patched)
 
@@ -1195,14 +1069,6 @@ COMMON_FLAGS = [
     # patch_headers() already used for AT_ADDRESS (see
     # HEADER_CONTENT_PATCHES below).
     "-DTARGET_PC",
-    # A standing, always-compiled diagnostic -- distinct from and
-    # complementary to the RSS watchdog (src/null/shims_manual.c's
-    # mp6_rss_watchdog_check, always on, aborts past a cap): this one never
-    # aborts, just periodically logs a per-HEAP breakdown (HEAP_HEAP/
-    # HEAP_SOUND/HEAP_MODEL/HEAP_DVD), the "which heap is actually growing"
-    # signal a leak hunt needs that the watchdog's own single RSS number
-    # can't provide (see docs/TESTING.md's leak gate).
-    "-DMP6_LEAKHUNT_DEBUG",
     "-w",
     "-Wno-error=implicit-function-declaration",
     "-Wno-error=implicit-int",
@@ -1217,8 +1083,8 @@ COMMON_FLAGS = [
     "-I", MSL_OVERRIDE,
     "-I", os.path.join(PATCHED_SRC_DIR, "include"),
     "-I", PATCHED_INCLUDE,
+    "-I", SDK_INCLUDE,
     "-I", DECOMP_INCLUDE,
-    "-I", DECOMP_INC_DATA,
     "-I", SHIM_INCLUDE,
     "-I", HOST_INCLUDE,  # src/host/host.h (see HOST_INCLUDE's own comment)
     "-include", "dolphin_compat.h",
@@ -1257,7 +1123,6 @@ def android_common_flags():
         "-fcommon",
         "-fwrapv",
         "-DTARGET_PC",
-        "-DMP6_LEAKHUNT_DEBUG",
         "-w",
         "-Wno-error=implicit-function-declaration",
         "-Wno-error=implicit-int",
@@ -1267,8 +1132,8 @@ def android_common_flags():
         "-I", ANDROID_MSL_OVERRIDE,
         "-I", os.path.join(PATCHED_SRC_DIR, "include"),
         "-I", ANDROID_PATCHED_INCLUDE,
+        "-I", SDK_INCLUDE,
         "-I", DECOMP_INCLUDE,
-        "-I", DECOMP_INC_DATA,
         "-I", SHIM_INCLUDE,
         "-I", HOST_INCLUDE,
         "-include", "dolphin_compat.h",
@@ -1320,16 +1185,13 @@ GAME_SKIP_LIST = {
 # patch added/removed between runs is picked up without a --clean.
 def resolve_source(rel):
     patched = os.path.join(PATCHED_SRC_DIR, rel.replace("/", os.sep))
-    base_patch = os.path.join(
-        NATIVE_ROOT, "compat", "decomp", rel.replace("/", os.sep) + ".patch"
-    )
+    base_patch = apply_patches.patch_file(rel)
     # build/patched-src is an output cache and may retain a file after its
     # owning patch is removed. Never let such stale output shadow the pinned
     # checkout: a generated copy is eligible only while an active patch or a
     # src/rel_state block (apply_patches.with_rel_state) owns it.
     if os.path.exists(patched) and (os.path.exists(base_patch) or
-                                    os.path.exists(os.path.join(NATIVE_ROOT, "src", "rel_state",
-                                                                *rel.split("/")[1:]) + ".inc")):
+                                    os.path.exists(apply_patches.rel_state_file(rel))):
         return patched
     return os.path.join(DECOMP, rel.replace("/", os.sep))
 
@@ -1358,8 +1220,7 @@ GAME_NATIVE_ABI_FLAGS = {
                          "-include", "game/msm.h"],
     "src/game/memory.c": ["-include", "stdio.h", "-include", "string.h"],
     "src/game/mggamemes.c": ["-include", "game/frand.h"],
-    "src/game/mic.c": ["-include", "dolphin/m2s.h", "-include", "dolphin/mic.h",
-                        "-include", "mp6_gsapi_compat.h"],
+    "src/game/mic.c": ["-include", "dolphin/m2s.h", "-include", "dolphin/mic.h"],
     "src/game/objdll.c": ["-include", "string.h"],
     "src/game/objmain.c": ["-include", "game/gamemes.h", "-include", "game/mg/actman.h",
                             "-include", "game/charman.h"],
@@ -1367,8 +1228,6 @@ GAME_NATIVE_ABI_FLAGS = {
     "src/game/objsysobj.c": ["-include", "game/gamemes.h", "-include", "game/wipe.h"],
     "src/game/pad.c": ["-include", "game/msm.h"],
     "src/game/sreset.c": ["-include", "msm/msmsys.h"],
-    "src/game/THPSimple.c": ["-include", "string.h", "-include", "mp6_thp_compat.h",
-                              "-include", "game/process.h"],
 }
 
 
@@ -1402,7 +1261,7 @@ BOARD_NATIVE_ABI_FLAGS = {
     # per-TU rather than pulled in by mp6_board_compat.h so that THIS TABLE is
     # the audit surface: exactly the translation units carrying a
     # hardware-cast patch appear here, and nothing else silently acquires the
-    # macro. Pairing is machine-checked by tools/test_decomp_runtime_defects.py.
+    # macro.
     "src/board/audio.c": ["-include", "msm.h", "-include", "mp6_hwcast.h"],
     "src/board/capsule.c": ["-include", "msm.h"],
     "src/board/roulette.c": ["-include", "msm.h"],
@@ -1416,7 +1275,7 @@ BOARD_NATIVE_ABI_FLAGS = {
     # GwSystem.turnPlayerNo is still -1. Scoped to this TU.
     "src/board/math.c": ["-fno-sanitize=float-cast-overflow"],
     "src/board/camera.c": ["-include", "string.h"],
-    # `abi_warning_audit --all --target windows --deep` rows. Each of these
+    # Implicit-declaration fixes. Each of these
     # three TUs called functions with no declaration in scope; the ones that
     # DO have a decomp header get it force-included here, and the ones the
     # decomp never gave a header get a cited prototype in
@@ -1437,8 +1296,7 @@ BOARD_NATIVE_ABI_FLAGS = {
                               "-include", "game/frand.h",
                               "-include", "game/board/audio.h"],
     "src/board/capselect.c": ["-include", "game/board/comchoice.h"],
-    # The second wave of audit rows, visible only after
-    # tools/abi_warning_audit.py stopped skipping unpatched decomp TUs.
+    # More implicit-declaration fixes in unpatched decomp TUs.
     # last5.c gets mbObjHookReset from include/mp6_board_compat.h, not
     # from game/board/object.h: it already includes game/board/guide.h, and
     # guide.h:71 declares `void mbObjKill(int)` where object.h:12 declares
@@ -1495,13 +1353,13 @@ def board_sources():
 # three into one exe makes those genuine duplicate-symbol clashes; -D
 # renames each one per-file (verified for ObjectSetup: called only from
 # its own file's _prolog in all 3, same as boot.c's other renamed names).
-# These seven REL-local names collide with already-linked menu/board objects.
+# These REL-local names collide with already-linked menu/board objects.
 # Apply the same namespace to both recovered results units: utility.c and
 # mdpresult.c share declarations through REL/mdpresultDll.h.
 MDPRESULT_NATIVE_FLAGS = [
     "-D" + name + "=mdpresult_" + name
     for name in ("fn_1_0", "fn_1_2CC", "lbl_1_data_C0", "lbl_1_data_15C",
-                 "lbl_1_data_0", "fn_1_12D7C", "lbl_1_data_5F4")
+                 "lbl_1_data_0", "fn_1_12D7C", "lbl_1_data_5F4", "ObjectSetup")
 ]
 
 # m616/m670 are split across several C units that share REL-local labels.
@@ -1529,7 +1387,7 @@ def _native_rel_namespace_flags(module):
     paths = [os.path.join(DECOMP, "src", "REL", module + "dll", name + ".c")
              for name in names]
     paths.append(os.path.join(DECOMP, "include", "REL", module + "dll.h"))
-    return native_namespace.namespace_flags(paths, module)
+    return native_overlays.namespace_flags(paths, module, ("ObjectSetup",))
 
 REL_SOURCES = [
     ("src/REL/bootDll/boot.c", ["-D_prolog=bootDll_prolog", "-D_epilog=bootDll_epilog",
@@ -1699,17 +1557,16 @@ RMLUI_UI_SOURCES = [
     "src/gx/ui/select_button.cpp",
     "src/gx/ui/bool_button.cpp",
     "src/gx/ui/number_button.cpp",
-    "src/gx/ui/string_button.cpp",
     "src/gx/ui/pane.cpp",
     "src/gx/ui/tab_bar.cpp",
     "src/gx/ui/window.cpp",
     "src/gx/ui/modal.cpp",
     "src/gx/ui/input.cpp",
     "src/gx/ui/overlay.cpp",
-    "src/gx/ui/menu_bar.cpp",
-    "src/gx/ui/graphics_tuner.cpp",
     "src/gx/ui/prelaunch.cpp",
     "src/gx/ui/settings.cpp",
+    "src/gx/ui/settings_window.cpp",
+    "src/gx/ui/settings_preload.cpp",
 ]
 
 
@@ -1730,6 +1587,7 @@ RMLUI_UI_SOURCES = [
 # at) that a savestate must restore -- the split here is host-owned vs
 # game-owned, never port vs decomp.
 HOST_STATE_SECTION_SOURCES = {
+    "src/host/parallel_for.c",
     "src/os/savestate.c",
     # The Android host backend (the android row's swap for host_win32.c).
     "src/host/host_android.c",
@@ -1737,11 +1595,11 @@ HOST_STATE_SECTION_SOURCES = {
     # content provider: caches, paths and the savestate layout table.
     "src/host/host_emscripten.c",
     "src/web/web_content.c",
-    # The Unlock All mod's published setting (include/mp6_unlock_all.h): a
+    # The Unlock All mod's published setting (include/mp6_mods.h): a
     # restored state must not flip the running process's setting.
-    "src/os/unlock_all.c",
-    # The Quick Party mod's setting and hold window (include/mp6_quick_play.h).
-    "src/os/quick_play.c",
+    "src/mods/unlock_all.c",
+    # The Quick Party mod's setting and hold window (include/mp6_mods.h).
+    "src/mods/quick_play.c",
     # The Expanded-heaps scale latch (include/mp6_heap_scale.h). Same
     # category as savestate.c's own statics: it must describe the RUNNING
     # process, not the captured one. mp6_arena_size() reads through it, and
@@ -1751,18 +1609,21 @@ HOST_STATE_SECTION_SOURCES = {
     # the one thing a memory-image format may never do.
     "src/os/heap_scale.c",
     # MP6_LOAD_TRACE per-tick totals describe the running process.
-    "src/os/load_trace.c",
+    "src/diag/load_trace.c",
     # MP6_GAMEPLAY_TRACE's flags and overlay tick counter.
-    "src/os/gameplay_trace.c",
+    "src/diag/gameplay_trace.c",
+    # MP6_PERF's open capture file and its tables.
+    "src/diag/perf_capture.c",
     # Decode-ahead worker pool and decoded-archive cache (host memory).
     "src/os/decode_ahead.c",
     # The msm audio engine (src/audio/msm_internal.h): mixer/API, sound
-    # bank, opt-in diagnostics and savestate shadow. All four share the
+    # bank, opt-in diagnostics, savestate shadow and aux effects. All five share the
     # mixer and group state the SDL callback thread owns.
     "src/audio/msm_bridge.c",
     "src/audio/msm_bank.c",
     "src/audio/msm_diag.c",
     "src/audio/msm_savestate.c",
+    "src/audio/msm_aux.c",
     "src/audio/audio_out_sdl.c",
     "src/gx/aurora_bridge.c",
     # SDL mouse/touch accumulators and finger/down-edge latches describe the
@@ -1797,6 +1658,7 @@ HOST_STATE_SECTION_SOURCES = {
     # pointer can never self-heal. The one thing that stops restoring is
     # g_openReal[]'s open-file identity -- which is empty at every capture
     # point in today's build, asserted at capture time in savestate.c.
+    "src/dvd/disc_art.c",
     "src/dvd/dvd_files.c",
     # A GetProcAddress result from winmm.dll plus path caches. No game
     # state (audited: timer-resolution fn ptr/flag and resolved host paths).
@@ -1843,12 +1705,21 @@ HOST_STATE_SECTION_SOURCES = {
     # Compiled in BOTH modes (COMMON_FLAGS), so the section pragma is asserted
     # against both builds; harmless in headless (no interpolation there).
     "src/hsf/mp6_fi_model.c",
-    # MP6_SHADOW_DUMP (include/mp6_shadow_dump.h): same shape as
+    "src/hsf/mp6_rt_scene.c",
+    # Water interpolation history belongs to the current renderer.
+    "src/hsf/mp6_water.c",
+    # Tight particle shapes (include/mp6_particle_hull.h): host allocations
+    # holding each pool's polygon draw, rebuilt when a pool is created.
+    "src/hsf/mp6_particle_hull.c",
+    # Resident model geometry handles are Aurora objects of the RUNNING
+    # process; a restore resets them (mp6_native_models_reset).
+    "src/hsf/mp6_native_draw.c",
+    # MP6_SHADOW_DUMP (include/mp6_diag.h): same shape as
     # framescope.c right above -- an env-latched arming flag and a dump
     # counter that describe the RUNNING process's debug session, not game
     # state.
     "src/gx/shadow_dump.c",
-    # MP6_FRAME_DUMP (include/mp6_frame_dump.h): same category again --
+    # MP6_FRAME_DUMP (include/mp6_diag.h): same category again --
     # an env latch, the armed/written burst position, and (worse) the
     # realloc'd readback scratch buffer's heap POINTER. Restoring a capturing
     # process's buffer pointer into the loading one is the exact heap-
@@ -1874,6 +1745,8 @@ HOST_STATE_SECTION_SOURCES = {
     # entry is asserted only against the windowed build.
     "src/gx/frame_interp.c",
     "src/gx/ambient_occlusion.cpp",
+    "src/gx/mp6_raytracing.cpp",
+    "src/gx/scene_post.cpp",
 }
 
 
@@ -1952,13 +1825,12 @@ PLATFORM_SOURCES_COMMON = [
     # table + derivation, and the published settings store every consumer
     # reads. In COMMON -- not with the aurora-only launcher -- for the same
     # reason console_core.c is: it must LINK HEADLESS (the heap-scale and
-    # voice-count consumers exist in both builds) and it must be compilable on
-    # its own by tools/enh_preset_selftest.c, which has no aurora/decomp
-    # universe available. Dependency-light by contract: stdlib + string only.
+    # voice-count consumers exist in both builds). Dependency-light: stdlib +
+    # string only.
     "src/enh/mp6_enhancements.c",
-    "src/os/unlock_all.c",  # Unlock All mod store (include/mp6_unlock_all.h);
+    "src/mods/unlock_all.c",  # Unlock All mod store (include/mp6_mods.h);
                             # game/gamework.c reads it in both modes. Carved out.
-    "src/os/quick_play.c",  # Quick Party mod (include/mp6_quick_play.h): store,
+    "src/mods/quick_play.c",  # Quick Party mod (include/mp6_mods.h): store,
                             # scene test and per-tick speed. Patched game/board
                             # code calls it in both modes. Carved out.
     "src/os/arena.c",
@@ -1977,29 +1849,25 @@ PLATFORM_SOURCES_COMMON = [
                                        # working native equivalent; see its own
                                        # header comment for the full investigation.
     "src/os/malloc_direct.c",
+    "src/host/parallel_for.c",
     "src/os/savestate.c",  # cross-session savestate capture/restore
                                   # In BOTH build modes on
                                   # purpose: the headless build is where the
                                   # capture/restore regression gate runs, since
                                   # it is the mode with a byte-identical log.
     "src/os/dll_bridge.c",
-    "src/os/test_capsule_sweep.c",  # MP6_TEST_CAPSULE_SWEEP: computer players use every capsule
-    "src/os/overlay_fallback.c",
+    "src/diag/test_capsule_sweep.c",  # MP6_TEST_CAPSULE_SWEEP: computer players use every capsule
     "src/os/board_mgcall_abi.c",  # caller-typed mgcall.c exports (see
                                   # BOARD_NATIVE_ABI_FLAGS["src/board/mgcall.c"])
     "src/os/board_runtime.c",  # board lifecycle marker/state bridge used by W01
-    "src/os/board_placeholders.c",  # stable empty board-seam diagnostic ABI;
-                                          # latest pinned decomp owns the routines
     "src/os/log.c",
-    "src/os/load_trace.c",  # MP6_LOAD_TRACE (include/mp6_load_trace.h)
-    "src/os/gameplay_trace.c",  # MP6_GAMEPLAY_TRACE (include/mp6_gameplay_trace.h)
+    "src/diag/load_trace.c",  # MP6_LOAD_TRACE (include/mp6_diag.h)
+    "src/diag/gameplay_trace.c",  # MP6_GAMEPLAY_TRACE (include/mp6_diag.h)
+    "src/diag/perf_capture.c",  # MP6_PERF (include/mp6_perf.h)
     "src/os/decode_ahead.c",  # include/mp6_decode_ahead.h
     "src/os/heap_index.c",  # include/mp6_heap_index.h
     "src/hsf/name_index.c",  # include/mp6_name_index.h
-    "src/os/hwcast.c",  # the rate-limited saturation report behind
-                               # include/mp6_hwcast.h's inline fctiwz
-                               # conversion. BOTH modes: the patched decomp
-                               # expressions that call it are compiled in both.
+    "src/os/hwcast.c",  # optional reports for the inline saturating conversion
     "src/os/input_script.c",  # the deterministic --input-script engine
                                      # (spec parser + per-tick state machine +
                                      # the event-bound waitev/pressuntil steps).
@@ -2040,10 +1908,15 @@ PLATFORM_SOURCES_COMMON = [
                                     # structs -- called only from the patched
                                     # game/saveload.c struct<->saveBuf boundaries
                                     # (see include/mp6_save_endian.h)
+    "src/dvd/disc_art.c",
     "src/dvd/dvd_files.c",  # real FST + host-file serving, see dll_bridge.c's own header
     "src/hsf/hsf_load_native.c",  # real HSF (3D scene) deserializer
     "src/hsf/mp6_hsf_dl_dump.c",  # MP6_DL_DUMP diagnostics for game/hsfdraw.c DL builds
+    "src/hsf/mp6_native_mesh.c",  # native renderer: display lists -> native geometry (pure data)
+    "src/hsf/mp6_native_model.c",  # native renderer: HSF objects -> native geometry
+    "src/hsf/mp6_native_draw.c",  # native renderer: resident model draws (MP6_NATIVE_MODELS)
     "src/hsf/mp6_draw_census.c",  # MP6_DRAW_CENSUS diagnostics for game/hsfman.c
+    "src/hsf/mp6_particle_hull.c",  # tight particle shapes for game/hsfanim.c (include/mp6_particle_hull.h)
     "src/sprite/anim_native.c",  # bounded 32-bit-BE ANM -> native graph + ownership cache
     "src/hsf/mp6_freecam.c",  # freecam camera override (include/mp6_freecam.h):
                                      # needs game/hu3d.h (COMMON_FLAGS' decomp -I's) like its
@@ -2051,6 +1924,9 @@ PLATFORM_SOURCES_COMMON = [
                                      # shared Hu3DExec patch hook -- a permanently-false
                                      # branch in headless (nothing there can enable it).
     "src/hsf/mp6_ambient_occlusion.c", # optional 3D-camera shading boundary; headless no-op
+    "src/hsf/mp6_rt_scene.c",
+    "src/hsf/mp6_water.c", # surface lighting for HSF and projected water
+    "src/hsf/mp6_water_coast.c", # Castaway Bay island distance map
     "src/hsf/mp6_grounding.c", # AO-gated W01 visual grounding; gameplay positions untouched
     "src/hsf/mp6_fi_model.c",  # Unlocked FPS identity/camera metadata (include/
                                       # mp6_fi_model.h): stable model generations + camera-cut history.
@@ -2069,15 +1945,6 @@ PLATFORM_SOURCES_COMMON = [
                                                  # game/hu3d.h (COMMON_FLAGS' decomp -I's), same as
                                                  # hsf_load_native.c above; links into BOTH modes since
                                                  # its REL callers are shared between them.
-    "src/hsf/mp6_motion_leaktest.c",  # MP6_MOTION_LEAKTEST ownership probe
-                                             # (include/mp6_boot.h): real
-                                             # Hu3DMotionCreate/Kill cycles + HEAP_MODEL
-                                             # accounting for tools/motion_census_gate.py.
-                                             # Needs game/hu3d.h (COMMON_FLAGS' decomp
-                                             # -I's) like its src/hsf/ neighbors;
-                                             # BOTH modes (its caller is the shared
-                                             # mp6_tick_advance choke point) and a
-                                             # standing no-op unless the env var is set.
     "src/hsf/mp6_shadow_quality.c",  # Mods-page Shadow Quality (include/
                                              # mp6_shadow_quality.h): mp6_shadow_quality_scale(), the
                                              # Hu3DShadowMultiCreate/Hu3DShadowMultiSizeSet origin-site
@@ -2092,14 +1959,14 @@ PLATFORM_SOURCES_COMMON = [
                                          # modes -- hsf_load_native.c (both modes) is the writer,
                                          # aurora_bridge.c (aurora only) is the one real reader.
     "src/gx/shadow_dump.c",  # MP6_SHADOW_DUMP debug lever (include/
-                                     # mp6_shadow_dump.h): GPU->CPU readback + PNG dump of the
+                                     # mp6_diag.h): GPU->CPU readback + PNG dump of the
                                      # resolved Hu3DShadow copy texture (aurora-patches/0016).
                                      # Needs game/hu3d.h (Hu3DShadow), same COMMON_FLAGS access as
                                      # its src/gx/framescope.c and src/hsf/ neighbors;
                                      # links into BOTH modes, internally #ifdef MP6_HEADLESS_BUILD
                                      # (headless has no renderer/GPU -- standing no-op there).
     "src/gx/frame_dump.c",  # MP6_FRAME_DUMP debug lever (include/
-                                    # mp6_frame_dump.h): per-present GPU->CPU capture of
+                                    # mp6_diag.h): per-present GPU->CPU capture of
                                     # aurora's present source (aurora-patches/0025). In COMMON
                                     # for the same reason shadow_dump.c is -- its trigger entry
                                     # point is called from src/os/mp6_events.c, which links
@@ -2122,8 +1989,8 @@ PLATFORM_SOURCES_COMMON = [
     # src/null/shims_generated{,_aurora}.c is NOT in this list -- see
     # collect_units() below, it's the one PLATFORM_SOURCES_COMMON entry
     # whose SOURCE FILE (not just its compile flags) differs per mode. See
-    # tools/gen_shims.py's OUT_FILE_AURORA comment for why a real content
-    # difference (not weak symbols, not #ifdef) is what this split needs.
+    # shims_generated_aurora.c's header for why a real content difference
+    # (not weak symbols, not #ifdef) is what this split needs.
     "src/null/shims_manual.c",  # VIInit/VIWaitForRetrace/VIGetRetraceCount/
                                        # VIGetNextField/GXInit inside are now
                                        # `#ifdef MP6_HEADLESS_BUILD`-guarded; harmless
@@ -2143,6 +2010,8 @@ PLATFORM_SOURCES_COMMON = [
     "src/audio/msm_bank.c",
     "src/audio/msm_diag.c",
     "src/audio/msm_savestate.c",
+    "src/audio/msm_aux.c",
+    "src/audio/msm_3d.c",
     # The GameCube Microphone (include/mp6_mic.h): the MIC/M2S/gsapi engine
     # game/mic.c drives (game state, decomp flags for the SDK types) and the
     # process-owned host half (setting, talk button, backend queue, pump).
@@ -2164,6 +2033,8 @@ PLATFORM_AURORA_ONLY = [
     "src/gx/aurora_bridge.c", "src/gx/framescope.c",
     "src/gx/frame_interp.c",  # Unlocked FPS presentation layer
     "src/gx/ambient_occlusion.cpp", # public Aurora depth snapshot/custom GPU passes
+    "src/gx/mp6_raytracing.cpp",
+    "src/gx/scene_post.cpp", # depth of field + motion blur at the AO camera-end point
                                      # (include/mp6_unlocked_fps.h): the frame-boundary
                                      # hooks + retained-FIFO rewrite/submission and pacing.
                                      # Aurora headers only (AURORA_FLAGS), same split as
@@ -2303,14 +2174,27 @@ def rel_object_names(sources):
     Two utility.c files must not race to overwrite one rel_utility.o in a
     parallel build. Compare names case-insensitively for Windows as well.
     """
-    basenames = [os.path.basename(rel).removesuffix(".c") for rel, _ in sources]
+    basenames = [os.path.splitext(os.path.basename(rel))[0] for rel, _ in sources]
     counts = {}
-    for name in basenames:
-        counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+    for (rel, flags), name in zip(sources, basenames):
+        if not any(flag.startswith("-DMP6_CPP_MODULE=") for flag in flags):
+            counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
     names = []
-    for (rel, _), name in zip(sources, basenames):
-        if counts[name.casefold()] > 1:
-            name = os.path.basename(os.path.dirname(rel)) + "_" + name
+    for (rel, flags), name in zip(sources, basenames):
+        cpp_module = next((flag.split("=", 1)[1] for flag in flags
+                           if flag.startswith("-DMP6_CPP_MODULE=")), None)
+        if cpp_module:
+            # Framework sources are compiled separately for each owning REL.
+            stem = os.path.splitext(rel.replace("\\", "/"))[0]
+            name = cpp_module + "_" + stem.removeprefix("src/REL/").replace("/", "_")
+        elif counts[name.casefold()] > 1:
+            # Nested shared/prolog.c units still belong to their REL module.
+            # Keep the full module-relative directory so two "shared" folders
+            # cannot overwrite the same object during a parallel build.
+            directory = os.path.dirname(rel).replace("\\", "/")
+            owner = (directory.removeprefix("src/REL/")
+                     if directory.startswith("src/REL/") else os.path.basename(directory))
+            name = owner.replace("/", "_") + "_" + name
         names.append("rel_" + name + ".o")
     if len(set(name.casefold() for name in names)) != len(names):
         raise RuntimeError("REL sources have colliding object filenames")
@@ -2332,9 +2216,8 @@ def native_rel_sources():
             else:
                 local_flags = m670_native_flags + local_flags
         sources.append((rel, local_flags))
-    for inventory in (native_minigames, native_mdmini, native_mgmfree,
-                      native_modes, native_boards, native_inst, native_support):
-        sources.extend(inventory.sources(DECOMP))
+    for overlays in native_overlays.ALL:
+        sources.extend(overlays.sources(DECOMP))
     return sources
 
 
@@ -2356,9 +2239,16 @@ def collect_units(headless, coro_fibers=False, android=False):
     for rel, flags in game_sources():
         abs_path = resolve_source(rel)
         f = list(flags)
-        if rel.replace("\\", "/") == "src/game/main.c":
+        source = rel.replace("\\", "/")
+        if source == "src/game/main.c":
             f = f + MAIN_C_FLAGS
         obj_name = "game_" + os.path.basename(abs_path).replace(".c", ".o")
+        if headless and not android and source == "src/game/hsfdraw.c":
+            # The Windows material replay calls graphics-only RT and frame
+            # interpolation code. Compile the existing null-renderer path
+            # without replacing the graphical object in the shared cache.
+            f += ["-DMP6_HEADLESS_BUILD"]
+            obj_name = "game_hsfdraw_headless.o"
         units.append((abs_path, f, obj_name, "common"))
     for rel, flags in board_sources():
         abs_path = resolve_source(rel)
@@ -2366,12 +2256,18 @@ def collect_units(headless, coro_fibers=False, android=False):
         units.append((abs_path, flags, obj_name, "common"))
     rel_sources = native_rel_sources()
     for (rel, flags), obj_name in zip(rel_sources, rel_object_names(rel_sources)):
-        abs_path = resolve_source(rel)
-        units.append((abs_path, flags, obj_name, "common"))
+        if any(flag.startswith("-DMP6_CPP_MODULE=") for flag in flags):
+            import native_cpp_overlays
+            abs_path = native_cpp_overlays.prepare_source(rel, flags, decomp=DECOMP, patched=PATCHED_SRC_DIR)
+            flavor = "rel_cpp"
+        else:
+            abs_path = resolve_source(rel)
+            flavor = "rel_cpp" if rel.endswith(".cpp") else "common"
+        units.append((abs_path, flags, obj_name, flavor))
 
     # Platform sources: mode-suffixed obj names (NOT shared with the other
     # mode's build) since their CONTENT depends on which flags/macros this
-    # invocation passes -- unlike game/REL sources, which compile to
+    # invocation passes -- unlike most game/REL sources, which compile to
     # byte-identical objects in both modes (TARGET_PC, the patched headers,
     # and dolphin_compat.h are all unconditional now) and so keep sharing
     # plain "plat_"-prefixed names safely. Using distinct names for the
@@ -2391,7 +2287,23 @@ def collect_units(headless, coro_fibers=False, android=False):
     coro_flags = ["-DMP6_CORO_FIBERS"] if coro_fibers else []
     mode_suffix = ("_headless" if headless else "_aurora") + coro_suffix
     headless_flags = (["-DMP6_HEADLESS_BUILD"] if headless else []) + coro_flags
+    # Exclude entire translation units. A player link must not be able to
+    # enable a recorder, stat console or test run through a launch option.
+    diagnostics = False
+    tools_only = {
+        "src/diag/test_capsule_sweep.c", "src/diag/load_trace.c",
+        "src/diag/gameplay_trace.c", "src/diag/perf_capture.c",
+        "src/hsf/mp6_draw_census.c", "src/gx/shadow_dump.c", "src/gx/frame_dump.c",
+        "src/os/log.c", "src/os/hwcast.c", "src/hsf/mp6_hsf_dl_dump.c",
+        "src/audio/msm_diag.c", "src/audio/wav_writer.c",
+        "src/gx/console/console_core.c", "src/gx/console/console_stats.c",
+        "src/gx/ui/console.cpp",
+    }
+    if not headless:
+        tools_only.update({"src/os/board_runtime.c", "src/os/input_script.c"})
     for rel in PLATFORM_SOURCES_COMMON:
+        if not diagnostics and rel in tools_only:
+            continue
         if android and rel == "src/host/host_win32.c":
             rel = "src/host/host_android.c"  # the one backend swap (see docstring)
         abs_path = os.path.join(NATIVE_ROOT, rel.replace("/", os.sep))
@@ -2403,8 +2315,15 @@ def collect_units(headless, coro_fibers=False, android=False):
             flags += ["-idirafter", AURORA_INCLUDE]
         units.append((abs_path, flags, f"plat_{base}{mode_suffix}.o", "common"))
 
+    if headless:
+        # The null GX surface still drives game simulation with the same CPU math
+        # as the graphical SDK. These vendor sources need no graphical libraries.
+        for source in HEADLESS_MATH_SOURCES:
+            stem = os.path.basename(source).removesuffix(".c")
+            units.append((source, [], f"plat_sdk_math_{stem}{mode_suffix}.o", "headless_math"))
+
     # shims_generated.c (--headless) vs shims_generated_aurora.c (default) --
-    # see tools/gen_shims.py's OUT_FILE_AURORA comment: a real source-file
+    # see shims_generated_aurora.c's header: a real source-file
     # difference, not just a flag, because the aurora variant must not even
     # DEFINE the ~100+ symbols Aurora's own linked libraries provide.
     shims_rel = "src/null/shims_generated.c" if headless else "src/null/shims_generated_aurora.c"
@@ -2419,6 +2338,8 @@ def collect_units(headless, coro_fibers=False, android=False):
 
     if not headless:
         for rel in PLATFORM_AURORA_ONLY:
+            if not diagnostics and rel in tools_only:
+                continue
             # the .cpp launcher/onboarding TUs
             # now compile on the android --windowed row too (an earlier
             # "windows-windowed only" exclusion is retired) -- as the
@@ -2531,6 +2452,12 @@ def _content_hash(path):
     return digest
 
 
+def _compat_header_set(root):
+    paths = sorted(glob.glob(os.path.join(root, "compat", "decomp", "include__*.patch")))
+    names = "\0".join(os.path.basename(path) for path in paths)
+    return paths, hashlib.sha256(names.encode("utf-8")).hexdigest()
+
+
 def _command_record(cmd):
     payload = {
         "contract": _COMPILE_CONTRACT_VERSION,
@@ -2540,8 +2467,7 @@ def _command_record(cmd):
         # the old depfile still names the unchanged upstream header.
         "compat_headers": [
             [os.path.relpath(path, NATIVE_ROOT).replace("\\", "/"), _content_hash(path)]
-            for path in sorted(glob.glob(os.path.join(
-                NATIVE_ROOT, "compat", "decomp", "include", "**", "*.patch"), recursive=True))
+            for path in _compat_header_set(NATIVE_ROOT)[0]
         ],
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -2884,12 +2810,49 @@ def missing_return_check(cmd, src):
     try:
         proc = subprocess.run(lint, capture_output=True, text=True)
     finally:
-        os.remove(scratch)
+        if os.path.exists(scratch):  # zig deletes it on failure
+            os.remove(scratch)
     if proc.returncode == 0:
         return None
     return (proc.stdout + proc.stderr
             + "\nA non-void function can end without a result. Give it an explicit "
               "return in its compat/decomp patch (hardware returned whatever r3 held).\n")
+
+
+def rel_cpp_flags(base_flags, msl_override=None):
+    """Compile recovered C++ with the game ABI, without launcher dependencies.
+
+    Keep warnings visible for pointer-width and return-type review. C++ REL
+    sources use the host compiler's runtime and standard library headers;
+    their overlay-local allocation policy lives in the source adaptations.
+    """
+    roots = {os.path.normcase(os.path.abspath(p)) for p in
+             (msl_override or MSL_OVERRIDE, ANDROID_MSL_OVERRIDE, DECOMP_INCLUDE)}
+    result = []
+    for index, flag in enumerate(base_flags):
+        if flag in ("-w", "-std=gnu11"):
+            continue
+        # libc++ must find its C wrapper headers before the recovered MSL
+        # stubs. The generated MSL directory still supplies humath.h, after
+        # the host standard library has had first choice of standard names.
+        if flag == "-I" and index + 1 < len(base_flags):
+            directory = os.path.normcase(os.path.abspath(base_flags[index + 1]))
+            if directory in roots:
+                flag = "-idirafter"
+        result.append(flag)
+    return result + ["-std=gnu++14", "-fno-exceptions", "-Wno-register"]
+
+
+def headless_math_flags(base_flags):
+    """Keep target and optimization flags, isolate the vendor headers from the game SDK."""
+    flags = []
+    args = iter(base_flags)
+    for arg in args:
+        if arg in ("-I", "-isystem", "-idirafter", "-include"):
+            next(args)
+        else:
+            flags.append(arg)
+    return flags + ["-I", AURORA_INCLUDE]
 
 
 def compile_one(unit):
@@ -2908,7 +2871,10 @@ def compile_one(unit):
         # Exceptions/RTTI off: nothing here uses them and the game image's
         # other TUs are all plain C. This flavor exists only on the
         # android --windowed row; the Windows flow never constructs it.
-        if flavor == "aurora_cpp":
+        if flavor == "rel_cpp":
+            cxx = _ANDROID_CC["clang"].replace("clang.exe", "clang++.exe")
+            cmd = [cxx] + rel_cpp_flags(_ANDROID_CC["flags"]) + flags + ["-c", src, "-o", obj]
+        elif flavor == "aurora_cpp":
             cxx = _ANDROID_CC["clang"].replace("clang.exe", "clang++.exe")
             cxxflags = ["-std=c++20" if f == "-std=gnu11" else f
                         for f in _ANDROID_CC["aurora_flags"]]
@@ -2934,12 +2900,19 @@ def compile_one(unit):
             cmd = [cxx] + cxxflags + flags + ["-c", src, "-o", obj]
         else:
             base_flags = _ANDROID_CC["aurora_flags"] if flavor == "aurora" else _ANDROID_CC["flags"]
+            if flavor == "headless_math":
+                base_flags = headless_math_flags(base_flags)
             cmd = [_ANDROID_CC["clang"]] + base_flags + flags + ["-c", src, "-o", obj]
     else:
         base_flags = AURORA_FLAGS if flavor == "aurora" else COMMON_FLAGS
         zig_lang = "cc"
-        if src.endswith(".cpp"):
-            # Every .cpp TU is part of the ripped RmlUi launcher UI
+        if flavor == "headless_math":
+            base_flags = headless_math_flags(base_flags)
+        elif flavor == "rel_cpp":
+            base_flags = rel_cpp_flags(base_flags)
+            zig_lang = "c++"
+        elif src.endswith(".cpp"):
+            # The platform .cpp TUs are part of the ripped RmlUi launcher UI
             # (src/gx/ui/). Same AURORA_FLAGS
             # base with the C -std swapped for C++20 (the ripped framework
             # and aurora's RmlUi glue both use ranges/concepts/span),
@@ -2972,7 +2945,10 @@ def compile_one(unit):
                                        # the isolated, patched release source tree.
                                        "-I", os.path.dirname(AURORA_INCLUDE)]
             zig_lang = "c++"
-        cmd = [ZIG, zig_lang] + base_flags + flags + ["-c", src, "-o", obj]
+        # A new shadow can take precedence over an unchanged upstream header.
+        # Zig's own object cache only tracks headers found by the old search.
+        _, header_set = _compat_header_set(NATIVE_ROOT)
+        cmd = [ZIG, zig_lang, "-DMP6_COMPAT_HEADER_SET_" + header_set] + base_flags + flags + ["-c", src, "-o", obj]
     cmd = transport_long_defines(cmd, obj)
     depfile = obj + ".d"
     plain_cmd = cmd
@@ -2998,7 +2974,40 @@ def compile_one(unit):
     return (src, obj, ok, proc.stdout + proc.stderr, False)  # actually invoked the compiler
 
 
-def configure_windows(configuration):
+def windows_portable_flags(flags):
+    """Keep local disc and compiler paths out of a redistributable player."""
+    dvd = ("-DMP6_DVD_FILES_ROOT=", "-DMP6_DVD_FST_PATH=", "-DMP6_DVD_ROOT_EXPLICIT=")
+    result = [flag for flag in flags if not flag.startswith(dvd)]
+    result += [
+        "-DMP6_PORTABLE_PLAYER=1",
+        '-DMP6_DVD_FILES_ROOT="content/GP6E01/files"',
+        '-DMP6_DVD_FST_PATH="content/GP6E01/sys/fst.bin"',
+        "-DMP6_DVD_ROOT_EXPLICIT=0",
+    ]
+    return result + player_source_paths()
+
+
+def player_source_paths(*dependencies):
+    """Remove build-machine directories from __FILE__ in release objects."""
+    flags = []
+    for directory in (NATIVE_ROOT, DECOMP, PATCHED_SRC_DIR, *dependencies):
+        for path in dict.fromkeys((directory, directory.replace("\\", "/"))):
+            flags.append(f"-fmacro-prefix-map={path}=.")
+    return flags
+
+
+def player_link_items(items):
+    """Keep profiler and UI debugger archives out of player link commands."""
+    return [item for item in items
+            if os.path.basename(item) not in ("libTracyClient.a", "librmlui_debugger.a")]
+
+
+def windows_portable_link_items(items):
+    """Omit the sampler. The image check still uses PSAPI."""
+    return [item for item in player_link_items(items) if item != "-ldbghelp"]
+
+
+def configure_windows(configuration, *, portable=False):
     """Keep optimized objects/backend/executable separate from debug saves.
 
     Decomp code relies on aliasing across its original SDK representations;
@@ -3007,6 +3016,8 @@ def configure_windows(configuration):
     global WINDOWS_CONFIGURATION, OBJ_DIR, COMMON_FLAGS, AURORA_FLAGS
     global AURORA_BUILD_RMLUI, AURORA_DEPS_RMLUI, AURORA_RUNTIME_DLLS
     global AURORA_LINK_ITEMS, AURORA_ARTIFACT_STAMP, MP6_ZLIB_LIB_ITEM, MP6_ZLIB_DLL
+    if portable and configuration != "release":
+        raise ValueError("portable builds require the Windows release profile")
     if configuration not in ("debug", "release"):
         raise ValueError(f"unknown Windows configuration: {configuration}")
     if WINDOWS_CONFIGURATION != "debug":
@@ -3014,7 +3025,7 @@ def configure_windows(configuration):
     if configuration == "debug":
         return
     WINDOWS_CONFIGURATION = configuration
-    OBJ_DIR = os.path.join(BUILD_DIR, "obj-release")
+    OBJ_DIR = os.path.join(BUILD_DIR, "obj-release-portable" if portable else "obj-release")
     old_tree = AURORA_BUILD_RMLUI
     AURORA_BUILD_RMLUI = os.path.join(BUILD_DIR, "aurora-release")
     AURORA_DEPS_RMLUI = os.path.join(AURORA_BUILD_RMLUI, "_deps")
@@ -3031,10 +3042,15 @@ def configure_windows(configuration):
 
     # MP6_AURORA_RETAINED_REPLAY: Aurora's retained replay
     # (aurora_gx_replay_stream); other configurations replay through the FIFO.
+    # MP6_FRAME_THREAD: frames can be built on a second thread
+    # (src/gx/frame_interp.c, MP6_FT_THREAD=1 at run time).
     flags = ["-O2", "-fno-strict-aliasing", "-DNDEBUG", "-DMP6_AURORA_LIVE_AA=1",
-             "-DMP6_AURORA_RETAINED_REPLAY=1"]
+             "-DMP6_AURORA_RETAINED_REPLAY=1", "-DMP6_FRAME_THREAD=1", "-DAURORA_PLAYER_BUILD=1"]
     COMMON_FLAGS = [release_path(f) for f in COMMON_FLAGS] + flags
     AURORA_FLAGS = [release_path(f) for f in AURORA_FLAGS] + flags
+    if portable:
+        COMMON_FLAGS = windows_portable_flags(COMMON_FLAGS)
+        AURORA_FLAGS = windows_portable_flags(AURORA_FLAGS)
     AURORA_RUNTIME_DLLS = [release_path(p) for p in AURORA_RUNTIME_DLLS]
     AURORA_LINK_ITEMS = [release_path(p) for p in AURORA_LINK_ITEMS]
     MP6_ZLIB_LIB_ITEM = release_path(MP6_ZLIB_LIB_ITEM)
@@ -3091,6 +3107,31 @@ def copy_aurora_runtime_dlls(dst_dir):
         dst = os.path.join(dst_dir, os.path.basename(src))
         if _copy_required_file(src, dst, "Aurora runtime DLL"):
             print(f"  copied {os.path.basename(src)}")
+
+
+UPSCALER_SDKS = os.path.join(NATIVE_ROOT, "build", "upscaler-sdks")
+
+
+def stage_upscalers(dst_dir):
+    """DLSS / XeSS / FSR: build mp6_upscale.dll with MSVC and stage the vendor
+    runtimes plus their licences next to the exe. Optional: without the SDKs
+    (tools/fetch_upscaler_sdks.py) the game runs with FSR 1 only, and the
+    selector hides the rest."""
+    if not os.path.isdir(UPSCALER_SDKS):
+        print("  upscaler SDKs not fetched (tools/fetch_upscaler_sdks.py): FSR 1 only")
+        return
+    dawn_sdk = os.path.join(AURORA_BUILD_RMLUI, "_deps", "dawn_prebuilt-src")
+    subprocess.run([sys.executable, os.path.join(NATIVE_ROOT, "tools", "build_upscale_helper.py"),
+                    "--out", dst_dir, "--dawn-sdk", dawn_sdk], check=True)
+
+
+def stage_raytracing_helper(dst_dir):
+    """Build and deploy the optional D3D12 ray tracing helper."""
+    dawn_sdk = os.path.join(AURORA_BUILD_RMLUI, "_deps", "dawn_prebuilt-src")
+    player = True
+    profile = ["--player"] if player else []
+    subprocess.run([sys.executable, os.path.join(NATIVE_ROOT, "tools", "build_rt_helper.py"),
+                    "--out", dst_dir, "--if-available", "--dawn-sdk", dawn_sdk, *profile], check=True)
 
 
 def _copy_required_file(src, dst, label):
@@ -3159,16 +3200,40 @@ def _sync_tree_exact(source, destination):
             _remove_private_tree(stage, destination)
 
 
-def android_game_link_flags(windowed):
-    # Keep exports available to JNI/dlsym/dladdr, but avoid PLT indirection for
-    # strong function definitions already in this image. Unlike -Bsymbolic or
-    # -Bsymbolic-functions, weak functions and all data retain normal binding.
+def android_game_link_flags(windowed, *, player_release=False):
+    # Keep the normal weak and data binding policy for exported symbols.
+    # Development images still expose the game to the dladdr sampler.
     flags = ["-Wl,-soname,libmp6game.so", "-Wl,-z,max-page-size=16384",
              "-Wl,-Bsymbolic-non-weak-functions"]
     if windowed:
         flags += ["-static-libstdc++", "-Wl,--build-id=sha1",
                   "-Wl,--no-undefined", "-Wl,--gc-sections", "-Wl,-u,JNI_OnLoad"]
+        if player_release:
+            exports = os.path.join(NATIVE_ROOT, "src", "android", "player.exports")
+            flags += ["-Xlinker", "--version-script=" + exports, "-Wl,--no-undefined-version"]
+            # Android 9 and 10 use the Android-specific tags for RELR.
+            # Leave imports in the normal RELA table on every version.
+            if ANDROID_API_LEVEL >= 28:
+                flags.append("-Wl,--pack-dyn-relocs=relr")
+                if ANDROID_API_LEVEL < 30:
+                    flags.append("-Wl,--use-android-relr-tags")
     return flags
+
+
+def check_android_game_exports(symbols, player_release):
+    """Check defined, dynamic symbols on the exact stripped image Gradle gets."""
+    required = {"JNI_OnLoad", "mp6_android_main",
+                "Java_org_libsdl_app_SDLActivity_nativeRunMain",
+                "Java_org_libsdl_app_SDLSurface_auroraNativeSetSurfaceReady"}
+    if not player_release:
+        required.add("GameMain")
+    missing = required - symbols
+    if missing:
+        raise RuntimeError(f"Missing Android game exports: {sorted(missing)}")
+    if player_release:
+        unexpected = sorted(name for name in symbols - required if not name.startswith("Java_"))
+        if unexpected:
+            raise RuntimeError(f"Unexpected Android player exports ({len(unexpected)}): {unexpected[:5]}")
 
 
 def android_link_stamp(driver, objects, flags, items):
@@ -3179,7 +3244,10 @@ def android_link_stamp(driver, objects, flags, items):
     policy = [driver, "-target", ANDROID_TRIPLE, "-shared", *objects, *flags, *items]
     digest.update(b"mp6-android-link-v2\0")
     digest.update(json.dumps(policy, separators=(",", ":")).encode("utf-8"))
-    for path in [*objects, *(item for item in items if os.path.isfile(item))]:
+    # Editing the script can change the set of live sections without
+    # changing its path or any compiled object. Include its contents too.
+    scripts = [arg.split("=", 1)[1] for arg in flags if arg.startswith("--version-script=")]
+    for path in [*objects, *scripts, *(item for item in items if os.path.isfile(item))]:
         digest.update(os.path.getsize(path).to_bytes(8, "little"))
         with open(path, "rb") as source:
             for chunk in iter(lambda: source.read(1 << 20), b""):
@@ -3221,6 +3289,11 @@ def compile_units(units, args, objs):
     return True
 
 
+def _has_aurora_mode(cache, mode):
+    with open(cache, encoding="utf-8", errors="replace") as f:
+        return any(line.strip() == f"AURORA_PLAYER_BUILD:BOOL={mode}" for line in f)
+
+
 def build_android(args):
     """the whole `--target
     aarch64-android` flow, kept as its own function (ending in its own
@@ -3253,6 +3326,13 @@ def build_android(args):
         # (aurora_gx_replay_stream), as the Windows release does; without it
         # every replay re-decodes the whole FIFO on the phone's CPU.
         configuration_flags.append("-DMP6_AURORA_RETAINED_REPLAY=1")
+        # The frame thread (src/gx/frame_interp.c), the same one the Windows
+        # release builds its frames on.
+        configuration_flags.append("-DMP6_FRAME_THREAD=1")
+        configuration_flags.append("-DAURORA_PLAYER_BUILD=1")
+    # Prefix maps vary with the checkout. They are part of each command
+    # fingerprint, separate from the portable optimization/feature contract.
+    source_flags = player_source_paths(ndk_root) if configuration == "release" else []
     print(f"Mode: --target aarch64-android (headless .so + launcher; NDK {os.path.basename(ndk_root)})")
     print(f"Android configuration: {configuration} (all game/platform TUs: "
           f"{' '.join(configuration_flags)})")
@@ -3267,19 +3347,27 @@ def build_android(args):
     OBJ_DIR = ANDROID_OBJ_DIR
     MSL_OVERRIDE = ANDROID_MSL_OVERRIDE
     PATCHED_INCLUDE = ANDROID_PATCHED_INCLUDE
-    _ANDROID_CC = {"clang": clang, "flags": android_common_flags() + configuration_flags,
-                   "aurora_flags": android_aurora_flags() + configuration_flags}
+    _ANDROID_CC = {"clang": clang, "flags": android_common_flags() + configuration_flags + source_flags,
+                   "aurora_flags": android_aurora_flags() + configuration_flags + source_flags}
 
     # --windowed = the aurora/SDL3/Dawn
     # graphics build as libmp6game.so for the APK shell. Default (no flag)
     # stays byte-for-byte the headless row.
     windowed = getattr(args, "windowed", False)
     if windowed and not os.path.isdir(AURORA_BUILD_ANDROID_RMLUI):
-        print(f"[FATAL] --windowed: {AURORA_BUILD_ANDROID_RMLUI} not configured/built -- see the "
-              "AURORA_BUILD_ANDROID_RMLUI comment block in tools/build.py (or "
-              "for the cmake recipe")
+        print(f"[FATAL] --windowed: {AURORA_BUILD_ANDROID_RMLUI} not configured/built -- "
+              "run `python tools/build_android_aurora.py` first")
         return 1
     if windowed:
+        # Refuse an older or differently configured renderer. Its static
+        # archives may otherwise bring profiling back into a player link.
+        cache = os.path.join(AURORA_BUILD_ANDROID_RMLUI, "CMakeCache.txt")
+        player_renderer = True
+        mode = "ON" if player_renderer else "OFF"
+        if not os.path.isfile(cache) or not _has_aurora_mode(cache, mode):
+            option = "" if player_renderer else " --diagnostics"
+            print(f"[FATAL] mismatched Android renderer. Run tools/build_android_aurora.py{option} first")
+            return 1
         if NATIVE_ROOT not in sys.path:
             sys.path.insert(0, NATIVE_ROOT)
         from setup.lib import step_toolchain
@@ -3332,10 +3420,6 @@ def build_android(args):
         # construction, like the touch overlay.
         units.append((os.path.join(NATIVE_ROOT, "src", "android", "saf_bridge.c"),
                       [], "plat_saf_bridge_aurora.o", "aurora"))
-        # Unlocked FPS frame telemetry; empty unless a test build defines
-        # MP6_FI_TELEMETRY (src/android/fi_telemetry.c).
-        units.append((os.path.join(NATIVE_ROOT, "src", "android", "fi_telemetry.c"),
-                      [], "plat_fi_telemetry_aurora.o", "aurora"))
         # Android performance hints (ADPF) for the game thread.
         units.append((os.path.join(NATIVE_ROOT, "src", "android", "adpf_hint.c"),
                       [], "plat_adpf_hint_aurora.o", "aurora"))
@@ -3363,12 +3447,18 @@ def build_android(args):
     # generate its own stamp TU or the .so link fails with an undefined
     # symbol -- which is exactly how this block's absence was discovered.
     # Distinct per android mode so aurora/headless never share a cached obj.
-    link_driver = clang.replace("clang.exe", "clang++.exe") if windowed else clang
-    link_flags = android_game_link_flags(windowed)
+    has_rel_cpp = any(unit[3] == "rel_cpp" for unit in units)
+    link_driver = clang.replace("clang.exe", "clang++.exe") if windowed or has_rel_cpp else clang
+    player_release = windowed and configuration == "release" and player_renderer
+    link_flags = android_game_link_flags(windowed, player_release=player_release)
+    if has_rel_cpp and not windowed:
+        link_flags += ["-static-libstdc++"]
     if windowed:
         link_items = _resolve_android_aurora_link_items() + [NOD_ANDROID_LIB.replace("\\", "/")]
     else:
         link_items = ["-lz", "-ldl", "-lm"]
+    if player_release:
+        link_items = player_link_items(link_items)
     stamp_hex = android_link_stamp(link_driver, objs, link_flags, link_items)
     stamp_mode = "_android_aurora" if windowed else "_android_headless"
     stamp_src = os.path.join(BUILD_DIR, f"mp6_link_stamp{stamp_mode}.c")
@@ -3434,15 +3524,14 @@ def build_android(args):
     if windowed:
         # ---- libmain.so (the APK bootstrap shell) + staging ----------------
         # src/android/mp6shell.c: pure-JNI bootstrap --
-        # System.loadLibrary("main") fires its JNI_OnLoad, which installs
-        # the stdout/stderr -> logcat pump, reuses mp6launcher.c's
+        # System.loadLibrary("main") fires its JNI_OnLoad, which reuses mp6launcher.c's
         # reserve+dlext shape verbatim to place libmp6game.so low, then
         # chain-calls the game image's own (SDL3-static) JNI_OnLoad so SDL
         # RegisterNatives binds the org.libsdl.app classes to the low
         # image. No SDL on this link line by design.
         shell_src = os.path.join(NATIVE_ROOT, "src", "android", "mp6shell.c")
         shell_path = os.path.join(ANDROID_AURORA_OUT_DIR, "libmain.so")
-        shell_cmd = [clang, "-target", ANDROID_TRIPLE] + configuration_flags + [
+        shell_cmd = [clang, "-target", ANDROID_TRIPLE] + configuration_flags + source_flags + [
                      "-g", "-Wall", "-Wextra",
                      # The two standalone android helpers are plain C with no
                      # game/Aurora headers, but they do share the port's own
@@ -3474,17 +3563,8 @@ def build_android(args):
         # decoupling: gradle never runs the NDK; this driver is the only
         # build brain and gradle only packages what it stages).
         #
-        # staging now STRIPS release-style
-        # (llvm-strip --strip-unneeded -- the debug APK was 141MB because
-        # the RelWithDebInfo DWARF rode into jniLibs; gradle's own strip
-        # task silently skips hand-placed jniLibs when it can't find the
-        # NDK). --strip-unneeded drops .debug_* AND the static .symtab but
-        # KEEPS .dynsym -- which is what dladdr symbolization
-        # (host_android.c's crash handler) actually reads, and every game
-        # symbol in the .so is dynamic-exported. The UNSTRIPPED originals
-        # stay in build/android/aurora/ as the debugging artifact; a
-        # dynsym sanity probe below fails the build if the stripped image
-        # ever stops carrying the symbols dladdr needs.
+        # Keep full symbols in build/android/aurora/. Stage stripped copies
+        # with only the dynamic exports required by the selected profile.
         llvm_strip = os.path.join(os.path.dirname(clang), "llvm-strip.exe")
         llvm_nm = os.path.join(os.path.dirname(clang), "llvm-nm.exe")
         jni_dir = os.path.join(NATIVE_ROOT, "packaging", "android", "app", "src",
@@ -3520,19 +3600,19 @@ def build_android(args):
                   f"found {sorted(staged_names)}")
             _remove_private_tree(jni_stage, jni_dir)
             return 1
-        # dladdr-symbolization sanity: the stripped game image must still
-        # export its dynamic symbols (dladdr reads .dynsym, not .symtab).
-        probe = subprocess.run([llvm_nm, "-D", os.path.join(jni_stage, "libmp6game.so")],
+        probe = subprocess.run([llvm_nm, "-D", "--defined-only", "-j",
+                                os.path.join(jni_stage, "libmp6game.so")],
                                capture_output=True, text=True)
-        wanted = ("mp6_android_main", "GameMain")
-        missing = [w for w in wanted if w not in probe.stdout]
-        if probe.returncode != 0 or missing:
-            print(f"[FATAL] stripped libmp6game.so lost dynamic symbols {missing} -- dladdr "
-                  "symbolization (crash handler) would break; check the strip flags\n"
-                  f"{probe.stderr}")
+        symbols = set(probe.stdout.splitlines())
+        try:
+            if probe.returncode != 0:
+                raise RuntimeError(f"Cannot read Android game exports: {probe.stderr}")
+            check_android_game_exports(symbols, player_release)
+        except RuntimeError as exc:
+            print(f"[FATAL] {exc}")
             _remove_private_tree(jni_stage, jni_dir)
             return 1
-        print(f"  dynsym probe: {', '.join(wanted)} present post-strip (dladdr symbolization intact)")
+        print(f"  Verified {len(symbols)} Android game exports after stripping")
         try:
             _install_staged_tree(jni_stage, jni_dir)
         except OSError as exc:
@@ -3560,7 +3640,7 @@ def build_android(args):
     # ---- build mp6launcher (single-TU exe, plain C, no game headers) -------
     launcher_src = os.path.join(NATIVE_ROOT, "src", "android", "mp6launcher.c")
     launcher_path = os.path.join(ANDROID_BUILD_DIR, "mp6launcher")
-    launcher_cmd = [clang, "-target", ANDROID_TRIPLE] + configuration_flags + [
+    launcher_cmd = [clang, "-target", ANDROID_TRIPLE] + configuration_flags + source_flags + [
                     "-g", "-Wall", "-Wextra",
                     "-I", SHIM_INCLUDE,  # include/mp6_path.h -- see libmain.so above
                     "-fPIE", "-pie", launcher_src, "-o", launcher_path,
@@ -3605,6 +3685,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--link-only", action="store_true")
+    ap.add_argument("--portable", action="store_true",
+                    help="Build a Windows release player that uses the launcher's content "
+                         "folder instead of a disc path from the build machine.")
+    ap.add_argument("--output-dir",
+                    help="Stage the Windows executable and its runtime files in this directory.")
     ap.add_argument(
         "--configuration", choices=sorted(ANDROID_OPTIMIZATION), default="debug",
         help="Native compile mode: debug=-O0 (default), "
@@ -3647,8 +3732,8 @@ def main():
                      help="With --target aarch64-android only: build the aurora/SDL3/Dawn "
                           "graphics libmp6game.so + the libmain.so APK bootstrap shell into "
                           "build/android/aurora/, and stage jniLibs for packaging/android. "
-                          "Requires external_refs/repos/aurora/build-android (see "
-                          "docs/BUILDING.md). Ignored on the Windows rows.")
+                          "Requires the Android Aurora tree (tools/build_android_aurora.py, "
+                          "see docs/BUILDING.md). Ignored on the Windows rows.")
     ap.add_argument("--coro-fibers", action="store_true",
                      help="A/B lever: build the Win32 FIBER "
                           "coroutine backend (src/host/host_win32.c) instead of the DEFAULT "
@@ -3657,6 +3742,10 @@ def main():
                           "puts every HuPrc process stack in the low-4GB arena. Emits a separate "
                           "'_corofib'-suffixed exe/objects so both backends can be A/B'd side by side.")
     args = ap.parse_args()
+    if args.portable and (args.target != "win-x86_64" or args.headless or args.configuration != "release"):
+        ap.error("--portable requires a windowed Windows --configuration release build")
+    if args.output_dir and args.target != "win-x86_64":
+        ap.error("--output-dir is only available for Windows builds")
 
     if NATIVE_ROOT not in sys.path:
         sys.path.insert(0, NATIVE_ROOT)
@@ -3677,7 +3766,7 @@ def main():
     if args.target == "aarch64-android":
         return build_android(args)  # self-contained; never touches the flow below
 
-    configure_windows(args.configuration)
+    configure_windows(args.configuration, portable=args.portable)
 
     try:
         _VERIFIED_ZIG_TREE_IDENTITY = step_toolchain.verified_required_zig_tree()
@@ -3688,9 +3777,13 @@ def main():
 
     # Canonical single-workspace checkout: plain exe names.
     coro_exe_suffix = "_corofib" if args.coro_fibers else ""
+    output_dir = BUILD_DIR
+    if args.configuration == "release":
+        output_dir = os.path.join(BUILD_DIR, "release-headless" if args.headless else "release")
+    if args.output_dir:
+        output_dir = os.path.abspath(args.output_dir)
     out_exe = os.path.join(
-        (os.path.join(BUILD_DIR, "release-headless" if args.headless else "release")
-         if args.configuration == "release" else BUILD_DIR),
+        output_dir,
         (f"mp6native_headless{coro_exe_suffix}.exe" if args.headless
          else f"mp6native{coro_exe_suffix}.exe"))
 
@@ -3717,7 +3810,10 @@ def main():
                   "run `python tools/fetch_nod.py --host`")
             return 1
         try:
-            _require_aurora_artifact_stamp("windows", _resolve_aurora_link_items())
+            windows_links = _resolve_aurora_link_items()
+            _require_aurora_artifact_stamp("windows", windows_links)
+            if args.portable:
+                windows_links = windows_portable_link_items(windows_links)
         except RuntimeError as exc:
             print(f"[FATAL] Aurora artifact provenance failed: {exc}")
             return 1
@@ -3748,7 +3844,7 @@ def main():
     stamp_inputs = sorted(objs)
     if not args.headless:
         stamp_inputs = stamp_inputs + sorted(
-            [it for it in _resolve_aurora_link_items() if os.path.isfile(it)]
+            [it for it in windows_links if os.path.isfile(it)]
             + [NOD_WIN_LIB]
         )
     else:
@@ -3787,7 +3883,8 @@ def main():
     if args.headless:
         # The null-platform link recipe -- no AURORA anywhere -- plus real
         # zlib (see MP6_ZLIB_LIB_ITEM's own comment above).
-        link_cmd = [ZIG, "cc", "-target", TARGET] + objs + [
+        link_lang = "c++" if any(unit[3] == "rel_cpp" for unit in units) else "cc"
+        link_cmd = [ZIG, link_lang, "-target", TARGET] + objs + [
             "-o", out_exe,
             f"-Wl,--image-base={IMAGE_BASE}",
             "-Wl,--no-dynamicbase",
@@ -3804,7 +3901,7 @@ def main():
             "-o", out_exe,
             f"-Wl,--image-base={IMAGE_BASE}",
             "-Wl,--no-dynamicbase",
-        ] + _resolve_aurora_link_items() + [
+        ] + windows_links + [
             # nod import lib (disc-image import). An MSVC import lib is
             # ABI-neutral to consume -- the same class of prebuilt as
             # SDL3.lib/webgpu_dawn.lib already on this line; nod.dll rides
@@ -3827,7 +3924,10 @@ def main():
         print("\nCopying Aurora runtime DLLs next to the exe...")
         try:
             copy_aurora_runtime_dlls(os.path.dirname(out_exe))
-        except (OSError, RuntimeError) as exc:
+            if args.target == "win-x86_64":
+                stage_upscalers(os.path.dirname(out_exe))
+                stage_raytracing_helper(os.path.dirname(out_exe))
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
             print(f"[FATAL] runtime deployment failed: {exc}")
             return 1
         # Stage the ripped launcher resources
@@ -3844,7 +3944,7 @@ def main():
         except (OSError, RuntimeError) as exc:
             print(f"[FATAL] launcher resource deployment failed: {exc}")
             return 1
-        print("  staged exact launcher resource tree -> build/res")
+        print(f"  staged exact launcher resource tree -> {res_dst}")
     else:
         # --headless links real zlib too (MP6_ZLIB_LIB_ITEM above) -- needs
         # its DLL alongside the exe same as any other dynamically-linked

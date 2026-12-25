@@ -1,0 +1,17 @@
+--- a/src/game/esprite.c
++++ b/src/game/esprite.c
+@@ -46,0 +47,2 @@
++    if ((unsigned)gid >= HUSPR_GROUP_MAX || HuSprGrpData[gid].sprNum != HUSPR_MAX ||
++        !HuSprGrpData[gid].sprId) return HUSPR_NONE;
+@@ -101,3 +103,8 @@
+-    HuSprGrpMemberKill(gid, esprite[spriteSlotIndex].groupMemberIndex);
+-    espanim[esprite[spriteSlotIndex].animationSlot].referenceCount--;
+-    esprite[spriteSlotIndex].animationSlot = HUSPR_NONE;
++    /* A reset or an earlier cleanup can already have retired this slot. */
++    if ((unsigned)spriteSlotIndex >= HUSPR_MAX) return;
++    ESPRITE *slot = &esprite[spriteSlotIndex];
++    s16 animation = slot->animationSlot;
++    if ((unsigned)animation >= HUSPR_MAX || !espanim[animation].referenceCount) return;
++    slot->animationSlot = HUSPR_NONE;
++    HuSprGrpMemberKill(gid, slot->groupMemberIndex);
++    espanim[animation].referenceCount--;

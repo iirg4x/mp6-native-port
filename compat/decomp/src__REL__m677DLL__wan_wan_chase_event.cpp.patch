@@ -1,0 +1,53 @@
+--- a/src/REL/m677DLL/wan_wan_chase_event.cpp
++++ b/src/REL/m677DLL/wan_wan_chase_event.cpp
+@@ -26,2 +26,2 @@
+-static void appendDecreasingArcRoute(WanWanChaseEvent *walk, std::vector<Vec> *route);
+-static void appendIncreasingArcRoute(WanWanChaseEvent *walk, std::vector<Vec> *route);
++static void appendDecreasingArcRoute(WanWanChaseEvent *walk, RelVector<Vec> *route);
++static void appendIncreasingArcRoute(WanWanChaseEvent *walk, RelVector<Vec> *route);
+@@ -32,12 +32,12 @@
+-static Vec chaseRoutePoints[11] = {
+-    { cmToWorld(-400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(-135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(400.0f), 0.0f, cmToWorld(400.0f) },
+-    { 0.0f, 0.0f, cmToWorld(667.0f) },
+-    { cmToWorld(-400.0f), 0.0f, cmToWorld(450.0f) },
+-    { 0.0f, 0.0f, cmToWorld(600.0f) },
+-    { cmToWorld(400.0f), 0.0f, cmToWorld(450.0f) },
+-    { 0.0f, 0.0f, cmToWorld(300.0f) },
+-    { 0.0f, 0.0f, cmToWorld(1200.0f) },
+-    { 0.0f, 0.0f, cmToWorld(1000.0f) },
++static constexpr Vec chaseRoutePoints[11] = {
++    { -400.0f, 0.0f, 400.0f },
++    { -135.0f, 0.0f, 400.0f },
++    { 135.0f, 0.0f, 400.0f },
++    { 400.0f, 0.0f, 400.0f },
++    { 0.0f, 0.0f, 667.0f },
++    { -400.0f, 0.0f, 450.0f },
++    { 0.0f, 0.0f, 600.0f },
++    { 400.0f, 0.0f, 450.0f },
++    { 0.0f, 0.0f, 300.0f },
++    { 0.0f, 0.0f, 1200.0f },
++    { 0.0f, 0.0f, 1000.0f },
+@@ -47 +47 @@
+-static float chaseLoopHalfWidth = (chaseRoutePoints[7].x - chaseRoutePoints[5].x) / 2.0f;
++static constexpr float chaseLoopHalfWidth = (chaseRoutePoints[7].x - chaseRoutePoints[5].x) / 2.0f;
+@@ -50 +50 @@
+-static float chaseLoopHalfDepth = (chaseRoutePoints[6].z - chaseRoutePoints[8].z) / 2.0f;
++static constexpr float chaseLoopHalfDepth = (chaseRoutePoints[6].z - chaseRoutePoints[8].z) / 2.0f;
+@@ -53 +53 @@
+-static Vec chaseLoopCenter = {
++static constexpr Vec chaseLoopCenter = {
+@@ -60 +60 @@
+-static std::vector<Vec> firstChaseLoopRoute;
++MP6_REL_OBJECT(RelVector<Vec>, firstChaseLoopRoute)
+@@ -63 +63 @@
+-static std::vector<Vec> secondChaseLoopRoute;
++MP6_REL_OBJECT(RelVector<Vec>, secondChaseLoopRoute)
+@@ -208 +208 @@
+-static void appendDecreasingArcRoute(WanWanChaseEvent *, std::vector<Vec> *route)
++static void appendDecreasingArcRoute(WanWanChaseEvent *, RelVector<Vec> *route)
+@@ -224 +224 @@
+-static void appendIncreasingArcRoute(WanWanChaseEvent *, std::vector<Vec> *route)
++static void appendIncreasingArcRoute(WanWanChaseEvent *, RelVector<Vec> *route)

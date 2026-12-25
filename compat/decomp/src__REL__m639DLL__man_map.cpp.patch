@@ -1,0 +1,91 @@
+--- a/src/REL/m639DLL/man_map.cpp
++++ b/src/REL/m639DLL/man_map.cpp
+@@ -20,0 +21,2 @@
++#include <string.h>
++#include "mp6_widescreen.h"
+@@ -24,0 +27,66 @@
++
++/* PC widescreen: mirror images that carry scenery on past the edges of the
++ * 4:3 view, each standing on the plane where its original is cut off, so the
++ * two meet edge to edge (no face lies in either plane):
++ * - the players' cliff-top strip (misaki, its cliff face misaki_kabe), cut
++ *   off straight just past the right edge of the 4:3 view at its own plane
++ *   x = -2025;
++ * - the right headland (island01), whose open end at its own x = -0.81 sits
++ *   right on the edge of a 16:9 view, so sky showed in the notch under the
++ *   ridge there.
++ * Each copy links its map model, shows only the named meshes, and draws only
++ * while the view is wide; they always exist so model numbering is the same at
++ * every aspect. Mirror images face the other way (attribute bit 23). */
++static s16 mp6WideStrip = -1;
++static s16 mp6WideHeadland = -1;
++
++static s16 mp6WideMirror(s16 model, const char *first, const char *second, s16 layer)
++{
++    s16 copy = fn_80025D4C(model);
++    HSF_DATA *hsf = lbl_802C01C8[copy].hsf;
++    for (int object = 0; object < hsf->objectNum; ++object) {
++        HSF_OBJECT *mesh = &hsf->object[object];
++        if (mesh->type == HSF_OBJ_MESH &&
++            (!mesh->name || (strcmp(mesh->name, first) && (!second || strcmp(mesh->name, second))))) {
++            mesh->flags |= HSF_MATERIAL_DISPOFF;
++        }
++    }
++    fn_80026B8C(copy, layer);
++    fn_800269E8(copy, 1 << 23);
++    if (mp6_widescreen_scale_factor() <= 1.0f) {
++        fn_800269E8(copy, 1);
++    }
++    return copy;
++}
++
++static void mp6WideMirrors(s16 map, s16 strip)
++{
++    /* The strip stands at (294.31, 1700.63) turned 45 degrees, so its plane
++     * x = -2025 passes through (-1137.6, 268.7) with normal (1, 0, 1) / sqrt 2:
++     * the reflection is a turn of -90 degrees after flipping x, then
++     * 2 (p . n) n. */
++    mp6WideStrip = mp6WideMirror(strip, "misaki", "misaki_kabe", 3);
++    fn_80026760(mp6WideStrip, -868.9f, 0.0f, -868.9f);
++    fn_80026808(mp6WideStrip, 0.0f, -90.0f, 0.0f);
++    fn_800268B0(mp6WideStrip, -1.0f, 1.0f, 1.0f);
++    /* island01 is unturned at x = -3144.15, so its end lies on the world
++     * plane x = -3144.96: flip x about it. */
++    mp6WideHeadland = mp6WideMirror(map, "island01", NULL, 1);
++    fn_80026760(mp6WideHeadland, -6289.92f, 0.0f, 0.0f);
++    fn_800268B0(mp6WideHeadland, -1.0f, 1.0f, 1.0f);
++    if (mp6_widescreen_scale_factor() > 1.334f) fn_800269E8(mp6WideHeadland, 1);
++}
++
++static void mp6WideMirrorsShow()
++{
++    s16 copies[2] = { mp6WideStrip, mp6WideHeadland };
++    for (int i = 0; i < 2; ++i) {
++        if (copies[i] < 0) continue;
++        const float k = mp6_widescreen_scale_factor();
++        if (k > 1.0f && (copies[i] != mp6WideHeadland || k <= 1.334f)) {
++            fn_80026A44(copies[i], 1);
++        } else {
++            fn_800269E8(copies[i], 1);
++        }
++    }
++}
+@@ -35,0 +104 @@
++    mp6_widescreen_extend_bay(sceneModel0, sceneModel1);
+@@ -47,0 +117 @@
++    mp6WideMirrors(sceneModel1, lightModel);
+@@ -61 +131,11 @@
+-SceneOwner::~SceneOwner() {}
++SceneOwner::~SceneOwner()
++{
++    if (mp6WideStrip >= 0) {
++        fn_800262D0(mp6WideStrip);
++        mp6WideStrip = -1;
++    }
++    if (mp6WideHeadland >= 0) {
++        fn_800262D0(mp6WideHeadland);
++        mp6WideHeadland = -1;
++    }
++}
+@@ -96,0 +177 @@
++    mp6WideMirrorsShow();

@@ -1,0 +1,4 @@
+--- a/include/REL/m611DLL/motion_candidate_table.h
++++ b/include/REL/m611DLL/motion_candidate_table.h
+@@ -14,0 +15 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,21 @@
+--- a/src/REL/m610DLL/capture_effect.cpp
++++ b/src/REL/m610DLL/capture_effect.cpp
+@@ -1,0 +2 @@
++#include "mp6_widescreen.h"
+@@ -54,0 +56 @@
++    updateCount = 0;
+@@ -61 +62,0 @@
+-    f32 firstOffset;
+@@ -73,2 +74 @@
+-            /* This random height is calculated and discarded. */
+-            firstOffset = 100.0f + RandomFloat(200.0f);
++            offset.y = 100.0f + RandomFloat(200.0f);
+@@ -100 +100,2 @@
+-    C_MTXLightPerspective(lightPerspective, camera->fov, camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
++    C_MTXLightPerspective(lightPerspective, mp6_widescreen_camera_draw_fov(0, camera->fov),
++                          camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -104 +105 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -182,0 +184 @@
++    GXEnd();

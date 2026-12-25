@@ -1,0 +1,13 @@
+--- a/src/REL/m672DLL/resources.cpp
++++ b/src/REL/m672DLL/resources.cpp
+@@ -3,0 +4 @@
++#include "mp6_widescreen.h"
+@@ -70,0 +72,8 @@
++    /* Widescreen: a wide view looks over the top of the hall's side walls and
++     * past their near ends. Continue both tiers and the floor
++     * toward the camera, and the upper brickwork upward. */
++    mp6_widescreen_extend_castle_walls(lightAnimation->modelId);
++    mp6_widescreen_extend_edge(lightAnimation->modelId, "cube23", 2, 3000.0f);
++    mp6_widescreen_extend_edge(lightAnimation->modelId, "cube37", 2, -3000.0f);
++    mp6_widescreen_extend_edge(shadowAnimation->modelId, "grid3", 2, 5.0f);
++    mp6_widescreen_extend_edge(shadowAnimation->modelId, "grid8", 2, -5.0f);

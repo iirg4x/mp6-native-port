@@ -1,0 +1,51 @@
+--- a/src/board/star.c
++++ b/src/board/star.c
+@@ -1,0 +2,2 @@
++#include <stdlib.h>
++#include "mp6_rt_scene.h"
+@@ -181,2 +183,2 @@
+-/* This owner consumes the target's signed 16-bit guide-model return view. */
+-MBMODELID mbGuideModelGet(OMOBJ *obj);
++/* Native declarations must match the recovered provider's full int return. */
++int mbGuideModelGet(OMOBJ *obj);
+@@ -249,0 +252,6 @@
++
++void mp6_board_star_set_ui(int objNo, BOOL enabled)
++{
++    OMOBJ *obj = starOMObj[objNo];
++    mp6_rt_scene_mark_ui(mbObjModelIDGet(obj->mdlId[0]), enabled);
++}
+@@ -707,3 +715,4 @@
+-        /* This passes &pos (a pointer-to-pointer), not pos; StarPlayerCreate interprets the pointer
+-         * bytes as vector coordinates. */
+-        objNo = StarPlayerCreate(playerNo, (HuVecF *)&pos);
++        /* Native: the retail parameter-address path depends on the PPC stack.
++         * A host pointer object is not a HuVecF; retain the port's explicit
++         * position input rather than interpreting pointer/adjacent stack bytes. */
++        objNo = StarPlayerCreate(playerNo, pos);
+@@ -1092 +1101,13 @@
+-            dataP->color.a = 255.0f * (1.0f - weight);
++            /* MP6_NATIVE_PORT: the SIXTH site of the trap class in
++             * include/mp6_hwcast.h, and the one the extended board drive
++             * hit once the five projection sites were fixed -- an IMPLICIT
++             * float->u8 conversion, which is why a grep for casts never saw
++             * it. `weight` is `dataP->time++ / (float)dataP->activeF`, and a
++             * particle slot that is still zero-filled has activeF == 0: the
++             * `dataP->activeF < 0` re-seed above does not fire for 0, so the
++             * division yields NaN (time 0) or +inf, and 255 * (1 - that) then
++             * converted out of range and aborted the process at
++             * board/star.c:1008. fctiwz maps both to 0x80000000, whose low
++             * byte is 0 -- an invisible particle, which is exactly what the
++             * console showed. */
++            dataP->color.a = (u8)MP6_FCTIWZ_S32(255.0f * (1.0f - weight));
+@@ -1599,0 +1621 @@
++    mp6_rt_scene_mark_ui(modelId, TRUE);
+@@ -1608,0 +1631 @@
++        mp6_rt_scene_mark_ui(mbObjModelIDGet(work->modelId[i]), TRUE);
+@@ -2355,3 +2378,3 @@
+-        /* This passes &pos (a pointer-to-pointer), not pos; ZtarPlayerCreate interprets the pointer
+-         * bytes as vector coordinates. */
+-        objNo = ZtarPlayerCreate(playerNo, (HuVecF *)&pos);
++        /* Native: as above, use the supplied vector, not host pointer bytes.
++         * The previous port already used this input for positioned awards. */
++        objNo = ZtarPlayerCreate(playerNo, pos);

@@ -1,0 +1,7 @@
+--- a/include/REL/framework/event.h
++++ b/include/REL/framework/event.h
+@@ -9,2 +9,2 @@
+-void sendEvent(int channel, unsigned long value, void *context, float delay);
+-void sendEvent(int channel, unsigned long value, float delay);
++void sendEvent(int channel, u32 value, void *context, float delay);
++void sendEvent(int channel, u32 value, float delay);

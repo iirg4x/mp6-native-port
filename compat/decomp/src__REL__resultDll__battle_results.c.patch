@@ -1,0 +1,33 @@
+--- a/src/REL/resultDll/battle_results.c
++++ b/src/REL/resultDll/battle_results.c
+@@ -0,0 +1,5 @@
++#include "game/hsfex.h"
++#include "mp6_rt_scene.h"
++#include "mp6_board_compat.h"
++#include "mp6_widescreen.h"
++#include "game/esprite.h"
+@@ -132 +137,6 @@
+-    u8 renderSettings[64];
++    /* [MP6] The particle renderer's private fields, ending with its anim
++     * and pattern-coordinate pointers. 64 opaque bytes put `particles` on
++     * the pattern coordinates once pointers are 8 bytes wide. */
++    u8 renderSettings[56];
++    void *anim;
++    void *patternCoords;
+@@ -329,0 +340,4 @@
++    /* Cover with the plain sky and move the corner clouds out to the live
++     * frame edges; the centre emblem and cloud art keep their native size. */
++    mp6_widescreen_scale_backdrop(handle, "Back", 0);
++    mp6_widescreen_split_object_x(handle, "clouds");
+@@ -331,0 +346 @@
++    mp6_rt_scene_mark_ui(handle, 1);
+@@ -382,0 +398 @@
++        mp6_rt_scene_mark_ui(handle, 1);
+@@ -392,0 +409 @@
++        mp6_rt_scene_mark_ui(handle, 1);
+@@ -400,0 +418 @@
++        mp6_rt_scene_mark_ui(handle, 1);
+@@ -1007,0 +1026,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

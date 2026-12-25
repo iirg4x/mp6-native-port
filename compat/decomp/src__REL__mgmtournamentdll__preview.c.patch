@@ -1,0 +1,60 @@
+--- a/src/REL/mgmtournamentdll/preview.c
++++ b/src/REL/mgmtournamentdll/preview.c
+@@ -0,0 +1,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_mgmtournament_native.h"
+@@ -34,2 +36,2 @@
+-void fn_1_898(HU3D_MODEL *model, Mtx *matrix);
+-void fn_1_854(s16 layerNo);
++
++
+@@ -65,3 +67,5 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSprite != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
++            HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        }
+@@ -86,0 +91,4 @@
++    /* The order array needs one slot for its terminator. */
++    if (gameCount < 0 || gameOrder == NULL) gameCount = 0;
++    if (gameCount >= (s16)sizeof(lbl_1_bss_2))
++        gameCount = (s16)sizeof(lbl_1_bss_2) - 1;
+@@ -88,0 +97,4 @@
++    lbl_1_bss_84 = lbl_1_bss_98;
++    lbl_1_bss_2[0] = 255;
++    lbl_1_bss_8C = NULL;
++    if (gameCount == 0) return;
+@@ -90,0 +103,4 @@
++    if (lbl_1_bss_8C == NULL) {
++        lbl_1_bss_0 = 0;
++        return;
++    }
+@@ -105 +120,0 @@
+-    lbl_1_bss_84 = lbl_1_bss_98;
+@@ -112,0 +128 @@
++    if (lbl_1_bss_0 <= 0 || lbl_1_bss_8C == NULL) return;
+@@ -177,3 +193,5 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSprite != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
++            HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        }
+@@ -198,2 +216,4 @@
+-    fn_8002BCDC(0, 0, 284,
+-                  256, GX_TF_RGB565, 0, lbl_1_bss_94);
++    if (HuTHPStartCheck() != 0) {
++        fn_8002BCDC((s16)((mp6_widescreen_render_width() - 640) / 2), 0, 284,
++                      256, GX_TF_RGB565, 0, lbl_1_bss_94);
++    }
+@@ -244,0 +265 @@
++    GXEnd();
+@@ -263 +284,2 @@
+-}
++    GXEnd();
++}

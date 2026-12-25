@@ -20,14 +20,12 @@ import apply_patches  # noqa: E402
 from setup.lib import step_aurora  # noqa: E402
 
 PATCH_DIR = os.path.join(NATIVE_ROOT, "compat", "aurora", "deps")
-# patch file -> the fetched tree it applies to
+# patch file -> the fetched tree it applies to (the web build applies
+# imgui-emdawnwebgpu.patch itself, tools/build_wasm.py)
 DEP_PATCHES = {
     "abseil-mingw-skip-windows-globalization.patch": "abseil-cpp-src",
     "rmlui-update-diagnostics.patch": "rmlui-src",
     "rmlui-transparent-text-paint.patch": "rmlui-src",
-}
-WEB_DEP_PATCHES = {
-    "imgui-emdawnwebgpu.patch": "imgui-src",
 }
 
 
@@ -47,11 +45,10 @@ def _applied(root, patch):
     return True
 
 
-def problems(deps_dir, web=False):
+def problems(deps_dir):
     """Patches that are not applied in deps_dir (empty when all are)."""
-    table = dict(DEP_PATCHES, **(WEB_DEP_PATCHES if web else {}))
     out = []
-    for patch, tree in table.items():
+    for patch, tree in DEP_PATCHES.items():
         root = os.path.join(deps_dir, tree)
         if not os.path.isdir(root):
             out.append(f"{tree} is missing from {deps_dir}")
@@ -60,20 +57,45 @@ def problems(deps_dir, web=False):
     return out
 
 
-def apply(deps_dir, web=False):
-    """Apply every dependency patch that is not applied yet."""
-    table = dict(DEP_PATCHES, **(WEB_DEP_PATCHES if web else {}))
-    for patch, tree in table.items():
+def _remove_update_timings(root, patch):
+    """Undo only the exact diagnostic hunks in a reused RmlUi source tree."""
+    section, = _sections(patch)
+    path = os.path.join(root, *section["new"].split("/"))
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+    if "MP6_RML_UPDATE_TIMINGS" not in text:
+        if "UpdateTimings timings;" in text:
+            raise RuntimeError(f"Unrecognized partial RmlUi timing patch in {path}")
+        return
+    if not step_aurora._section_is_applied(apply_patches, text, section["body"]):
+        raise RuntimeError(f"Refusing to change mismatched RmlUi timing code in {path}")
+    lines = text.splitlines(keepends=True)
+    for hunk in reversed(apply_patches._parse_hunks(section["body"])):
+        start = hunk["new_start"] - 1
+        lines[start:start + len(hunk["new_lines"])] = hunk["old_lines"]
+    restored = "".join(lines)
+    if apply_patches.apply_unified_diff(restored, section["body"], label=patch) != text:
+        raise RuntimeError(f"RmlUi timing patch does not round-trip in {path}")
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+        f.write(restored)
+
+
+def apply(deps_dir, *, diagnostics=True):
+    """Apply the requested patches, including on a tree that changed modes."""
+    for patch, tree in DEP_PATCHES.items():
         root = os.path.join(deps_dir, tree)
         if not os.path.isdir(root):
             raise RuntimeError(f"{tree} is missing from {deps_dir}")
+        if patch == "rmlui-update-diagnostics.patch" and not diagnostics:
+            _remove_update_timings(root, patch)
+            continue
         if _applied(root, patch):
             continue
         if not step_aurora._apply_patch(apply_patches, os.path.join(PATCH_DIR, patch), [root]):
             raise RuntimeError(f"{patch}: target files missing under {root}")
 
 
-def copy_sources(source_deps, dest_deps, web=False):
+def copy_sources(source_deps, dest_deps, *, diagnostics=True):
     """Copy every fetched *-src tree from source_deps and apply the patches.
     Returns FETCHCONTENT_SOURCE_DIR_* definitions for CMake."""
     if not os.path.isdir(source_deps):
@@ -87,7 +109,7 @@ def copy_sources(source_deps, dest_deps, web=False):
         if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(dst)):
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=True)
         definitions.append(f"-DFETCHCONTENT_SOURCE_DIR_{name[:-4].upper()}={dst.replace(os.sep, '/')}")
-    apply(dest_deps, web=web)
+    apply(dest_deps, diagnostics=diagnostics)
     return definitions
 
 
@@ -114,14 +136,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", metavar="DEPS_DIR")
     parser.add_argument("--apply", metavar="DEPS_DIR")
-    parser.add_argument("--web", action="store_true")
     args = parser.parse_args()
     if args.apply:
-        apply(args.apply, web=args.web)
+        apply(args.apply)
         print("dependency patches applied in", args.apply)
         return 0
     if args.check:
-        found = problems(args.check, web=args.web)
+        found = problems(args.check)
         for line in found:
             print(line)
         return 1 if found else 0

@@ -1,0 +1,36 @@
+--- a/src/REL/mdpresultdll/mdpresult.c
++++ b/src/REL/mdpresultdll/mdpresult.c
+@@ -1 +1,2 @@
+-/* Builds the minigame result screen, including player summaries and character cues. */
++#include "mp6_widescreen.h"
++#include "mp6_rt_scene.h"
+@@ -640,5 +641,3 @@
+-    Hu3DCameraPerspectiveSet(1, 30.0f, 10.0f,
+-        10000.0f, 1.2f);
+-    Hu3DCameraViewportSet(1, 0.0f, 0.0f,
+-        640.0f, 480.0f, 0.0f,
+-        1.0f);
++    /* Same live Hor+ camera registration as Party Mode. */
++    mp6_widescreen_camera_widen(1, 30.0f, 10.0f, 10000.0f,
++        1.2f, 480.0f);
+@@ -1043,0 +1043 @@
++    mp6_rt_scene_mark_ui(obj->mdlId[0], TRUE); /* Statistics graph cursor. */
+@@ -1610,0 +1611,5 @@
++    /* Extend only the outer ring of the authored 5x5 floor grid.
++     * Continue the theater border separately; center props stay native. */
++    mp6_widescreen_extrude_model_border_xz(obj->mdlId[0], "yuka");
++    mp6_widescreen_extend_results_set(obj->mdlId[0]);
++
+@@ -5586,0 +5592,6 @@
++    /* The results layout borrows the actors from the world scene. */
++    for (s16 i = 0; i < 4; ++i) {
++        mp6_rt_scene_mark_ui(lbl_1_bss_C->mdlId[i], FALSE);
++    }
++    mp6_rt_scene_mark_ui(lbl_1_bss_4->mdlId[0], FALSE);
++    mp6_rt_scene_mark_ui(lbl_1_bss_8->mdlId[0], FALSE);
+@@ -6355 +6366 @@
+-        return;
++        return 0;
+@@ -6501,0 +6513,2 @@
++                /* Native GX submission closes explicitly; hardware GXEnd is empty. */
++                GXEnd();

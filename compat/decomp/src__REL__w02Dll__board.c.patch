@@ -1,0 +1,679 @@
+--- a/src/REL/w02Dll/board.c
++++ b/src/REL/w02Dll/board.c
+@@ -0,0 +1,4 @@
++#include "mp6_gxarray_registry.h" /* sprite arrays: real sizes for Aurora */
++#include "mp6_widescreen.h"
++#include "mp6_board_compat.h"
++#include "mp6_board.h"
+@@ -135 +139 @@
+-    int boardModelId;
++    union { int boardModelId; int state; };
+@@ -145,2 +149,4 @@
+-    int spaceIds[32];
+-    int spaceTypes[32];
++    union {
++        struct { int spaceIds[32], spaceTypes[32]; };
++        int allSpaceIds[64];
++    };
+@@ -160,0 +167,2 @@
++/* One native owner replaces the recovered PPC-offset partial work views.
++ * Pointer growth must move every consumer together, including sprite headers. */
+@@ -182,3 +190,4 @@
+-    int linkedSpaceBaseModel;
+-    int linkedSpaceBodyModel;
+-    int eyeModel;
++    union {
++        struct { int linkedSpaceBaseModel, linkedSpaceBodyModel, eyeModel; };
++        int machineModels[3];
++    };
+@@ -213 +222 @@
+-    SpriteEffect *effects;
++    FlyingEffect *effects;
+@@ -293,0 +303,4 @@
++/* [MP6] The capsule station's view of the board work (lbl_1_bss_8, a
++ * PositionModel). The skipped spans hold pointers, so they are sized from
++ * PositionModel itself: fixed byte counts only lined up with 4-byte
++ * pointers, and natively put every field below on the wrong member. */
+@@ -295 +308 @@
+-    u8 boardState[4584];
++    u8 boardState[offsetof(PositionModel, attachedModel)];
+@@ -297 +310 @@
+-    u8 attachmentState[184];
++    u8 attachmentState[offsetof(PositionModel, parentModel) - offsetof(PositionModel, restorePlayer)];
+@@ -307 +320 @@
+-    u8 mapState[168];
++    u8 mapState[offsetof(PositionModel, particlesDisabled) - offsetof(PositionModel, starModel)];
+@@ -309,0 +323,14 @@
++#define MP6_CAPSULE_VIEW(field, owner) \
++    _Static_assert(offsetof(CapsuleStation, field) == offsetof(PositionModel, owner), #field)
++MP6_CAPSULE_VIEW(stationModel, attachedModel);
++MP6_CAPSULE_VIEW(launchBaseModel, parentModel);
++MP6_CAPSULE_VIEW(cannonModel, pairedModel);
++MP6_CAPSULE_VIEW(shotIndex, throwPathIndex);
++MP6_CAPSULE_VIEW(shotCount, throwPathCount);
++MP6_CAPSULE_VIEW(shots, throwPaths);
++MP6_CAPSULE_VIEW(shotsStopped, throwStopped);
++MP6_CAPSULE_VIEW(spaceModels, spaceModels);
++MP6_CAPSULE_VIEW(eventModel, eventModel);
++MP6_CAPSULE_VIEW(mapDisplayModel, mapDisplayModel);
++MP6_CAPSULE_VIEW(mapEffectsHidden, particlesDisabled);
++#undef MP6_CAPSULE_VIEW
+@@ -323,49 +350,7 @@
+-typedef struct EventModelEntry {
+-    s32 modelId;
+-    s32 entryIndex;
+-    s32 flightStage;
+-    s32 age;
+-    s32 travelFrames;
+-    float jumpHeight;
+-    float rotationSpeed;
+-    HuVecF start;
+-    HuVecF end;
+-    HuVecF bend;
+-    HuVecF rotation;
+-} EventModelEntry;
+-
+-typedef struct EventMapMarker {
+-    s32 modelId;
+-    s32 spaceId;
+-    s32 linkedSpace;
+-} EventMapMarker;
+-
+-typedef struct EventSpriteEffect {
+-    s32 objectId;
+-    s32 flightSlot;
+-    u8 stateData[16];
+-    BOOL active;
+-    u8 trajectoryData[140];
+-} EventSpriteEffect;
+-
+-typedef struct EventFlyingEffect {
+-    s32 objectId;
+-    s32 state;
+-    s32 age;
+-    s32 travelFrames;
+-    s32 remainingFrames;
+-    s32 mode;
+-    BOOL active;
+-    HuVecF position;
+-    HuVecF previousPosition;
+-    HuVecF rotation;
+-    HuVecF positionHistory[4];
+-    HuVecF start;
+-    HuVecF control;
+-    HuVecF end;
+-    float spinAngle;
+-    float spinSpeedSlope;
+-    float startDrift;
+-    float spiralRadius;
+-    float spinRateScale;
+-} EventFlyingEffect;
++typedef ModelEntry EventModelEntry;
++
++typedef MapMarker EventMapMarker;
++
++typedef FlyingEffect EventSpriteEffect;
++
++typedef FlyingEffect EventFlyingEffect;
+@@ -416 +401 @@
+-    u32 callbackAddress;
++    void *callbackAddress;
+@@ -419 +404 @@
+-    u32 linkedModelAddress;
++    HU3D_MODEL *linkedModelAddress;
+@@ -422,91 +407,5 @@
+-typedef struct EventPathSpaces {
+-    s32 state;
+-    s32 modelId;
+-    s32 spaceCount;
+-    s32 modelSpaceCount;
+-    float length;
+-    float travelDistance;
+-    HuVecF end;
+-    HuVecF start;
+-    HuVecF markerStart;
+-    HuVecF positions[32];
+-    s32 spaceIds[32];
+-    s32 spaceTypes[32];
+-} EventPathSpaces;
+-
+-typedef struct EventThrowPath {
+-    BOOL ready;
+-    s32 state;
+-    s32 age;
+-    s32 travelFrames;
+-    HuVecF start;
+-    HuVecF bend;
+-    HuVecF end;
+-    HuVecF trailStart;
+-    HuVecF trailEnd;
+-} EventThrowPath;
+-
+-typedef struct BoardModels {
+-    s32 primaryModel;
+-    s32 secondaryModel;
+-    s32 spaceCount;
+-    s32 spaceState;
+-    ModelTransform transforms[14];
+-    SpaceBinding bindings[32];
+-    EventPathSpaces paths[5];
+-    u8 earlierState[8];
+-    s32 particleModels[4];
+-    s32 coinRewardCount;
+-    EventMapMarker markers[3];
+-    s32 markerCount;
+-    s32 markerEffectModels[5];
+-    s32 models[3];
+-    s32 attachedModel;
+-    s32 restorePlayer;
+-    HSF_MATERIAL *materialBackup;
+-    HSF_PALETTE *paletteBackup;
+-    s32 *objectData;
+-    s32 linkedSpaceBaseModel;
+-    s32 linkedSpaceBodyModel;
+-    s32 eyeModel;
+-    s32 attachmentModel;
+-    s32 subAttachmentModel;
+-    u8 laterState[4];
+-    OMOBJ *entryObject;
+-    EventModelEntry *entryData;
+-    u8 positionState[8];
+-    s32 positionModel;
+-    s32 hookedModel;
+-    s32 displayModels[4];
+-    s32 hiddenModel;
+-    u8 spaceData[20];
+-    HuVecF flightOrigin;
+-    HuVecF flightDestination;
+-    OMOBJ *modelObject;
+-    EventFlyingEffect *flyingModels;
+-    BOOL modelsEnabled;
+-    OMOBJ *coinObject;
+-    EventFlyingEffect *flyingCoins;
+-    BOOL coinsEnabled;
+-    s32 leverObjectId;
+-    s32 liftObjectId;
+-    s32 characterObjectId;
+-    OMOBJ *effectObject;
+-    EventSpriteEffect *effects;
+-    ANIMDATA *effectAnimation;
+-    s32 effectModel;
+-    float effectScale;
+-    s32 parentModel;
+-    s32 pairedModel;
+-    s32 throwPathIndex;
+-    s32 throwPathCount;
+-    EventThrowPath *throwPaths;
+-    BOOL throwStopped;
+-    s32 spaceModels[3];
+-    s32 eventModel;
+-    s32 mapDisplayModel;
+-    s32 starModel;
+-    s32 mapModels[5];
+-    u8 laterEventState[144];
+-    BOOL mapView;
+-} BoardModels;
++typedef PathSpaces EventPathSpaces;
++
++typedef ThrowPath EventThrowPath;
++
++typedef PositionModel BoardModels;
+@@ -577,9 +476 @@
+-typedef struct BoardEffects {
+-    u8 earlierState[4716];
+-    OMOBJ *modelObject;
+-    EventFlyingEffect *models;
+-    BOOL modelsEnabled;
+-    OMOBJ *coinObject;
+-    EventFlyingEffect *coins;
+-    BOOL coinsEnabled;
+-} BoardEffects;
++typedef PositionModel BoardEffects;
+@@ -589,8 +480 @@
+-typedef struct TransferWork {
+-    u8 earlierState[4512];
+-    EventMapMarker markers[3];
+-    s32 markerCount;
+-    s32 markerEffectModels[5];
+-    s32 models[3];
+-    s32 attachedModel;
+-} TransferWork;
++typedef PositionModel TransferWork;
+@@ -608,12 +492,3 @@
+-typedef struct SpaceGroup {
+-    s32 state;
+-    s32 modelId;
+-    s32 spaceCount;
+-    u8 displayData[432];
+-    s32 spaceIds[64];
+-} SpaceGroup;
+-
+-typedef struct SpaceEffectWork {
+-    u8 earlierState[984];
+-    SpaceGroup groups[5];
+-} SpaceEffectWork;
++typedef PathSpaces SpaceGroup;
++
++typedef PositionModel SpaceEffectWork;
+@@ -628 +503,2 @@
+-    u8 renderingData[60];
++    u8 renderingData[56];
++    ANIMDATA *animation;
+@@ -634,14 +510,3 @@
+-typedef struct SpacePathSpaces {
+-    s32 state;
+-    s32 modelId;
+-    s32 spaceCount;
+-    s32 modelSpaceCount;
+-    u8 pathData[428];
+-    s32 spaceIds[32];
+-    s32 spaceTypes[32];
+-} SpacePathSpaces;
+-
+-typedef struct BoardPaths {
+-    u8 earlierData[984];
+-    SpacePathSpaces paths[5];
+-} BoardPaths;
++typedef PathSpaces SpacePathSpaces;
++
++typedef PositionModel BoardPaths;
+@@ -693 +558,2 @@
+-    u8 renderParameters[20];
++    u8 renderParameters[16];
++    ANIMDATA *animation;
+@@ -697,4 +563 @@
+-typedef struct BoardSpriteModels {
+-    u8 earlierState[4492];
+-    s32 models[4];
+-} BoardSpriteModels;
++typedef PositionModel BoardSpriteModels;
+@@ -754,4 +617 @@
+-typedef struct StarDisplayWork {
+-    u8 earlierState[4816];
+-    s32 starModel;
+-} StarDisplayWork;
++typedef PositionModel StarDisplayWork;
+@@ -761,10 +621 @@
+-typedef struct StationWork {
+-    u8 boardState[4584];
+-    int stationModel;
+-    u8 restoreState[16];
+-    int machineModels[3];
+-    int capsuleGateModel;
+-    u8 cameraState[16];
+-    int liftBaseModel;
+-    int liftBodyModel;
+-} StationWork;
++typedef PositionModel StationWork;
+@@ -792 +643,2 @@
+-    u8 renderingData[60];
++    u8 renderingData[56];
++    ANIMDATA *animation;
+@@ -796,19 +648 @@
+-typedef struct BoardSpriteWork {
+-    u8 earlierState[4692];
+-    HuVecF origin;
+-    HuVecF destination;
+-    OMOBJ *modelObject;
+-    EventFlyingEffect *models;
+-    BOOL modelsEnabled;
+-    OMOBJ *coinObject;
+-    EventFlyingEffect *coins;
+-    BOOL coinsEnabled;
+-    s32 leverObjectId;
+-    s32 liftObjectId;
+-    s32 characterObjectId;
+-    OMOBJ *effectObject;
+-    EventFlyingEffect *effects;
+-    ANIMDATA *effectAnimation;
+-    s32 effectModel;
+-    float effectScale;
+-} BoardSpriteWork;
++typedef PositionModel BoardSpriteWork;
+@@ -820,90 +654,3 @@
+-typedef struct PathPathSpaces {
+-    s32 boardModelId;
+-    s32 modelId;
+-    s32 spaceCount;
+-    s32 modelSpaceCount;
+-    float length;
+-    float travelDistance;
+-    HuVecF end;
+-    HuVecF start;
+-    HuVecF markerStart;
+-    HuVecF positions[32];
+-    s32 spaceIds[32];
+-    s32 spaceTypes[32];
+-} PathPathSpaces;
+-
+-typedef struct PathBoardModels {
+-    s32 primaryModel;
+-    s32 secondaryModel;
+-    s32 spaceCount;
+-    s32 spaceState;
+-    ModelTransform transforms[14];
+-    SpaceBinding bindings[32];
+-    PathPathSpaces paths[5];
+-    u8 earlierState[4];
+-    s32 pathEffectModel;
+-    s32 particleModels[4];
+-    s32 coinRewardCount;
+-    EventMapMarker markers[3];
+-    s32 markerCount;
+-    s32 markerEffectModels[5];
+-    s32 models[3];
+-    s32 attachedModel;
+-    s32 restorePlayer;
+-    HSF_MATERIAL *materialBackup;
+-    HSF_PALETTE *paletteBackup;
+-    s32 *objectData;
+-    s32 linkedSpaceBaseModel;
+-    s32 linkedSpaceBodyModel;
+-    s32 eyeModel;
+-    s32 attachmentModel;
+-    s32 subAttachmentModel;
+-    s32 transitionModel;
+-    OMOBJ *entryObject;
+-    EventModelEntry *entryData;
+-    u8 positionState[8];
+-    s32 positionModel;
+-    s32 hookedModel;
+-    s32 displayModels[4];
+-    s32 hiddenModel;
+-    s32 emissionFrame;
+-    u8 spaceData[12];
+-    s32 eventStage;
+-    HuVecF flightOrigin;
+-    HuVecF flightDestination;
+-    OMOBJ *modelObject;
+-    EventFlyingEffect *flyingModels;
+-    BOOL modelsEnabled;
+-    OMOBJ *coinObject;
+-    EventFlyingEffect *flyingCoins;
+-    BOOL coinsEnabled;
+-    s32 leverObjectId;
+-    s32 liftObjectId;
+-    s32 characterObjectId;
+-    OMOBJ *effectObject;
+-    EventSpriteEffect *effects;
+-    ANIMDATA *effectAnimation;
+-    s32 effectModel;
+-    float effectScale;
+-    s32 parentModel;
+-    s32 pairedModel;
+-    s32 throwPathIndex;
+-    s32 throwPathCount;
+-    EventThrowPath *throwPaths;
+-    BOOL throwStopped;
+-    s32 spaceModels[3];
+-    s32 eventModel;
+-    s32 mapDisplayModel;
+-    s32 starModel;
+-    s32 mapModels[5];
+-    float orbitAngles[5];
+-    float orbitRadii[5];
+-    float bobAngles[5];
+-    float orbitSpeed;
+-    HuVecF particleOrigins[4];
+-    s32 emissionDelays[4];
+-    s32 burstFrames[4];
+-    BOOL particlesDisabled;
+-    BOOL mapView;
+-    BOOL transitionActive;
+-} PathBoardModels;
++typedef PathSpaces PathPathSpaces;
++
++typedef PositionModel PathBoardModels;
+@@ -965 +712 @@
+-    u8 earlierState[4692];
++    u8 earlierState[offsetof(PositionModel, flightOrigin)]; /* [MP6] GameCube offset 4692 */
+@@ -968,0 +716,2 @@
++_Static_assert(offsetof(BoardFlightWork, destination) == offsetof(PositionModel, flightDestination),
++               "the flight view follows the native board work");
+@@ -984 +733 @@
+-    u8 earlierState[4780];
++    u8 earlierState[offsetof(PositionModel, throwPathIndex)]; /* [MP6] GameCube offset 4780 */
+@@ -988,0 +738,2 @@
++_Static_assert(offsetof(ThrowPathWork, paths) == offsetof(PositionModel, throwPaths), "throw path view");
++_Static_assert(sizeof(throwpathsThrowPath) == sizeof(ThrowPath), "throw path stride");
+@@ -1005 +756,2 @@
+-    u8 renderParameters[20];
++    u8 renderParameters[16];
++    ANIMDATA *animation;
+@@ -1010 +762 @@
+-    u32 callbackAddress;
++    void *callbackAddress;
+@@ -1478,0 +1231,5 @@
++    /* Raise only the finite room walls into the newly exposed upper corners. */
++    /* Continue the lower, front apron in both X and Z, beneath the side walls. */
++    mp6_widescreen_extend_floor_at(mbObjModelIDGet(backgroundModel), "yukas2", 0, 0, 0, 250, 2);
++    mp6_widescreen_extend_edge_span(mbObjModelIDGet(backgroundModel), "kabeL", 1, 3500, 7500);
++    mp6_widescreen_extend_edge_span(mbObjModelIDGet(backgroundModel), "kabeR", 1, 3500, 7500);
+@@ -2219,2 +1976,3 @@
+-    mbObjDispSet((s16)work->mapDisplayModel, 1);
+-    work->mapView = 0;
++    /* [MP6] GameCube offsets 4812 and 4984; named so they follow the native layout. */
++    mbObjDispSet((s16)((PositionModel *)work)->mapDisplayModel, 1);
++    ((PositionModel *)work)->particlesDisabled = 0;
+@@ -2245 +2003 @@
+-        work->mapView = TRUE;
++        work->particlesDisabled = TRUE;
+@@ -2257 +2015 @@
+-        work->mapView = FALSE;
++        work->particlesDisabled = FALSE;
+@@ -2520,0 +2279,4 @@
++    { /* [MP6] the conveyors' path strip is drawn solid (src/hsf/mp6_garage_conveyor.c) */
++        extern void mp6_garage_conveyor_strip_solid(void);
++        mp6_garage_conveyor_strip_solid();
++    }
+@@ -3490 +3252 @@
+-    group = &work->groups[object->work[0]];
++    group = &work->paths[object->work[0]];
+@@ -3507 +3269 @@
+-            if (mbCapMasuDispTypeGet(group->spaceIds[particleIndex]) == 1) {
++            if (mbCapMasuDispTypeGet(group->allSpaceIds[particleIndex]) == 1) {
+@@ -3553,5 +3315,5 @@
+-        work->models[index] =
+-            fn_1_15E30( HuSprAnimRead(fn_80008DD0(DATANUM(0x40000, 0), 0x10000000, 2)), 16);
+-        fn_1_16E44(work->models[index], lbl_1_data_930, lbl_1_data_960);
+-        fn_80026B8C(work->models[index], 2);
+-        model = &lbl_802C01C8[work->models[index]];
++        work->particleModels[index] =
++            fn_1_15E30(HuSprAnimRead(fn_80008DD0(DATANUM(0x40000, 0), 0x10000000, 2)), 16);
++        fn_1_16E44(work->particleModels[index], lbl_1_data_930, lbl_1_data_960);
++        fn_80026B8C(work->particleModels[index], 2);
++        model = &lbl_802C01C8[work->particleModels[index]];
+@@ -4813,3 +4575,3 @@
+-        work->stationModel = mbObjCreate(DATANUM(0x100000, 0), motionData, 0);
+-        mbObjMotionSet((s16) work->stationModel, 2, ((1 << 30) | (1 << 0)));
+-        mbObjLayerSet((s16) work->stationModel, 3U);
++        work->attachedModel = mbObjCreate(DATANUM(0x100000, 0), motionData, 0);
++        mbObjMotionSet((s16) work->attachedModel, 2, ((1 << 30) | (1 << 0)));
++        mbObjLayerSet((s16) work->attachedModel, 3U);
+@@ -4817,3 +4579,3 @@
+-        mbObjHookSet((s16) work->liftBodyModel, "oyamahook", (s16) work->stationModel);
+-        mbObjMotionTimeSet((s16) work->liftBodyModel, 0.0f);
+-        mbObjDispSet((s16) work->liftBaseModel, 1);
++        mbObjHookSet((s16) work->motionReferenceModel, "oyamahook", (s16) work->attachedModel);
++        mbObjMotionTimeSet((s16) work->motionReferenceModel, 0.0f);
++        mbObjDispSet((s16) work->stationLiftBaseModel, 1);
+@@ -4823,2 +4585,2 @@
+-        mbObjPosSetV((s16) work->liftBaseModel, &position);
+-        mbObjRotSet((s16) work->liftBaseModel, 0.0f, -90.0f, 0.0f);
++        mbObjPosSetV((s16) work->stationLiftBaseModel, &position);
++        mbObjRotSet((s16) work->stationLiftBaseModel, 0.0f, -90.0f, 0.0f);
+@@ -4834 +4596 @@
+-            mbObjPosSetV((s16) work->liftBaseModel, &position);
++            mbObjPosSetV((s16) work->stationLiftBaseModel, &position);
+@@ -4837,2 +4599,2 @@
+-        mbObjMotionSpeedSet((s16) work->liftBodyModel, 0.0f);
+-        mbObjMotionShiftSet((s16) work->stationModel, 3, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
++        mbObjMotionSpeedSet((s16) work->motionReferenceModel, 0.0f);
++        mbObjMotionShiftSet((s16) work->attachedModel, 3, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
+@@ -4849,2 +4611,2 @@
+-        mbObjMotionShiftSet((s16) work->stationModel, 1, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
+-        model = work->capsuleGateModel;
++        mbObjMotionShiftSet((s16) work->attachedModel, 1, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
++        model = work->attachmentModel;
+@@ -4879 +4641 @@
+-        model = work->capsuleGateModel;
++        model = work->attachmentModel;
+@@ -4929,2 +4691,2 @@
+-        mbObjMotionShiftSet((s16) work->stationModel, 2,
+-                            mbObjMotionTimeGet((s16) work->liftBodyModel), 8.0f,
++        mbObjMotionShiftSet((s16) work->attachedModel, 2,
++                            mbObjMotionTimeGet((s16) work->motionReferenceModel), 8.0f,
+@@ -4932 +4694 @@
+-        while (mbObjMotionShiftIDGet((s16) work->stationModel) != -1) {
++        while (mbObjMotionShiftIDGet((s16) work->attachedModel) != -1) {
+@@ -4935,2 +4697,2 @@
+-        mbObjMotionSpeedSet((s16) work->liftBodyModel, 1.0f);
+-        mbObjMotionTimeSet((s16) work->liftBodyModel, mbObjMotionTimeGet((s16) work->stationModel));
++        mbObjMotionSpeedSet((s16) work->motionReferenceModel, 1.0f);
++        mbObjMotionTimeSet((s16) work->motionReferenceModel, mbObjMotionTimeGet((s16) work->attachedModel));
+@@ -4975,2 +4737,2 @@
+-        mbObjMotionSpeedSet((s16) work->liftBodyModel, 0.0f);
+-        mbObjMotionShiftSet((s16) work->stationModel, 1, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
++        mbObjMotionSpeedSet((s16) work->motionReferenceModel, 0.0f);
++        mbObjMotionShiftSet((s16) work->attachedModel, 1, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
+@@ -5100 +4862 @@
+-        mbObjMotionShiftSet((s16) work->stationModel, 4, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
++        mbObjMotionShiftSet((s16) work->attachedModel, 4, 0.0f, 8.0f, ((1 << 30) | (1 << 0)));
+@@ -5107 +4869 @@
+-            mbObjPosSetV((s16) work->liftBaseModel, &position);
++            mbObjPosSetV((s16) work->stationLiftBaseModel, &position);
+@@ -5119,4 +4881,4 @@
+-        mbObjHookReset((s16) work->liftBodyModel);
+-        mbObjKill((s16) work->stationModel);
+-        work->stationModel = -1;
+-        mbObjDispSet((s16) work->liftBaseModel, 0);
++        mbObjHookReset((s16) work->motionReferenceModel);
++        mbObjKill((s16) work->attachedModel);
++        work->attachedModel = -1;
++        mbObjDispSet((s16) work->stationLiftBaseModel, 0);
+@@ -5317 +5079 @@
+-    work->positionModel = primaryModel;
++    work->modelId = primaryModel;
+@@ -5855 +5617 @@
+-    modelId = mbObjModelIDGet(modelWork->positionModel);
++    modelId = mbObjModelIDGet(modelWork->modelId);
+@@ -5938 +5700 @@
+-    work->models = models =
++    work->flyingModels = models =
+@@ -5941 +5703 @@
+-    memset(work->models, 0, sizeof(EventFlyingEffect) * 32);
++    memset(work->flyingModels, 0, sizeof(EventFlyingEffect) * 32);
+@@ -5971 +5733 @@
+-    effect = work->models;
++    effect = work->flyingModels;
+@@ -5973 +5735 @@
+-    effect = &work->models[index];
++    effect = &work->flyingModels[index];
+@@ -5981 +5743 @@
+-        effect = work->models;
++        effect = work->flyingModels;
+@@ -6073 +5835 @@
+-    effect = work->models;
++    effect = work->flyingModels;
+@@ -6163 +5925 @@
+-    modelEntries = work->models;
++    modelEntries = work->flyingModels;
+@@ -6187,2 +5949,2 @@
+-    objectList = manager->models;
+-    if (manager->models != NULL) {
++    objectList = manager->flyingModels;
++    if (manager->flyingModels != NULL) {
+@@ -6195 +5957 @@
+-        allocationToFree = manager->models;
++        allocationToFree = manager->flyingModels;
+@@ -6198 +5960 @@
+-    manager->models = NULL;
++    manager->flyingModels = NULL;
+@@ -6221 +5983 @@
+-        effect->flightSlot = -1;
++        effect->state = -1;
+@@ -6372 +6134 @@
+-        PSVECSubtract(&work->origin, position, &direction);
++        PSVECSubtract(&work->flightOrigin, position, &direction);
+@@ -6400 +6162 @@
+-    work->coins = coinAllocation;
++    work->flyingCoins = coinAllocation;
+@@ -6402 +6164 @@
+-    memset(work->coins, 0, sizeof(EventFlyingEffect) * 32);
++    memset(work->flyingCoins, 0, sizeof(EventFlyingEffect) * 32);
+@@ -6455 +6217 @@
+-    effect = work->coins;
++    effect = work->flyingCoins;
+@@ -6484 +6246 @@
+-    record = manager->coins;
++    record = manager->flyingCoins;
+@@ -6505,2 +6267,2 @@
+-    coinObjectList = manager->coins;
+-    if (manager->coins != NULL) {
++    coinObjectList = manager->flyingCoins;
++    if (manager->flyingCoins != NULL) {
+@@ -6513 +6275 @@
+-        allocationToFree = manager->coins;
++        allocationToFree = manager->flyingCoins;
+@@ -6516 +6278 @@
+-    manager->coins = NULL;
++    manager->flyingCoins = NULL;
+@@ -6823 +6585 @@
+-            mbWinTopInsertMesSet((u32) numberText, 0);
++            mp6_board_window_top_insert_text(numberText, 0);
+@@ -6826 +6588 @@
+-                mbWinTopInsertMesSet((u32) costText[0], 1);
++                mp6_board_window_top_insert_text(costText[0], 1);
+@@ -6828 +6590 @@
+-                mbWinTopInsertMesSet((u32) costText[1], 2);
++                mp6_board_window_top_insert_text(costText[1], 2);
+@@ -6830 +6592 @@
+-                mbWinTopInsertMesSet((u32) costText[2], 3);
++                mp6_board_window_top_insert_text(costText[2], 3);
+@@ -6832 +6594 @@
+-                mbWinTopInsertMesSet((u32) costText[3], 4);
++                mp6_board_window_top_insert_text(costText[3], 4);
+@@ -6834 +6596 @@
+-                mbWinTopInsertMesSet((u32) costText[4], 5);
++                mp6_board_window_top_insert_text(costText[4], 5);
+@@ -6837 +6599 @@
+-                mbWinTopInsertMesSet((u32) costText[0], 1);
++                mp6_board_window_top_insert_text(costText[0], 1);
+@@ -6839 +6601 @@
+-                mbWinTopInsertMesSet((u32) costText[1], 2);
++                mp6_board_window_top_insert_text(costText[1], 2);
+@@ -6841 +6603 @@
+-                mbWinTopInsertMesSet((u32) costText[2], 3);
++                mp6_board_window_top_insert_text(costText[2], 3);
+@@ -6843 +6605 @@
+-                mbWinTopInsertMesSet((u32) costText[3], 4);
++                mp6_board_window_top_insert_text(costText[3], 4);
+@@ -6845 +6607 @@
+-                mbWinTopInsertMesSet((u32) costText[4], 5);
++                mp6_board_window_top_insert_text(costText[4], 5);
+@@ -6976 +6738 @@
+-            mbWinTopInsertMesSet((u32) numberText, 0);
++            mp6_board_window_top_insert_text(numberText, 0);
+@@ -7127 +6889 @@
+-            mbWinTopInsertMesSet((u32) numberText, 0);
++            mp6_board_window_top_insert_text(numberText, 0);
+@@ -7506,0 +7269 @@
++    GXEnd();
+@@ -7722 +7485,4 @@
+-        GXSetArray(GX_VA_POS, hook->positions, sizeof(HuVecF));
++        /* [MP6] Real array sizes: Aurora uploads exactly this many bytes, and an
++         * unsized array drew the conveyor spaces as faint purple ghosts. */
++        mp6_gxarray_bind_span(GX_VA_POS, hook->positions,
++            hook->particleCount * 4 * sizeof(HuVecF), sizeof(HuVecF));
+@@ -7725 +7491,3 @@
+-        GXSetArray(GX_VA_CLR0, &hook->particles->color, sizeof(spriterenderSpriteParticle));
++        mp6_gxarray_bind_span(GX_VA_CLR0, &hook->particles->color,
++            hook->particleCount ? (hook->particleCount - 1) * sizeof(spriterenderSpriteParticle) + sizeof(GXColor) : 0,
++            sizeof(spriterenderSpriteParticle));
+@@ -7728 +7496,2 @@
+-        GXSetArray(GX_VA_TEX0, hook->textureCoordinates, sizeof(HuVec2f));
++        mp6_gxarray_bind_span(GX_VA_TEX0, hook->textureCoordinates,
++            hook->particleCount * 4 * sizeof(HuVec2f), sizeof(HuVec2f));
+@@ -8005,0 +7775,2 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */

@@ -29,6 +29,8 @@ await import("./directory-sink.test.js");
 await import("./zip-stream-sink.test.js");
 await import("./iso-source.test.js");
 await import("./packager.test.js");
+await import("./github-release.test.js");
+await import("./pwa-saves.test.js");
 await import("./integration/real-iso.test.js");
 
 const ok = await runAll();

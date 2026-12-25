@@ -1,0 +1,6 @@
+--- a/src/REL/m628DLL/shape_overlap.cpp
++++ b/src/REL/m628DLL/shape_overlap.cpp
+@@ -42 +42,2 @@
+-std::vector<RangeRecordBase *> lbl_1_bss_34;
++using CollisionRecords = RelVector<RangeRecordBase *>;
++MP6_REL_OBJECT(CollisionRecords, lbl_1_bss_34);

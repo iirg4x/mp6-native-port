@@ -56,19 +56,25 @@ static IndexReservation reserve_indices(size_t size,size_t alignment) {
     return {r,data};
 }
 static Range push_storage(const u8*,size_t) { std::abort(); }
+static u32 frame_vertex_end() { return static_cast<u32>(verts.size()); }
+static u32 frame_index_end() { return static_cast<u32>(indices.size()); }
+static u8* frame_uniform_data(u32) { return nullptr; }
 }
-struct GXBindGroups {};
+struct GXBindGroups { u32 textureBindGroup=0; };
+#include "gx_index_draw_stubs.h"
 #include "drawdata.inc"
 static std::vector<DrawData> commands;
 struct State {
+    GXProjectionType projType = GX_PERSPECTIVE;
     bool stateDirty=true;
+    CertifiedPositionBounds positionBounds;
     GXVtxFmt lastVtxFmt=GX_MAX_VTXFMT;
     u32 lastVtxSize=0,dstAlpha=0;
     GXAttrType vtxDesc[GX_VA_TEX7+1]{};
-    struct { gfx::Range cachedRange;const void* data;size_t size; } arrays[GX_VA_TEX7+1]{};
+    struct { gfx::Range cachedRange;const void* data;size_t size;
+             const void* source() const { return data; } } arrays[GX_VA_TEX7+1]{};
 } g_gxState;
 struct BindGroupRanges { gfx::Range vaRanges[GX_VA_TEX7-GX_VA_POS+1]; };
-struct ShaderConfig {};struct PipelineConfig { ShaderConfig shaderConfig; };struct ShaderInfo {};
 static void populate_pipeline_config(PipelineConfig&,GXPrimitive,GXVtxFmt) {}
 // Only draw batching is under test here; the dedicated config-reuse fixture
 // compiles the real memo helper. Keep this boundary stub fresh and value-only.
@@ -83,17 +89,37 @@ static PipelineRef find_gx_pipeline(const PipelineConfig&,ShaderInfo&,bool& uber
 template<class T>static T* get_last_draw_command() { return commands.empty()?nullptr:&commands.back(); }
 static void push_draw_command(DrawData d) { commands.push_back(d); }
 }
-static gfx::PipelineRef find_draw_pipeline(const PipelineConfig& c,ShaderInfo& i,bool& uber) { return gfx::find_gx_pipeline(c,i,uber); }
+static gfx::PipelineRef find_draw_pipeline(const PipelineConfig& c,ShaderInfo& i,bool& uber,bool opaque) {
+    assert(!opaque);
+    return gfx::find_gx_pipeline(c,i,uber);
+}
 static void resolve_sampled_textures(const ShaderInfo&) {}
 static GXBindGroups build_bind_groups(const ShaderInfo&) { return {}; }
-static gfx::Range build_uniform(const ShaderInfo&,u32,BindGroupRanges&) { g_gxState.stateDirty=false;return {}; }
-static gfx::Range build_uber_uniform(const ShaderConfig&,const ShaderInfo&,u32,BindGroupRanges&) { g_gxState.stateDirty=false;return {}; }
+// Uniform blocks exist only where a case asks for them: a block is its
+// vertex start and one word standing for all other state.
+uint8_t* uniform_shadow(uint32_t capacity) noexcept;
+static bool testUniforms;
+static u32 testMaterial,uniformEnd;
+static gfx::Range build_uniform(const ShaderInfo&,u32 start,const BindGroupRanges&) {
+    g_gxState.stateDirty=false;
+    if(!testUniforms)return {};
+    const u32 words[4]={start,testMaterial,0,0};
+    std::memcpy(uniform_shadow(sizeof(words)),words,sizeof(words));
+    gfx::Range r{uniformEnd,sizeof(words)};uniformEnd+=256;return r;
+}
+static gfx::Range build_uber_uniform(const ShaderConfig&,const ShaderInfo&,u32,const BindGroupRanges&) { g_gxState.stateDirty=false;return {}; }
 static void note_efb_depth_write() {}
+// Motion vectors (temporal upscalers) are outside this fixture.
+namespace motion { static void note_draw_vertices(const u8*,u32) {} static void note_pos_array(const void*,const void*,u32,const gfx::Range&,bool) {} static void note_resident_pos(u32) {} }
+// Resident geometry (GX2_DRAW_RESIDENT) is outside this fixture: no draw here is resident.
+static const gfx::Range* sResidentArrayRanges=nullptr;
+static bool sResidentDraw=false,sResidentFullDraw=false;
 static u32 calculate_last_vtx_size(GXVtxFmt fmt) { g_gxState.lastVtxFmt=fmt;return g_gxState.lastVtxSize=(fmt==GX_VTXFMT0?4:8); }
 [[noreturn]] static void handle_draw_overrun(uint64_t,const u8*,const u32&,u32) { throw std::runtime_error("overrun"); }
-static void handle_draw_unmerged(GXPrimitive,GXVtxFmt,u16,gfx::Range);
-static void push_gx_draw(GXPrimitive,GXVtxFmt,u16,gfx::Range,gfx::Range,u32);
 static ByteBuffer handle_draw_idx_buf,handle_draw_unmerged_idxBuf;
+#include "array_uploads.inc"
+// Retained replay's ubershader guard is not under test here.
+static void note_uber_draw() {}
 #include "draws.inc"
 static constexpr u8 CP_VAT_MASK=GX_VAT_MASK,CP_OPCODE_MASK=GX_OPCODE_MASK;
 static u16 read_u16(const u8* p,bool be) { u16 n;std::memcpy(&n,p,2);return be?u16(p[0]*256+p[1]):n; }
@@ -106,6 +132,8 @@ static void reset() {
     commands.clear();gfx::verts.clear();gfx::indices.clear();gfx::uploads=0;
     gfx::g_mergedDrawCallCount=0;gfx::recording=true;gfx::reserveWrites=0;g_gxState=State{};
     handle_draw_idx_buf.clear();handle_draw_unmerged_idxBuf.clear();
+    next_array_upload_epoch();
+    testUniforms=false;testMaterial=uniformEnd=0;sMergeBarrier=false;sShadowLast={};
 }
 static std::vector<u16> expected(GXPrimitive prim,u32 count,u32 base) {
     std::vector<u16> out;
@@ -156,6 +184,28 @@ static void draw(GXPrimitive prim,u16 count,GXVtxFmt fmt=GX_VTXFMT0) {
     u32 pos=0;draw_prim(prim,fmt,count,raw.data(),pos,raw.size());
     assert(pos==count*(fmt==GX_VTXFMT0?4u:8u));
 }
+static void draw_bounds_lifetime() {
+    reset();
+    {
+        DrawBoundsScope scope;
+        // A successful early test already found a range of 17 positions.
+        sDrawBounds = {17};
+        sDrawBoundsVisible = true;
+        start_draw_bounds(GX_VTXFMT0, nullptr, 3, 4);
+        assert(sDrawBounds.count == 17);
+    }
+    assert(!sDrawBoundsVisible && !sDrawBounds.count);
+    {
+        DrawBoundsScope scope;
+        start_draw_bounds(GX_VTXFMT0, nullptr, 6, 4);
+        assert(sDrawBounds.count == 6 && !sDrawBoundsVisible);
+        g_gxState.positionBounds = {42};
+        start_draw_bounds(GX_VTXFMT0, nullptr, 0, 4);
+        assert(sDrawBounds.count == 42 && !sDrawBoundsVisible);
+    }
+    assert(!sDrawBoundsVisible && !sDrawBounds.count);
+}
+
 static void batching() {
     reset();draw(GX_TRIANGLES,6);draw(GX_QUADS,4);draw(GX_TRIANGLESTRIP,5);
     assert(commands.size()==1 && commands[0].vtxCount==15 && commands[0].indexCount==21);
@@ -188,6 +238,20 @@ static void batching() {
     assert(commands.empty() && !gfx::uploads);
     reset();draw(GX_TRIANGLES,3);g_gxState.stateDirty=true;draw(GX_TRIANGLES,3);
     assert(commands.size()==2);
+    // State that was set again to the same values continues the draw.
+    reset();testUniforms=true;draw(GX_TRIANGLES,3);g_gxState.stateDirty=true;draw(GX_TRIANGLES,3);
+    assert(commands.size()==1 && commands[0].vtxCount==6 && gfx::verts.size()==24);
+    // Different values start a new one.
+    testMaterial=1;g_gxState.stateDirty=true;draw(GX_TRIANGLES,3);
+    assert(commands.size()==2 && commands[1].vtxCount==3);
+    // So does anything else placed in the vertex stream in between.
+    gfx::verts.append_zeroes(4);g_gxState.stateDirty=true;draw(GX_TRIANGLES,3);
+    assert(commands.size()==3);
+    // And a barrier, as a recording's first draw sets.
+    sMergeBarrier=true;g_gxState.stateDirty=true;draw(GX_TRIANGLES,3);
+    assert(commands.size()==4 && !sMergeBarrier);
+    g_gxState.stateDirty=true;draw(GX_QUADS,4);
+    assert(commands.size()==4 && commands[3].vtxCount==7 && commands[3].indexCount==9);
 }
 static void put32(u8* p,u32 n,bool be) { if(be){p[0]=n>>24;p[1]=n>>16;p[2]=n>>8;p[3]=n;}else std::memcpy(p,&n,4); }
 static void parsers() {
@@ -284,7 +348,7 @@ int main(int argc,char** argv) {
         } else assert(false);
         return 0;
     }
-    topology();batching();parsers();
+    topology();draw_bounds_lifetime();batching();parsers();
     puts("Real index generation, draw callers and parser upload boundaries passed");
 #ifdef MP6_INDEX_BENCHMARK
     benchmark();

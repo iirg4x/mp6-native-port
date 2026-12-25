@@ -1,0 +1,150 @@
+--- a/src/board/status.c
++++ b/src/board/status.c
+@@ -15,0 +16,5 @@
++
++#include "mp6_build.h"
++#include "mp6_widescreen.h" /* widescreen support -- true-edge status anchoring */
++#include <stdio.h>
++#include <stdlib.h>
+@@ -190,0 +196,53 @@
++
++/* ---------------------------------------------------------------------
++ * Widescreen: anchor the board status layer to the TRUE screen edges.
++ *
++ * game/sprput.c's HuSprDispInit recenters the ONE shared 2D ortho to
++ * [-d, HU_DISP_WIDTH+d] where d = mp6_widescreen_half_width_delta()
++ * for the whole 2D layer at once -- so the native 0..576 logical canvas
++ * lands in the MIDDLE of a wide frame and every 2D element keeps its
++ * native relative layout with no per-element shim at all. That is exactly
++ * right for content composed as one centered picture, and exactly wrong
++ * for a HUD element whose whole design intent is "sit N units in from the
++ * screen's OWN corner": statusPosOn/statusPosOff (and their team
++ * variants) are authored at 114 / HU_DISP_WIDTH-114 precisely because
++ * those are corner insets, so under the recentered ortho all four panels
++ * float d logical units INSIDE the true left/right edges instead of
++ * hugging them -- growing with the aspect, ~104 units at 16:9 and ~223 at
++ * 21:9.
++ *
++ * These two helpers move exactly those elements back out to the real
++ * edges. The status layer stays entirely in NATIVE (576-space)
++ * coordinates end to end -- the tables, posBegin/posEnd, and every public
++ * getter (mbStatusPosOnGet/mbStatusPosOffGet still hand out native
++ * values, so board/capevent.c's own duel framing is unaffected) -- and
++ * the anchor is applied at the ONE place a position is actually handed to
++ * a sprite group, and inverted at the one place a position is read back
++ * out of one. Nothing can be shifted zero, one or two times depending on
++ * which call path it took: the same single-point discipline already
++ * established for the ortho itself, applied one layer down.
++ *
++ * HU_DISP_WIDTH is NOT redefined and the retail 10/9 X mapping is
++ * untouched: the ortho's logical span (576*k) and the render width
++ * (640*k) grow by the same factor, so a 114-unit inset stays the same
++ * physical proportion of the frame at every aspect.
++ *
++ * The side test is unambiguous in BOTH spaces -- every left-side status X
++ * this file can produce is <= 140 and every right-side one is >= 436,
++ * native or anchored (d >= 0 only pushes them further apart) -- so
++ * StatusUnanchorX is an exact inverse of StatusAnchorX. Both are exact
++ * no-ops when widescreen is disabled (d is 0.0f), so a default-OFF build
++ * makes byte-identical calls with byte-identical arguments.
++ * --------------------------------------------------------------------- */
++static float StatusAnchorX(float x)
++{
++    float d = mp6_widescreen_half_width_delta();
++    return (x < HU_DISP_CENTERX) ? (x - d) : (x + d);
++}
++
++static float StatusUnanchorX(float x)
++{
++    float d = mp6_widescreen_half_width_delta();
++    return (x < HU_DISP_CENTERX) ? (x + d) : (x - d);
++}
++
+@@ -257,1 +315,1 @@
+-        HuSprGrpPosSet(statusMasuWork.gid, 472.0f, 72.0f);
++        HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(472.0f), 72.0f);
+@@ -374,1 +432,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 472.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(472.0f), 72.0f);
+@@ -418,1 +476,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 700.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(700.0f), 72.0f);
+@@ -473,0 +532,30 @@
++        if(mp6_widescreen_enabled()) {
++            /* A resting panel is never re-positioned by the retail code
++             * (this early return is the whole at-rest path), so a LIVE
++             * window resize would leave it frozen at the corner inset
++             * computed for the OLD aspect while every other 2D layer
++             * re-derives itself every frame (the same "frozen at scene
++             * load" class mp6_widescreen_reapply() exists to close for
++             * 3D). Re-deriving the panel's own (native) rest position
++             * through the live anchor makes it track a drag-resize
++             * continuously. Guarded by an equality test so this is a
++             * genuine no-op whenever the aspect has NOT moved -- and the
++             * whole branch is skipped when widescreen is off, so a
++             * default-OFF build makes no extra call at all.
++             *
++             * status->posEnd IS the rest position on every path in this
++             * file (the interpolation below ends at it;
++             * mbStatusDispForceSet/mbStatusDispRestoreForce write it
++             * directly), and these sprite groups are owned solely by this
++             * file -- grep-confirmed: status->gid is never handed out --
++             * so nothing else can have moved the group meanwhile. The
++             * pause hook's own off-screen park is safe from this too:
++             * board/pause.c pauses every board process (HuPrcAllPause),
++             * so StatusMain -- this function's only caller -- does not
++             * run at all while the pause menu is up. */
++            float wantX = StatusAnchorX(status->posEnd.x);
++            HUSPR_GROUP *gp = &HuSprGrpData[status->gid];
++            if(gp->pos.x != wantX) {
++                HuSprGrpPosSet(status->gid, wantX, status->posEnd.y);
++            }
++        }
+@@ -492,1 +580,8 @@
+-    HuSprGrpPosSet(status->gid, pos.x, pos.y);
++    /* The ONE place a moving panel's position reaches its sprite group.
++     * posBegin/posEnd are both native and both on the SAME side of centre
++     * for every transition this file can set up (a slot's own on/off pair
++     * are same-side by construction, and the off-screen parking X is the
++     * further-out one), so anchoring the interpolated value is a plain
++     * translation of the whole slide -- it never crosses the side test
++     * mid-move. */
++    HuSprGrpPosSet(status->gid, StatusAnchorX(pos.x), pos.y);
+@@ -676,1 +771,1 @@
+-        HuSprGrpPosSet(status->gid, status->posEnd.x, status->posEnd.y);
++        HuSprGrpPosSet(status->gid, StatusAnchorX(status->posEnd.x), status->posEnd.y);
+@@ -728,1 +823,1 @@
+-    HuSprGrpPosSet(status->gid, status->posEnd.x, status->posEnd.y);
++    HuSprGrpPosSet(status->gid, StatusAnchorX(status->posEnd.x), status->posEnd.y);
+@@ -763,1 +858,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 472.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(472.0f), 72.0f);
+@@ -765,1 +860,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 700.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(700.0f), 72.0f);
+@@ -811,1 +906,9 @@
+-    pos->x = spriteGroup->pos.x;
++    /* The group's own stored X is ANCHORED (that is the only form this
++     * file ever writes); the status API is native end to end, so undo the
++     * anchor on the way out. Without this, mbStatusMoveSet/
++     * mbStatusNoMoveSet's posBegin==NULL branch -- which seeds a move
++     * from the panel's CURRENT position -- would feed an already-anchored
++     * value back into a path that anchors again, the exact double-shift
++     * the 2D ortho change above removes. Exact inverse, exact no-op
++     * when disabled. */
++    pos->x = StatusUnanchorX(spriteGroup->pos.x);
+@@ -821,1 +924,1 @@
+-    pos->x = spriteGroup->pos.x;
++    pos->x = StatusUnanchorX(spriteGroup->pos.x);
+@@ -1086,1 +1189,1 @@
+-                HuSprGrpPosSet(status->gid, status->posBegin.x, status->posBegin.y);
++                HuSprGrpPosSet(status->gid, StatusAnchorX(status->posBegin.x), status->posBegin.y);
+@@ -1091,1 +1194,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 700.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(700.0f), 72.0f);
+@@ -1097,1 +1200,1 @@
+-                HuSprGrpPosSet(status->gid, status->posEnd.x, status->posEnd.y);
++                HuSprGrpPosSet(status->gid, StatusAnchorX(status->posEnd.x), status->posEnd.y);
+@@ -1104,1 +1207,1 @@
+-            HuSprGrpPosSet(statusMasuWork.gid, 472.0f, 72.0f);
++            HuSprGrpPosSet(statusMasuWork.gid, StatusAnchorX(472.0f), 72.0f);

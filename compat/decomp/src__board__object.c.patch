@@ -1,0 +1,587 @@
+--- a/src/board/object.c
++++ b/src/board/object.c
+@@ -24 +24 @@
+-static int ObjManMotionCreate(MBOBJMODEL *modelP, int motNum, const int *motDataNum);
++static void ObjManMotionCreate(MBOBJMODEL *modelP, const int *motDataNum);
+@@ -61,0 +62,3 @@
++    if (!objManData) {
++        return;
++    }
+@@ -67,6 +70,2 @@
+-    if (objManData) {
+-        MBOBJMODEL *modelP = objManData;
+-
+-        HuMemDirectFree(modelP);
+-        objManData = NULL;
+-    }
++    HuMemDirectFree(objManData);
++    objManData = NULL;
+@@ -81 +79,0 @@
+-    u32 attr;
+@@ -91,0 +90,4 @@
++    objManDispNum = 0;
++    if (!objManData) {
++        return;
++    }
+@@ -93 +94,0 @@
+-    objManDispNum = 0;
+@@ -98,6 +99,3 @@
+-        if (modelP->cullRadius >= 0.0f) {
+-            pos = modelP->pos;
+-            PSVECAdd(&pos, &modelP->offset, &pos);
+-            if (!mbCameraCullCheck(&pos, modelP->cullRadius)) {
+-                continue;
+-            }
++        PSVECAdd(&modelP->pos, &modelP->offset, &pos);
++        if (modelP->cullRadius >= 0.0f && !mbCameraCullCheck(&pos, modelP->cullRadius)) {
++            continue;
+@@ -106,2 +103,0 @@
+-            /* Convert pos to screen depth for fading. Only the culling branch assigns pos;
+-             * disabled culling leaves it uninitialized here. */
+@@ -121,2 +116,0 @@
+-        /* Read the current model attribute mask, then ignore it before applying display state. */
+-        attr = fn_80026A90(modelP->modelId);
+@@ -129,4 +123 @@
+-        fn_80026760(modelP->modelId,
+-            modelP->pos.x + modelP->offset.x,
+-            modelP->pos.y + modelP->offset.y,
+-            modelP->pos.z + modelP->offset.z);
++        fn_80026760(modelP->modelId, pos.x, pos.y, pos.z);
+@@ -143,2 +133,0 @@
+-    BOOL result;
+-    int motNum;
+@@ -146,0 +136,3 @@
++    if (!objManData) {
++        return MB_MODEL_NONE;
++    }
+@@ -159,9 +151,3 @@
+-    /* Both creation return values are stored in result and ignored; motion creation below
+-     * overwrites the model-creation result. */
+-    result = ObjManModelCreate(modelP, dataNum, linkF);
+-
+-    motNum = 0;
+-    if (motDataNum != NULL) {
+-        while (motDataNum[motNum] >= 0) {
+-            motNum++;
+-        }
++    if (!ObjManModelCreate(modelP, dataNum, linkF)) {
++        modelP->id = 0;
++        return MB_MODEL_NONE;
+@@ -172 +158 @@
+-    result = ObjManMotionCreate(modelP, motNum, motDataNum);
++    ObjManMotionCreate(modelP, motDataNum);
+@@ -200 +186,5 @@
+-
++    MBMODELID seed = MB_MODEL_NONE;
++
++    if (!objManData) {
++        return MB_MODEL_NONE;
++    }
+@@ -203,4 +193,11 @@
+-        modelId = ObjManObjCreate(-1, dataNum, motDataNum, linkF);
+-        mbObjDispSet(modelId, FALSE);
+-    }
+-    return ObjManObjCreate(-1, dataNum, motDataNum, linkF);
++        seed = ObjManObjCreate(-1, dataNum, motDataNum, linkF);
++        if (seed == MB_MODEL_NONE) {
++            return MB_MODEL_NONE;
++        }
++        mbObjDispSet(seed, FALSE);
++    }
++    modelId = ObjManObjCreate(-1, dataNum, motDataNum, linkF);
++    if (modelId == MB_MODEL_NONE && seed != MB_MODEL_NONE) {
++        mbObjKill(seed);
++    }
++    return modelId;
+@@ -214 +211,3 @@
+-    mbObjLayerSet(modelId, 3);
++    if (modelId != MB_MODEL_NONE) {
++        mbObjLayerSet(modelId, 3);
++    }
+@@ -224 +222,0 @@
+-    int readDataNum;
+@@ -230,0 +229,3 @@
++            if (modelP->modelId < 0) {
++                return FALSE;
++            }
+@@ -240,12 +241 @@
+-        if (!lbl_80265B70.curTime) {
+-            if (DIRNUM(dataNum) == dataDirNight) {
+-                readDataNum = dataDirDay | FILENUM(dataNum);
+-                goto read_data;
+-            }
+-        } else if (DIRNUM(dataNum) == dataDirDay) {
+-            readDataNum = dataDirNight | FILENUM(dataNum);
+-            goto read_data;
+-        }
+-        readDataNum = dataNum;
+-read_data:
+-        data = fn_80008DD0(readDataNum, 0x10000000, 2);
++        data = fn_80008DD0(mbObjDataNumGet(dataNum), 0x10000000, 2);
+@@ -253,9 +243,2 @@
+-            /* These remaining-memory values are read here but do not affect the load path. */
+-            s32 modelRestMem = fn_8000B790(2)-HuMemUsedMallocSizeGet(2);
+-            s32 dvdRestMem = fn_8000B790(3)-HuMemUsedMallocSizeGet(3);
+-        }
+-    } else {
+-        data = NULL;
+-    }
+-
+-    if (modelP->charNo == -1) {
++            return FALSE;
++        }
+@@ -262,0 +246,4 @@
++        if (modelP->modelId < 0) {
++            HuMemDirectFree(data);
++            return FALSE;
++        }
+@@ -264,0 +252,3 @@
++        if (modelP->modelId < 0) {
++            return FALSE;
++        }
+@@ -274,5 +264,23 @@
+-/* ObjManObjCreate stores the built-in motion in slot zero and loads requested additional
+- * motions here. Data or motion creation failure returns -1 before setting the motion count. */
+-static int ObjManMotionCreate(MBOBJMODEL *modelP, int motNum, const int *motDataNum)
+-{
+-    void *data;
++/* The zero slot is reserved. Failed creates and released objects have no owner. */
++static MBOBJMODEL *ObjManFind(MBMODELID modelId)
++{
++    if (!objManData || modelId <= 0 || modelId >= MB_OBJ_MAX || objManData[modelId].id != modelId) {
++        return NULL;
++    }
++    return &objManData[modelId];
++}
++
++/* Slot zero also represents a model with no built-in motion. Selecting it resets playback. */
++static MBOBJMODEL *ObjManMotionSlot(MBMODELID modelId, int motNo)
++{
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP || (unsigned)motNo >= MB_OBJ_MOT_MAX || (motNo && modelP->motId[motNo] < 0)) {
++        return NULL;
++    }
++    return modelP;
++}
++
++/* Commit the slot only after both the file and the engine motion are available. */
++static int ObjManMotionLoad(MBOBJMODEL *modelP, int motNo, int dataNum, BOOL closeCharData)
++{
+@@ -280,18 +288,20 @@
+-    int i;
+-
+-    modelP->motId[0] = lbl_802C01C8[modelP->modelId].motId;
+-    if (motDataNum == NULL) {
+-        modelP->motNum = 1;
+-        return TRUE;
+-    }
+-
+-    data = NULL;
+-    for (i = 0; i < motNum; i++) {
+-        if (modelP->charNo == -1) {
+-            data = fn_80008DD0(mbObjDataNumGet(motDataNum[i]), 0x10000000, 2);
+-            if (data == NULL) {
+-                return -1;
+-            }
+-            motId = fn_80030458(modelP->modelId, data);
+-        } else {
+-            motId = fn_8005B0B8(modelP->charNo, motDataNum[i]);
++    void *data = NULL;
++
++    if (!modelP || motNo <= 0 || motNo >= MB_OBJ_MOT_MAX ||
++        modelP->motId[motNo] >= 0 || dataNum == -1) {
++        return -1;
++    }
++    if (modelP->charNo == -1) {
++        data = fn_80008DD0(mbObjDataNumGet(dataNum), 0x10000000, 2);
++        if (!data) {
++            return -1;
++        }
++        motId = fn_80030458(modelP->modelId, data);
++        if (motId < 0) {
++            HuMemDirectFree(data);
++            return -1;
++        }
++    } else {
++        motId = fn_8005B0B8(modelP->charNo, dataNum);
++        if (closeCharData) {
++            fn_8005B4BC(modelP->charNo);
+@@ -302,6 +312,21 @@
+-        modelP->motId[i + 1] = motId;
+-        modelP->motData[i + 1] = data;
+-        modelP->motDataNum[i + 1] = motDataNum[i];
+-    }
+-    modelP->motNum = motNum + 1;
+-    return TRUE;
++    }
++    modelP->motId[motNo] = motId;
++    modelP->motData[motNo] = data;
++    modelP->motDataNum[motNo] = dataNum;
++    modelP->motNum++;
++    return motNo;
++}
++
++static void ObjManMotionCreate(MBOBJMODEL *modelP, const int *motDataNum)
++{
++    int i;
++
++    modelP->motId[0] = lbl_802C01C8[modelP->modelId].motId;
++    modelP->motNum = 1;
++    if (motDataNum) {
++        for (i = 1; i < MB_OBJ_MOT_MAX && motDataNum[i - 1] >= 0; i++) {
++            if (ObjManMotionLoad(modelP, i, motDataNum[i - 1], FALSE) < 0) {
++                break;
++            }
++        }
++    }
+@@ -329 +354 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManFind(modelId);
+@@ -332,0 +358,3 @@
++    if (!modelP) {
++        return;
++    }
+@@ -396 +424,4 @@
+-    objManData[modelId].dispF = dispF;
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    if (modelP) {
++        modelP->dispF = dispF;
++    }
+@@ -402,2 +433,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -416,2 +450,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -640,3 +677,6 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    MBOBJMODEL *hookP = &objManData[hookModelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    MBOBJMODEL *hookP = ObjManFind(hookModelId);
++
++    if (!modelP || !hookP) {
++        return;
++    }
+@@ -650,2 +690,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -658,2 +701,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -675,3 +721,3 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
+-    if (modelP->charNo != -1) {
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++
++    if (modelP && modelP->charNo != -1) {
+@@ -685,3 +731,3 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
+-    return modelP->motNo;
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    return modelP ? modelP->motNo : -1;
+@@ -695 +741,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++
++    if (!modelP) {
++        return;
++    }
+@@ -730,3 +780,3 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
+-    return modelP->motId[motNo];
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++
++    return modelP ? modelP->motId[motNo] : -1;
+@@ -739 +789,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++
++    if (!modelP) {
++        return;
++    }
+@@ -758,2 +812,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return -1;
++    }
+@@ -763,13 +820,15 @@
+-/* Board features load a motion into a specified slot. Character data closes immediately and
+- * its data number is not recorded; motNum increments even on failure. */
+-void mbObjMotionNoCreate(MBMODELID objectOrMotionId, int dataNum, int motNo)
+-{
+-    MBOBJMODEL *modelP = &objManData[objectOrMotionId];
+-    int readDataNum;
+-
+-    /* The input object-table ID is reused below to hold the created motion ID. */
+-    if (modelP->charNo == -1) {
+-        if (!lbl_80265B70.curTime) {
+-            if (DIRNUM(dataNum) == dataDirNight) {
+-                readDataNum = dataDirDay | FILENUM(dataNum);
+-                goto read_data;
++/* Board guides use fixed slots, while player motions use the first free slot. */
++void mbObjMotionNoCreate(MBMODELID modelId, int dataNum, int motNo)
++{
++    ObjManMotionLoad(ObjManFind(modelId), motNo, dataNum, TRUE);
++}
++
++int mbObjMotionCreate(MBMODELID modelId, int dataNum)
++{
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    int motNo;
++
++    if (modelP) {
++        for (motNo = 1; motNo < MB_OBJ_MOT_MAX; motNo++) {
++            if (modelP->motId[motNo] < 0) {
++                return ObjManMotionLoad(modelP, motNo, dataNum, TRUE);
+@@ -777,51 +836,3 @@
+-        } else if (DIRNUM(dataNum) == dataDirDay) {
+-            readDataNum = dataDirNight | FILENUM(dataNum);
+-            goto read_data;
+-        }
+-        readDataNum = dataNum;
+-read_data:
+-        modelP->motData[motNo] = fn_80008DD0(readDataNum, 0x10000000, 2);
+-        objectOrMotionId = fn_80030458(modelP->modelId, modelP->motData[motNo]);
+-    } else {
+-        objectOrMotionId = fn_8005B0B8(modelP->charNo, dataNum);
+-        fn_8005B4BC(modelP->charNo);
+-    }
+-    modelP->motId[motNo] = objectOrMotionId;
+-    modelP->motNum++;
+-}
+-
+-/* Board features load a motion into the first free nonzero slot. Character data numbers are
+- * not retained; a full table falls through to an out-of-bounds slot instead of failing. */
+-int mbObjMotionCreate(MBMODELID objectOrMotionId, int dataNum)
+-{
+-    MBOBJMODEL *modelP = &objManData[objectOrMotionId];
+-    int motNo;
+-    int readDataNum;
+-
+-    for (motNo = 1; motNo < MB_OBJ_MOT_MAX; motNo++) {
+-        if (modelP->motId[motNo] == -1) {
+-            break;
+-        }
+-    }
+-    /* The input object-table ID is reused below to hold the created motion ID. */
+-    if (modelP->charNo == -1) {
+-        if (!lbl_80265B70.curTime) {
+-            if (DIRNUM(dataNum) == dataDirNight) {
+-                readDataNum = dataDirDay | FILENUM(dataNum);
+-                goto read_data;
+-            }
+-        } else if (DIRNUM(dataNum) == dataDirDay) {
+-            readDataNum = dataDirNight | FILENUM(dataNum);
+-            goto read_data;
+-        }
+-        readDataNum = dataNum;
+-read_data:
+-        modelP->motData[motNo] = fn_80008DD0(readDataNum, 0x10000000, 2);
+-        objectOrMotionId = fn_80030458(modelP->modelId, modelP->motData[motNo]);
+-    } else {
+-        objectOrMotionId = fn_8005B0B8(modelP->charNo, dataNum);
+-        fn_8005B4BC(modelP->charNo);
+-    }
+-    modelP->motId[motNo] = objectOrMotionId;
+-    modelP->motNum++;
+-    return motNo;
++        }
++    }
++    return -1;
+@@ -833,3 +844,6 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
+-    if (motNo == modelP->motNo && modelP->motNo != 0) {
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++
++    if (!modelP || motNo == 0) {
++        return;
++    }
++    if (motNo == modelP->motNo) {
+@@ -838,8 +852,9 @@
+-    if (modelP->motId[motNo] >= 0) {
+-        if (modelP->charNo == -1) {
+-            fn_8002C624(modelP->motId[motNo]);
+-        } else {
+-            fn_8005B420(modelP->charNo, modelP->motId[motNo]);
+-        }
+-        modelP->motId[motNo] = -1;
+-    }
++    if (modelP->charNo == -1) {
++        if (!fn_8002C624(modelP->motId[motNo])) {
++            return;
++        }
++    } else {
++        fn_8005B420(modelP->charNo, modelP->motId[motNo]);
++    }
++    modelP->motId[motNo] = -1;
++    modelP->motDataNum[motNo] = 0;
+@@ -853 +868 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManFind(modelId);
+@@ -855,0 +871,3 @@
++    if (!modelP) {
++        return 0.0f;
++    }
+@@ -868,2 +886,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -880 +901 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManFind(modelId);
+@@ -882,0 +904,3 @@
++    if (!modelP) {
++        return 0.0f;
++    }
+@@ -895,2 +919,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return 0.0f;
++    }
+@@ -905 +932 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManFind(modelId);
+@@ -907,0 +935,3 @@
++    if (!modelP) {
++        return;
++    }
+@@ -920 +950 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
++    MBOBJMODEL *modelP = ObjManFind(modelId);
+@@ -922,0 +953,3 @@
++    if (!modelP) {
++        return TRUE;
++    }
+@@ -935,2 +968,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -949,2 +985,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }
+@@ -961,3 +1000,7 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return 0.0f;
++    }
++    model3DP = &lbl_802C01C8[modelP->modelId];
+@@ -971,2 +1014,7 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
++    MBOBJMODEL *modelP = ObjManMotionSlot(modelId, motNo);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return;
++    }
++    model3DP = &lbl_802C01C8[modelP->modelId];
+@@ -986,3 +1034,7 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return;
++    }
++    model3DP = &lbl_802C01C8[modelP->modelId];
+@@ -995,3 +1047,6 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return 0.0f;
++    }
+@@ -1006,3 +1061,7 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return;
++    }
++    model3DP = &lbl_802C01C8[modelP->modelId];
+@@ -1016,2 +1075,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return 0.0f;
++    }
+@@ -1027,3 +1089,7 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-    HU3D_MODEL *model3DP = &lbl_802C01C8[modelP->modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++    HU3D_MODEL *model3DP;
++
++    if (!modelP) {
++        return TRUE;
++    }
++    model3DP = &lbl_802C01C8[modelP->modelId];
+@@ -1040,2 +1106,5 @@
+-    MBOBJMODEL *modelP = &objManData[modelId];
+-
++    MBOBJMODEL *modelP = ObjManFind(modelId);
++
++    if (!modelP) {
++        return;
++    }

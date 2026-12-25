@@ -1,0 +1,28 @@
+--- a/src/REL/m674Dll/scene.c
++++ b/src/REL/m674Dll/scene.c
+@@ -46 +46 @@
+-HuVecF *fn_1_13C4();
++HuVecF *fn_1_13C4(void);
+@@ -67 +67 @@
+-f32 *fn_1_277C();
++f32 *fn_1_277C(void);
+@@ -80 +80 @@
+-void fn_1_36BC(void *object);
++s32 fn_1_36BC(void *object);
+@@ -203 +203 @@
+-HuVecF *fn_1_13C4() {
++HuVecF *fn_1_13C4(void) {
+@@ -424,3 +423,0 @@
+-/* Float tangent for the shadow camera projection. */
+-extern inline float tanf(float x) { return (float)tan(x); }
+-
+@@ -563 +560 @@
+-f32 *fn_1_277C() {
++f32 *fn_1_277C(void) {
+@@ -817,3 +814,3 @@
+-void fn_1_36BC(void *object)
+-{
+-    fn_1_36E8(1, object);
++s32 fn_1_36BC(void *object)
++{
++    return fn_1_36E8(1, object);

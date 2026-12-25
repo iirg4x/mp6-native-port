@@ -1,0 +1,31 @@
+--- a/src/REL/m602dll/player.c
++++ b/src/REL/m602dll/player.c
+@@ -3,0 +4 @@
++#include "mp6_widescreen.h"
+@@ -69,0 +71,20 @@
++/* Widescreen: each visibility preset hides the audience members the 4:3
++ * frame cannot see. Show the ones the wider frame does reach, so the stands
++ * stay full; the two entries every preset hides stay hidden. */
++static void mp6_m602_show_wide_audience(void)
++{
++    s16 modelIndex;
++    HuVecF pos;
++
++    for (modelIndex = 0; modelIndex < 24; modelIndex++) {
++        if (modelIndex == 4 || modelIndex == 16 ||
++            !(Hu3DData[lbl_1_bss_202[modelIndex]].attr & HU3D_ATTR_DISPOFF)) {
++            continue;
++        }
++        Hu3DModelObjPosGet(lbl_1_bss_1A0, lbl_1_data_370[modelIndex], &pos);
++        if (mp6_widescreen_margin_visible(8, &pos.x, 150.0f)) {
++            Hu3DModelAttrReset(lbl_1_bss_202[modelIndex], HU3D_ATTR_DISPOFF);
++        }
++    }
++}
++
+@@ -100,0 +122 @@
++    mp6_m602_show_wide_audience();
+@@ -116,0 +139 @@
++    mp6_m602_show_wide_audience();
+@@ -133,0 +157 @@
++    mp6_m602_show_wide_audience();

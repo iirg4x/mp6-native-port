@@ -1,0 +1,5 @@
+--- a/include/REL/m655DLL/goal.h
++++ b/include/REL/m655DLL/goal.h
+@@ -10 +10 @@
+-struct Goal : MinigameSingleton<Goal>, std::vector<int>, EventListener {
++struct Goal : MinigameSingleton<Goal>, RelVector<int>, EventListener {

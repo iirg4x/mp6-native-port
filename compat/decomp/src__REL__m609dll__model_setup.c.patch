@@ -1,0 +1,7 @@
+--- a/src/REL/m609dll/model_setup.c
++++ b/src/REL/m609dll/model_setup.c
+@@ -16,0 +17,2 @@
++#include "mp6_widescreen.h"
++void fn_1_459C(void);
+@@ -86,0 +89 @@
++    mp6_widescreen_extend_rafts_cliff(lbl_1_bss_8BC[4].model);

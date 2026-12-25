@@ -1,0 +1,55 @@
+--- a/src/REL/m606Dll/camera.c
++++ b/src/REL/m606Dll/camera.c
+@@ -88,0 +89 @@
++#include "mp6_widescreen.h"
+@@ -383,0 +385 @@
++    GXEnd();
+@@ -502 +504 @@
+-    HU3D_MODEL *overlayModel;
++    HU3D_MODEL *overlayModel = NULL; /* PC: read (unused) by the debug check on paths that never set it */
+@@ -555,0 +558 @@
++                        GXEnd();
+@@ -575,0 +579 @@
++        GXEnd();
+@@ -595,0 +600 @@
++                GXEnd();
+@@ -615,0 +621 @@
++                GXEnd();
+@@ -659,0 +666 @@
++                        GXEnd();
+@@ -690,0 +698 @@
++                                GXEnd();
+@@ -1417,0 +1426,4 @@
++        /* Widescreen: the opening looks down on the whole toy, which just fills a
++         * 4:3 frame, and nothing is modelled around or under it. Start at the 4:3
++         * width, cropping top and bottom, and open out as the camera comes down. */
++        mp6_widescreen_camera_max_scale(1, lbl_1_bss_18 == 0 ? 1.0f + (mp6_widescreen_scale_factor() - 1.0f) * transitionProgress * transitionProgress * transitionProgress : 0.0f);
+@@ -1571,0 +1584,6 @@
++                /* Widescreen: each pane draws only the maze sections and tower
++                 * pieces around its own player, which is all a 4:3 pane shows. A
++                 * wide pane looks past them, so every pane draws them all. */
++                if (mp6_widescreen_scale_factor() > 1.0f) {
++                    modelMasks[index] = overlayMasks[index] = playerMasks[index] = 0xF;
++                }
+@@ -2194,0 +2213,6 @@
++                        /* Widescreen: this view stands where the middle tower was (it is
++                         * hidden now), and the two dividing walls beside the pedestal stop
++                         * where they met it: a wide view sees their cut ends and the floor
++                         * past them. Build both on toward the camera, panel by panel. */
++                        mp6_widescreen_extend_strip_ends_period(lbl_1_bss_A0FC->mdlId[0xC], "cube1", 0, 0.0f, 1.0f, 800.0f, 2, 266.667f);
++                        mp6_widescreen_extend_strip_ends_period(lbl_1_bss_A0FC->mdlId[0x13], "obj52", 0, -0.924f, -0.383f, 600.0f, 2, 200.0f);
+@@ -2305,0 +2330,3 @@
++    /* The stage shell has immutable local positions and faces. */
++    mp6_widescreen_certify_rigid_model(obj->mdlId[0], MP6_WS_RIGID_IMMUTABLE_MESH | MP6_WS_RIGID_MATERIAL_BOUNDS);
++    mp6_widescreen_certify_rigid_model(obj->mdlId[1], MP6_WS_RIGID_IMMUTABLE_MESH | MP6_WS_RIGID_MATERIAL_BOUNDS);
+@@ -2345,0 +2373,4 @@
++        /* The outer two dividing walls are extended at the results view. */
++        if (index != 0 && index != 7) {
++            mp6_widescreen_certify_rigid_model(obj->mdlId[modelIndex], MP6_WS_RIGID_IMMUTABLE_MESH | MP6_WS_RIGID_MATERIAL_BOUNDS);
++        }
+@@ -2374,0 +2406,2 @@
++        /* Tower animation uses rigid object transforms on the same mesh. */
++        mp6_widescreen_certify_rigid_model(obj->mdlId[modelIndex], MP6_WS_RIGID_IMMUTABLE_MESH | MP6_WS_RIGID_MATERIAL_BOUNDS);
+@@ -2386,0 +2420,2 @@
++        /* Hazard animation changes texture attributes, not its mesh. */
++        mp6_widescreen_certify_rigid_model(obj->mdlId[modelIndex], MP6_WS_RIGID_IMMUTABLE_MESH | MP6_WS_RIGID_MATERIAL_BOUNDS);

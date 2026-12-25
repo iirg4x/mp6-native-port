@@ -1,0 +1,4 @@
+--- a/include/REL/m624DLL/player_task.h
++++ b/include/REL/m624DLL/player_task.h
+@@ -20,0 +21 @@
++    MP6_REL_ALLOCATORS

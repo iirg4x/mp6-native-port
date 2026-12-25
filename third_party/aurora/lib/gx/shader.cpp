@@ -5,12 +5,15 @@
 #include "gx.hpp"
 #include "gx_fmt.hpp"
 #include "shader_info.hpp"
+#include "water.hpp"
 
+#include <aurora/gx_fog.h>
 #include <dolphin/gx/GXEnum.h>
 
 #include <absl/container/flat_hash_set.h>
 #include <mutex>
 #include <string_view>
+#include <cctype>
 #include <utility>
 
 #include "tracy/Tracy.hpp"
@@ -80,14 +83,6 @@ static std::string alpha_bump_sel(size_t stageIdx, const ShaderConfig& config, c
   }
 }
 
-static bool uses_texture_sample(const TevStage& stage) noexcept {
-  const auto& c = stage.colorPass;
-  const auto& a = stage.alphaPass;
-  return c.a == GX_CC_TEXC || c.a == GX_CC_TEXA || c.b == GX_CC_TEXC || c.b == GX_CC_TEXA || c.c == GX_CC_TEXC ||
-         c.c == GX_CC_TEXA || c.d == GX_CC_TEXC || c.d == GX_CC_TEXA || a.a == GX_CA_TEXA || a.b == GX_CA_TEXA ||
-         a.c == GX_CA_TEXA || a.d == GX_CA_TEXA;
-}
-
 u8 color_channel(GXChannelID id) noexcept {
   switch (id) {
     DEFAULT_FATAL("unimplemented color channel {}", id);
@@ -123,16 +118,10 @@ static std::string color_arg_reg(GXTevColorArg arg, size_t stageIdx, const Shade
   case GX_CC_A2:
     return "vec3f(tevreg2.a)";
   case GX_CC_TEXC: {
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "unmapped texture for stage {}", stageIdx);
-    CHECK(stage.texMapId >= GX_TEXMAP0 && stage.texMapId <= GX_TEXMAP7, "invalid texture {} for stage {}",
-          underlying(stage.texMapId), stageIdx);
     const auto& swap = config.tevSwapTable[stage.tevSwapTex];
     return fmt::format("sampled{}.{}{}{}", stageIdx, chan_comp(swap.red), chan_comp(swap.green), chan_comp(swap.blue));
   }
   case GX_CC_TEXA: {
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "unmapped texture for stage {}", stageIdx);
-    CHECK(stage.texMapId >= GX_TEXMAP0 && stage.texMapId <= GX_TEXMAP7, "invalid texture {} for stage {}",
-          underlying(stage.texMapId), stageIdx);
     const auto& swap = config.tevSwapTable[stage.tevSwapTex];
     return fmt::format("vec3f(sampled{}.{})", stageIdx, chan_comp(swap.alpha));
   }
@@ -251,9 +240,6 @@ static std::string alpha_arg_reg(GXTevAlphaArg arg, size_t stageIdx, const Shade
   case GX_CA_A2:
     return "tevreg2.a";
   case GX_CA_TEXA: {
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "unmapped texture for stage {}", stageIdx);
-    CHECK(stage.texMapId >= GX_TEXMAP0 && stage.texMapId <= GX_TEXMAP7, "invalid texture {} for stage {}",
-          underlying(stage.texMapId), stageIdx);
     const auto& swap = config.tevSwapTable[stage.tevSwapTex];
     return fmt::format("sampled{}.{}", stageIdx, chan_comp(swap.alpha));
   }
@@ -369,21 +355,6 @@ static std::string tev_op(GXTevOp op, std::string_view bias, std::string_view sc
   case GX_TEV_COMP_RGB8_EQ:
     return fmt::format("select({3}, {2}, round({0} * 255.0) == round({1} * 255.0)) + {4}", a, b, c, zero, d);
   }
-}
-
-static std::string tev_color_op(GXTevOp op, std::string_view bias, std::string_view scale, bool clamp,
-                                std::string_view a, std::string_view b, std::string_view c, std::string_view d) {
-  const auto overflow = [](std::string_view reg) { return fmt::format("tev_overflow_vec3f({})", reg); };
-  std::string expr = tev_op(op, bias, scale, overflow(a), overflow(b), overflow(c), d, "vec3(0)"sv);
-  return clamp ? fmt::format("clamp({}, vec3f(0.0), vec3f(1.0))", expr)
-               : fmt::format("clamp({}, vec3f(-4.0), vec3f(4.0))", expr);
-}
-
-static std::string tev_alpha_op(GXTevOp op, std::string_view bias, std::string_view scale, bool clamp,
-                                std::string_view a, std::string_view b, std::string_view c, std::string_view d) {
-  const auto overflow = [](std::string_view reg) { return fmt::format("tev_overflow_f32({})", reg); };
-  std::string expr = tev_op(op, bias, scale, overflow(a), overflow(b), overflow(c), d, "0.0"sv);
-  return clamp ? fmt::format("clamp({}, 0.0, 1.0)", expr) : fmt::format("clamp({}, -4.0, 4.0)", expr);
 }
 
 static std::string_view tev_bias(GXTevBias bias) {
@@ -523,6 +494,65 @@ static std::string_view tev_scale(GXTevScale scale) {
   case GX_CS_DIVIDE_2:
     return " / 2.0"sv;
   }
+}
+
+// An initial TEV register can contain signed 11-bit values. Track the RGB
+// and alpha writes independently. The unlit material program shares these
+// expressions, so a color write it skips cannot establish a new bound.
+struct TevRanges {
+  std::array<bool, MaxTevRegs> rgb{};
+  std::array<bool, MaxTevRegs> alpha{};
+
+  bool unit(GXTevColorArg arg) const {
+    // CPREV/APREV, C0/A0, C1/A1, C2/A2, in register order.
+    if (arg <= GX_CC_A2) {
+      const auto reg = static_cast<unsigned>(arg) / 2;
+      return (arg & 1) ? alpha[reg] : rgb[reg];
+    }
+    // GX texture inputs and konst colors are normalized. An interpolated
+    // raster color can extrapolate outside the triangle at an MSAA edge.
+    return arg != GX_CC_RASC && arg != GX_CC_RASA;
+  }
+
+  bool unit(GXTevAlphaArg arg) const {
+    if (arg <= GX_CA_A2) return alpha[arg];
+    return arg != GX_CA_RASA;
+  }
+
+  void write(const TevStage& stage, bool skipsColor) {
+    const auto& op = stage.alphaOp;
+    const auto& pass = stage.alphaPass;
+    // A shadow stage often forwards alpha without setting its clamp bit.
+    const bool forwards = op.op == GX_TEV_ADD && op.bias == GX_TB_ZERO && op.scale == GX_CS_SCALE_1 &&
+                          pass.a == GX_CA_ZERO && pass.b == GX_CA_ZERO && pass.c == GX_CA_ZERO && unit(pass.d);
+    rgb[stage.colorOp.outReg] = stage.colorOp.clamp && !skipsColor;
+    alpha[op.outReg] = op.clamp || forwards;
+  }
+};
+
+static std::string tev_color_op(const TevRanges& ranges, const TevStage& stage, GXTevScale scale,
+                                std::string_view a, std::string_view b, std::string_view c, std::string_view d) {
+  const auto& op = stage.colorOp;
+  const auto& input = stage.colorPass;
+  const auto wrap = [&](GXTevColorArg arg, std::string_view reg) {
+    return fmt::format("tev_{}_vec3f({})", ranges.unit(arg) ? "unit" : "overflow", reg);
+  };
+  std::string expr = tev_op(op.op, tev_bias(op.bias), tev_scale(scale), wrap(input.a, a), wrap(input.b, b),
+                            wrap(input.c, c), d, "vec3(0)"sv);
+  return op.clamp ? fmt::format("clamp({}, vec3f(0.0), vec3f(1.0))", expr)
+                  : fmt::format("clamp({}, vec3f(-4.0), vec3f(4.0))", expr);
+}
+
+static std::string tev_alpha_op(const TevRanges& ranges, const TevStage& stage, const ShaderConfig& config, u32 idx) {
+  const auto& op = stage.alphaOp;
+  const auto& input = stage.alphaPass;
+  const auto wrap = [&](GXTevAlphaArg arg) {
+    return fmt::format("tev_{}_f32({})", ranges.unit(arg) ? "unit" : "overflow",
+                       alpha_arg_reg(arg, idx, config, stage));
+  };
+  std::string expr = tev_op(op.op, tev_bias(op.bias), tev_scale(op.scale), wrap(input.a), wrap(input.b),
+                            wrap(input.c), alpha_arg_reg(input.d, idx, config, stage), "0.0"sv);
+  return op.clamp ? fmt::format("clamp({}, 0.0, 1.0)", expr) : fmt::format("clamp({}, -4.0, 4.0)", expr);
 }
 
 static inline std::string vtx_attr(const ShaderConfig& config, GXAttr attr) {
@@ -763,7 +793,7 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
   std::string_view swizzle = alpha ? ".a"sv : ""sv;
   std::string outVar;
   std::string_view posVar;
-  if (UsePerPixelLighting) {
+  if (config.perPixelLighting) {
     outVar = fmt::format("rast{}", i);
     posVar = "in.mv_pos"sv;
   } else {
@@ -772,7 +802,7 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
   }
   std::string ambSrc, matSrc;
   if (cc.ambSrc == GX_SRC_VTX) {
-    if (UsePerPixelLighting) {
+    if (config.perPixelLighting) {
       ambSrc = fmt::format("in.clr{}", i);
     } else {
       ambSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
@@ -781,7 +811,7 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
     ambSrc = fmt::format("ubuf.cc{0}{1}_amb", i, alpha ? "a"sv : ""sv);
   }
   if (cc.matSrc == GX_SRC_VTX) {
-    if (UsePerPixelLighting) {
+    if (config.perPixelLighting) {
       matSrc = fmt::format("in.clr{}", i);
     } else {
       matSrc = vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
@@ -803,7 +833,7 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
           var dist_attn = dot(light.dist_att, vec3f(1.0, dist, dist2));
           attn = max(0.0, cos_attn / dist_attn);)""");
   } else if (cc.attnFn == GX_AF_SPEC) {
-    std::string_view normal = UsePerPixelLighting ? "in.mv_nrm"sv : "mv_nrm"sv;
+    std::string_view normal = config.perPixelLighting ? "px_nrm"sv : "mv_nrm"sv;
     std::string dist_attn = diffFn != GX_DF_NONE
                                 ? "max(0.0, dot(normalize(light.dist_att), vec3f(1.0, attn, attn * attn)));"
                                 : "max(0.0, dot(light.dist_att, vec3f(1.0, attn, attn * attn)));";
@@ -818,14 +848,14 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
   if (diffFn == GX_DF_NONE) {
     lightDiffFn = "1.0"sv;
   } else if (diffFn == GX_DF_SIGN) {
-    if (UsePerPixelLighting) {
-      lightDiffFn = "dot(ldir, in.mv_nrm)"sv;
+    if (config.perPixelLighting) {
+      lightDiffFn = "dot(ldir, px_nrm)"sv;
     } else {
       lightDiffFn = "dot(ldir, mv_nrm)"sv;
     }
   } else if (diffFn == GX_DF_CLAMP) {
-    if (UsePerPixelLighting) {
-      lightDiffFn = "max(0.0, dot(ldir, in.mv_nrm))"sv;
+    if (config.perPixelLighting) {
+      lightDiffFn = "max(0.0, dot(ldir, px_nrm))"sv;
     } else {
       lightDiffFn = "max(0.0, dot(ldir, mv_nrm))"sv;
     }
@@ -1164,6 +1194,27 @@ fn fetch_rgba8(p: ptr<storage, array<u32>>, byte_off: u32, le: bool) -> vec4f {
   return vec4f(v) / 255.0;
 }
 
+// An MSAA triangle may cover a sample but miss the pixel center.
+// Extrapolated opacity below zero wraps to near opaque in a TEV input.
+// Keep signed TEV intermediates and their original overflow behavior.
+override raster_msaa: bool = false;
+fn raster_input(raster: vec4f) -> vec4f {
+  if (raster_msaa) { return vec4f(raster.rgb, max(0.0, raster.a)); }
+  return raster;
+}
+
+// Preserve the same byte-space rounding for a known [0,1] input.
+// In this interval floor(x * 255 / 256) is exactly zero.
+fn tev_unit_f32(x: f32) -> f32 {
+  return (x * 255.0) / 255.0;
+}
+fn tev_unit_vec3f(x: vec3f) -> vec3f {
+  return (x * 255.0) / 255.0;
+}
+fn tev_unit_vec4f(x: vec4f) -> vec4f {
+  return (x * 255.0) / 255.0;
+}
+
 fn tev_overflow_f32(in: f32) -> f32 {
   let byte_space = in * 255.0;
   return (byte_space - floor(byte_space / 256.0) * 256.0) / 255.0;
@@ -1367,6 +1418,29 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         "\n    let clip_base = select(clip_a, clip_b, use_b);"
         "\n    out.pos = vec4f(clip_base.xy + offset_ndc * clip_base.w, clip_base.zw);";
   }
+  if (config.motionVectors) {
+    // [MP6] Motion vectors: this vertex now (jitter removed) and last frame.
+    vtxOutAttrs += fmt::format("\n    @location({}) motion_cur: vec4f,", vtxOutIdx++);
+    vtxOutAttrs += fmt::format("\n    @location({}) motion_prev: vec4f,", vtxOutIdx++);
+    // Indexed positions: the same index into last frame's bytes of the array
+    // (motion::note_pos_array), so skinned meshes move with their vertices.
+    std::string prevPos = config.lineMode == 0 ? vtx_attr(config, GX_VA_POS) : std::string{"in_pos"};
+    const auto& posMapping = config.attrs[GX_VA_POS];
+    if (config.lineMode == 0 && (posMapping.attrType == GX_INDEX8 || posMapping.attrType == GX_INDEX16)) {
+      auto [offs, buf, le] = attr_address(posMapping, GX_VA_POS, vidxAttr, config.vtxStride, 0u, 0u);
+      const auto start = array_start_ref(GX_VA_POS);
+      offs.replace(offs.find(start), start.size(), "ubuf.mv_prev_start.x");
+      prevPos = fetch_attr(posMapping, buf, offs, le);
+      if (posMapping.cnt == 2) {
+        prevPos = fmt::format("vec3f({}, 0.0)", prevPos);
+      }
+    }
+    vtxXfrAttrsPre += fmt::format(
+        "\n    let motion_prev_mv = vec4f({}, 1.0) * ubuf.mv_prev_pos[in_pnmtxidx];"
+        "\n    out.motion_prev = vec4f(motion_prev_mv, 1.0) * ubuf.mv_prev_proj;"
+        "\n    out.motion_cur = vec4f(out.pos.xy - ubuf.mv_jitter.xy * out.pos.w, out.pos.zw);",
+        prevPos);
+  }
   vtxXfrAttrsPre += fmt::format(
       "\n    let nrm_tmp = vec4f({}, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];"
       "\n    let mv_nrm = select(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
@@ -1384,24 +1458,38 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
   std::string fragmentFn;
 
   static std::array regName{"prev"sv, "tevreg0"sv, "tevreg1"sv, "tevreg2"sv};
+  // [MP6] The unlit material program is the same stage list run on its own
+  // registers (u_prev, u_tevreg*) with unlit rasterized colors (u_rast*).
+  const bool unlitProgram = config.materialMode == 2;
+  std::string unlitFn;
+  TevRanges ranges;
   for (u32 idx = 0; idx < config.tevStageCount; ++idx) {
     const auto& stage = config.tevStages[idx];
+    const bool unlitSkipsColor = unlitProgram && idx >= config.materialSkipFirst &&
+                                 idx < u32(config.materialSkipFirst) + config.materialSkipCount;
     {
       std::string_view outReg = regName[stage.colorOp.outReg];
-      std::string op = tev_color_op(
-          stage.colorOp.op, tev_bias(stage.colorOp.bias), tev_scale(stage.colorOp.scale), stage.colorOp.clamp,
-          color_arg_reg(stage.colorPass.a, idx, config, stage), color_arg_reg(stage.colorPass.b, idx, config, stage),
-          color_arg_reg(stage.colorPass.c, idx, config, stage), color_arg_reg(stage.colorPass.d, idx, config, stage));
+      const auto a = color_arg_reg(stage.colorPass.a, idx, config, stage);
+      const auto b = color_arg_reg(stage.colorPass.b, idx, config, stage);
+      const auto c = color_arg_reg(stage.colorPass.c, idx, config, stage);
+      const auto d = color_arg_reg(stage.colorPass.d, idx, config, stage);
+      std::string op = tev_color_op(ranges, stage, stage.colorOp.scale, a, b, c, d);
       fragmentFn += fmt::format("\n    // TEV stage {2}\n    {0} = vec4f({1}, {0}.a);", outReg, op, idx);
+      if (unlitProgram && !unlitSkipsColor) {
+        const auto scale = idx == 0 && config.materialUnitStage0 ? GX_CS_SCALE_1 : stage.colorOp.scale;
+        op = tev_color_op(ranges, stage, scale, a, b, c, d);
+        unlitFn += fmt::format("\n    {0} = vec4f({1}, {0}.a);", outReg, op);
+      }
     }
     {
       std::string_view outReg = regName[stage.alphaOp.outReg];
-      std::string op = tev_alpha_op(
-          stage.alphaOp.op, tev_bias(stage.alphaOp.bias), tev_scale(stage.alphaOp.scale), stage.alphaOp.clamp,
-          alpha_arg_reg(stage.alphaPass.a, idx, config, stage), alpha_arg_reg(stage.alphaPass.b, idx, config, stage),
-          alpha_arg_reg(stage.alphaPass.c, idx, config, stage), alpha_arg_reg(stage.alphaPass.d, idx, config, stage));
+      const auto op = tev_alpha_op(ranges, stage, config, idx);
       fragmentFn += fmt::format("\n    {0}.a = {1};", outReg, op);
+      if (unlitProgram) {
+        unlitFn += fmt::format("\n    {0}.a = {1};", outReg, op);
+      }
     }
+    ranges.write(stage, unlitSkipsColor);
   }
 
   {
@@ -1411,6 +1499,14 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
     }
     if (lastStage.alphaOp.outReg != 0) {
       fragmentFn += fmt::format("\n    prev.a = {0}.a;", regName[lastStage.alphaOp.outReg]);
+    }
+    if (unlitProgram) {
+      if (lastStage.colorOp.outReg != 0) {
+        unlitFn += fmt::format("\n    prev = vec4f({0}.rgb, prev.a);", regName[lastStage.colorOp.outReg]);
+      }
+      if (lastStage.alphaOp.outReg != 0) {
+        unlitFn += fmt::format("\n    prev.a = {0}.a;", regName[lastStage.alphaOp.outReg]);
+      }
     }
   }
 
@@ -1446,12 +1542,14 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         "    cos_att: vec3f,\n"
         "    dist_att: vec3f,\n"
         "};";
-    if (UsePerPixelLighting) {
+    if (config.perPixelLighting) {
       vtxOutAttrs += fmt::format("\n    @location({}) mv_pos: vec3f,", vtxOutIdx++);
       vtxOutAttrs += fmt::format("\n    @location({}) mv_nrm: vec3f,", vtxOutIdx++);
       vtxXfrAttrs += fmt::format(FMT_STRING(R"""(
     out.mv_pos = mv_pos;
     out.mv_nrm = mv_nrm;)"""));
+      // Interpolation shortens the normal; renormalize once per fragment.
+      fragmentFnPre += "\n    let px_nrm = select(in.mv_nrm, normalize(in.mv_nrm), dot(in.mv_nrm, in.mv_nrm) > 1e-10);";
     }
   }
 
@@ -1476,7 +1574,7 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
     }
 
     // Output vertex color if necessary
-    if (UsePerPixelLighting) {
+    if (config.perPixelLighting) {
       if ((cc.lightingEnabled && cc.ambSrc == GX_SRC_VTX) || cc.matSrc == GX_SRC_VTX ||
           (cca.lightingEnabled && cca.ambSrc == GX_SRC_VTX) || cca.matSrc == GX_SRC_VTX) {
         vtxOutAttrs += fmt::format("\n    @location({}) clr{}: vec4f,", vtxOutIdx++, i);
@@ -1484,7 +1582,23 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
       }
     }
 
-    if (UsePerPixelLighting) {
+    if (unlitProgram) {
+      // Channel 0 keeps its material color and alpha. Channel 1 is the
+      // specular term of a highlight, which an unlit surface does not have.
+      const auto source = [&](const ColorChannelConfig& channel, bool alpha) -> std::string {
+        if (i != 0) {
+          return "vec4f(0.0)";
+        }
+        if (channel.matSrc == GX_SRC_VTX) {
+          return vtx_attr(config, static_cast<GXAttr>(GX_VA_CLR0 + i));
+        }
+        return fmt::format("ubuf.cc{0}{1}_mat", i, alpha ? "a"sv : ""sv);
+      };
+      vtxOutAttrs += fmt::format("\n    @location({}) u_cc{}: vec4f,", vtxOutIdx++, i);
+      vtxXfrAttrs += fmt::format("\n    out.u_cc{0} = vec4f(({1}).rgb, ({2}).a);", i, source(cc, false),
+                                 source(cca, true));
+    }
+    if (config.perPixelLighting) {
       fragmentFnPre += fmt::format("\n    var rast{}: vec4f;", i);
       fragmentFnPre += lighting_func(config, cc, i, false);
       fragmentFnPre += lighting_func(config, cca, i, true);
@@ -1494,6 +1608,7 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
       vtxXfrAttrs += lighting_func(config, cca, i, true);
       fragmentFnPre += fmt::format("\n    var rast{0} = in.cc{0};", i);
     }
+    fragmentFnPre += fmt::format("\n    rast{0} = raster_input(rast{0});", i);
   }
   for (int i = 0; i < info.sampledKColors.size(); ++i) {
     if (info.sampledKColors.test(i)) {
@@ -1625,36 +1740,44 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
       continue;
     }
     const auto& indStage = config.indStages[i];
-    const u32 texCoordId = underlying(indStage.texCoordId);
+    const auto coord = resolve_tev_texcoord(config, indStage.texCoordId);
     const u32 texMapId = underlying(indStage.texMapId);
     // GX applies the SU texture-coordinate scale before the indirect stage scale.
     // The shader carries normalized UVs, so convert that texel-space result back
     // into normalized coordinates for the indirect texture sample.
-    const auto scaleExpr =
-        fmt::format("tex{0}_uv * ubuf.texcoord_scale[{0}].xy * vec2f({1}, {2}) / ubuf.tex{3}_size_bias.xy",
-                    texCoordId, ind_scale(indStage.scaleS), ind_scale(indStage.scaleT), texMapId);
+    const auto sampleCoord = coord == GX_TEXCOORD_NULL
+                                 ? "vec2f(0.0)"
+                                 : fmt::format("tex{0}_uv * ubuf.texcoord_scale[{0}].xy * vec2f({1}, {2}) / "
+                                               "ubuf.tex{3}_size_bias.xy",
+                                               underlying(coord), ind_scale(indStage.scaleS), ind_scale(indStage.scaleT),
+                                               texMapId);
     fragmentFnPre += fmt::format(
         "\n    // Indirect stage {0}"
         "\n    var t_IndTexCoord{0} = 255.0 * textureSampleBias(tex{1}, tex{1}_samp, {2}, "
         "ubuf.tex{1}_size_bias.z).abg;",
-        i, texMapId, scaleExpr);
+        i, texMapId, sampleCoord);
   }
-  if (info.usedIndStages.any()) {
+  if (has_texgens(config) && info.usedIndStages.any()) {
     fragmentFnPre += "\n    var t_TexCoord = vec2f(0.0);";
   }
   for (int i = 0; i < config.tevStageCount; ++i) {
     const auto& stage = config.tevStages[i];
+    const auto texCoord = resolve_tev_texcoord(config, stage.texCoordId);
+    const bool hasTexCoord = texCoord != GX_TEXCOORD_NULL;
+    const bool usesTexture = uses_tev_texture(stage);
+    const bool needsTextureSample = hasTexCoord && stage.texMapId != GX_TEXMAP_NULL && usesTexture;
+    if (usesTexture && !needsTextureSample) {
+      fragmentFnPre += fmt::format("\n    let sampled{} = vec4f({});", i, hasTexCoord ? "1.0" : "0.0");
+    }
     const bool needsIndirectCoord = stage.indTexMtxId != GX_ITM_OFF;
     const bool hasIndirectStage = stage.indTexStage < config.numIndStages;
-    const bool needsTevTexCoord =
-        needsIndirectCoord || stage.indTexWrapS != GX_ITW_OFF || stage.indTexWrapT != GX_ITW_OFF || stage.indTexAddPrev;
-    const bool needsTextureSample = uses_texture_sample(stage);
+    const bool needsTevTexCoord = hasTexCoord &&
+        (needsIndirectCoord || stage.indTexWrapS != GX_ITW_OFF || stage.indTexWrapT != GX_ITW_OFF || stage.indTexAddPrev);
     if (!needsTevTexCoord && !needsTextureSample) {
       continue;
     }
-    const bool hasBaseTexCoord = stage.texCoordId != GX_TEXCOORD_NULL;
     const bool hasBaseTexture = stage.texMapId != GX_TEXMAP_NULL;
-    const bool hasBaseCoord = hasBaseTexCoord && hasBaseTexture;
+    const bool hasBaseCoord = hasTexCoord && hasBaseTexture;
     std::string uvIn;
     if (needsTevTexCoord) {
       fragmentFnPre += fmt::format("\n    // TEV stage {} indirect", i);
@@ -1720,7 +1843,7 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         } else if (stage.indTexMtxId >= GX_ITM_S0 && stage.indTexMtxId <= GX_ITM_S2 && hasBaseCoord) {
           // Dynamic S: result = scaled texcoord * ind_coord.x * scale / 256
           u32 mtxIdx = stage.indTexMtxId - GX_ITM_S0;
-          u32 regTexCoord = underlying(stage.texCoordId);
+          u32 regTexCoord = underlying(texCoord);
           indirectOffsetTexel = fmt::format(
               "tex{1}_uv * ubuf.texcoord_scale[{1}].xy * ind{0}_coord.x"
               " * ubuf.ind_mtx[{2}][1][2] / 256.0",
@@ -1728,7 +1851,7 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         } else if (stage.indTexMtxId >= GX_ITM_T0 && stage.indTexMtxId <= GX_ITM_T2 && hasBaseCoord) {
           // Dynamic T: result = scaled texcoord * ind_coord.y * scale / 256
           u32 mtxIdx = stage.indTexMtxId - GX_ITM_T0;
-          u32 regTexCoord = underlying(stage.texCoordId);
+          u32 regTexCoord = underlying(texCoord);
           indirectOffsetTexel = fmt::format(
               "tex{1}_uv * ubuf.texcoord_scale[{1}].xy * ind{0}_coord.y"
               " * ubuf.ind_mtx[{2}][1][2] / 256.0",
@@ -1762,7 +1885,7 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
       };
       std::string baseCoordExpr;
       if (hasBaseCoord) {
-        u32 texCoordId = underlying(stage.texCoordId);
+        u32 texCoordId = underlying(texCoord);
         if (useSimpleCoords) {
           baseCoordExpr = fmt::format("tex{}_uv", texCoordId);
         } else {
@@ -1808,11 +1931,9 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
       continue;
     }
 
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "unmapped texture for stage {}", i);
-    CHECK(stage.texCoordId != GX_TEXCOORD_NULL, "unmapped texcoord for stage {}", i);
     if (uvIn.empty()) {
       // No indirect texturing
-      uvIn = fmt::format("tex{0}_uv", underlying(stage.texCoordId));
+      uvIn = fmt::format("tex{0}_uv", underlying(texCoord));
     }
     fragmentFnPre +=
         fmt::format("\n    var sampled{0} = textureSampleBias(tex{1}, tex{1}_samp, {2}, ubuf.tex{1}_size_bias.z);", i,
@@ -1820,6 +1941,44 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
   }
   if (info.usesPTTexMtx.any())
     uniBufAttrs += fmt::format("\n    postmtx: array<mat3x4f, {}>,", info.usesPTTexMtx.count());
+  if (info.waterFloats) {
+    texBindings += fmt::format("\n@group(2) @binding({}) var waterTexture: texture_2d<f32>;"
+                               "\n@group(2) @binding({}) var waterSampler: sampler;",
+                               MaxTextures * 2 - 2, MaxTextures * 2 - 1);
+    // Specialize per draw. The driver can discard unused contacts and
+    // lighting paths even on mobile GPUs without a uniform branch.
+    const auto profile = config.waterProfile & ~GX2_WATER_BANK;
+    uniformPre += fmt::format("\nconst waterProfile = {}u;\n", profile);
+    uniformPre += info.waterFloats > GX2_WATER_BASE_FLOATS
+      ? "fn water_contact(i: u32) -> vec4f { return ubuf.water_contacts[i]; }\n"
+      : "fn water_contact(i: u32) -> vec4f { return vec4f(0.); }\n";
+    uniformPre += kWaterShader;
+    // The slide's first texture coordinate follows the track around bends.
+    // Use the raw U before any texture matrix or scrolling is applied.
+    const bool flume = profile == MP6_WATER_FLUME;
+    const auto pos = profile == MP6_WATER_SLIDE ? "mv_pos" : vtx_attr(config, GX_VA_POS);
+    auto world = fmt::format("vec4f({}, 1.0) * ubuf.water_world", pos);
+    if (flume) {
+      const auto u = config.attrs[GX_VA_TEX0].attrType != GX_NONE ? vtx_attr(config, GX_VA_TEX0) + ".x" : "0.";
+      world = fmt::format("vec4f({}, {})", world, u);
+    }
+    vtxOutAttrs += fmt::format("\n    @location({}) water_pos: {},", vtxOutIdx++, flume ? "vec4f" : "vec3f");
+    vtxXfrAttrs += fmt::format("\n    out.water_pos = {};", world);
+    std::string detail = profile == MP6_WATER_BAY
+      ? "textureSample(tex2, tex2_samp, (in.water_pos.xz - vec2f(0.,600.)) / 11264. + .5)"
+      : flume ? "vec4f(in.water_pos.w, 0., 0., 0.)" : "vec4f(3., 0., 0., 0.)";
+    if (config.waterProfile & GX2_WATER_BANK) {
+      const unsigned index = (info.waterFloats - GX2_WATER_BASE_FLOATS) / 4 - 1;
+      detail = fmt::format("water_bank(tex{0}, tex{0}_samp, in.water_pos.xyz, ubuf.water_eye, ubuf.water_params.z, water_contact({1}u))",
+                           GX2_WATER_BANK_MAP, index);
+    }
+    fragmentFn += fmt::format(
+        "\n    prev = water_fragment(prev, in.water_pos.xyz, ubuf.water_eye, ubuf.water_params, {});", detail);
+  }
+  if (config.materialMode == 3) {
+    // [MP6] The draw's own color before fog, which the lighting pass reapplies.
+    fragmentFn += "\n    let material_lit = tev_overflow_vec4f(prev);";
+  }
   if (info.usesFog) {
     uniformPre +=
         "\n"
@@ -1832,35 +1991,25 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         "}";
     uniBufAttrs += "\n    fog: Fog,";
 
-    fragmentFn +=
-        fmt::format("\n    // Fog\n    var fogF = clamp((ubuf.fog.a / (ubuf.fog.b - {})) - ubuf.fog.c, 0.0, 1.0);",
-                    UseReversedZ ? "(1.0 - in.pos.z)" : "in.pos.z");
     switch (config.fogType) {
       DEFAULT_FATAL("invalid fog type {}", config.fogType);
     case GX_FOG_PERSP_LIN:
     case GX_FOG_ORTHO_LIN:
-      fragmentFn += "\n    var fogZ = fogF;";
-      break;
     case GX_FOG_PERSP_EXP:
     case GX_FOG_ORTHO_EXP:
-      fragmentFn += "\n    var fogZ = 1.0 - exp2(-8.0 * fogF);";
-      break;
     case GX_FOG_PERSP_EXP2:
     case GX_FOG_ORTHO_EXP2:
-      fragmentFn += "\n    var fogZ = 1.0 - exp2(-8.0 * fogF * fogF);";
-      break;
     case GX_FOG_PERSP_REVEXP:
     case GX_FOG_ORTHO_REVEXP:
-      fragmentFn += "\n    var fogZ = exp2(-8.0 * (1.0 - fogF));";
-      break;
     case GX_FOG_PERSP_REVEXP2:
     case GX_FOG_ORTHO_REVEXP2:
-      fragmentFn +=
-          "\n    fogF = 1.0 - fogF;"
-          "\n    var fogZ = exp2(-8.0 * fogF * fogF);";
       break;
     }
-    fragmentFn += "\n    prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogZ, 0.0, 1.0)), prev.a);";
+    uniformPre += kFogWeight;
+    fragmentFn += fmt::format(
+        "\n    let fogWeight = gx_fog_weight({}u, vec3f(ubuf.fog.a, ubuf.fog.b, ubuf.fog.c), {});"
+        "\n    prev = vec4f(mix(prev.rgb, ubuf.fog.color.rgb, clamp(fogWeight, 0.0, 1.0)), prev.a);",
+        static_cast<unsigned>(config.fogType), UseReversedZ ? "(1.0 - in.pos.z)" : "in.pos.z");
   }
   uniBufAttrs += fmt::format("\n    texcoord_scale: array<vec4f, {}>,", MaxTexCoord);
   if (info.usedIndTexMtxs.any()) {
@@ -1878,7 +2027,24 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
         "var tex{0}_samp: sampler;",
         i, i * 2, i * 2 + 1);
   }
-  fragmentFn += "\n    prev = tev_overflow_vec4f(prev);";
+  if (info.waterFloats) {
+    uniBufAttrs += "\n    water_world: mat3x4f,\n    water_eye: vec4f,\n    water_params: vec4f,";
+    if (info.waterFloats > GX2_WATER_BASE_FLOATS)
+      uniBufAttrs += fmt::format("\n    water_contacts: array<vec4f, {}>,", (info.waterFloats - GX2_WATER_BASE_FLOATS) / 4);
+  }
+  if (config.motionVectors) {
+    // [MP6] Appended last: motion::write_uniform writes it after everything else.
+    uniBufAttrs += "\n    mv_prev_proj: mat4x4f,";
+    uniBufAttrs += "\n    mv_jitter: vec4f,";
+    uniBufAttrs += "\n    mv_prev_start: vec4u,";
+    uniBufAttrs += fmt::format("\n    mv_prev_pos: array<mat3x4f, {}>,", info.compactMatrices ? 1 : MaxPnMtx);
+  }
+  // Linear fog stays in range. Water surface lighting also clamps the
+  // result, except for the additive fountain jet and its intensity mask.
+  const auto& last = config.tevStages[config.tevStageCount - 1];
+  const bool unitOutput = ranges.rgb[last.colorOp.outReg] && ranges.alpha[last.alphaOp.outReg] &&
+                          (config.waterProfile & ~GX2_WATER_BANK) != MP6_WATER_SPOUT;
+  fragmentFn += unitOutput ? "\n    prev = tev_unit_vec4f(prev);" : "\n    prev = tev_overflow_vec4f(prev);";
   if (config.alphaCompare) {
     const auto comp0 = alpha_compare(config.alphaCompare.comp0, config.alphaCompare.ref0);
     const auto comp1 = alpha_compare(config.alphaCompare.comp1, config.alphaCompare.ref1);
@@ -1912,6 +2078,77 @@ std::string build_shader_source(const ShaderConfig& config) noexcept {
     fragmentFn += "\n    prev = vec4f(in.nrm, prev.a);";
   }
 
+  // [MP6] Motion vectors go to color target 1: previous minus current
+  // position, in UV units of the render target.
+  std::string fragmentOut = "@location(0) vec4f";
+  std::string fragmentReturn = "prev";
+  if (config.motionVectors || config.materialMode) {
+    constexpr std::string_view motionValue =
+        "vec4f((in.motion_prev.xy / select(in.motion_prev.w, 1e-6, abs(in.motion_prev.w) < 1e-6)"
+        " - in.motion_cur.xy / in.motion_cur.w) * ubuf.mv_jitter.zw, 0.0, clamp(prev.a, 0.0, 1.0))";
+    uniformPre += "\nstruct FragmentOutput {\n    @location(0) color: vec4f,";
+    fragmentReturn = "FragmentOutput(prev";
+    u32 location = 1;
+    if (config.motionVectors) {
+      uniformPre += fmt::format("\n    @location({}) motion: vec4f,", location++);
+      fragmentReturn += fmt::format(", {}", motionValue);
+    }
+    if (config.materialMode) {
+      // [MP6] Only an opaque texel marks the receiver, as the separate
+      // material pass did with its EQUAL 255 alpha test.
+      uniformPre += fmt::format("\n    @location({}) material: vec4f,", location++);
+      fragmentReturn += config.materialMode == 1 ? ", vec4f(0.0)" : ", material";
+    }
+    uniformPre += "\n};";
+    fragmentReturn += ")";
+    fragmentOut = "FragmentOutput";
+  }
+  if (config.materialMode == 3) {
+    fragmentFn += fmt::format("\n    let material = select(vec4f(0.0), vec4f(material_lit.rgb, {}), "
+                              "u32(round(clamp(material_lit.a, 0.0, 1.0) * 255.0)) == 255u);",
+                              config.materialTag254 ? "254.0 / 255.0" : "1.0");
+  }
+  if (unlitProgram) {
+    // Rename the registers and rasterized colors of the copied statements.
+    const auto rename = [](std::string text, std::string_view from, std::string_view to) {
+      const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+      for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at)) {
+        const bool starts = at == 0 || !word(text[at - 1]);
+        const bool ends = at + from.size() >= text.size() || !word(text[at + from.size()]);
+        if (starts && ends) {
+          text.replace(at, from.size(), to);
+          at += to.size();
+        } else {
+          at += from.size();
+        }
+      }
+      return text;
+    };
+    for (const auto [from, to] : {std::pair{"prev"sv, "u_prev"sv}, std::pair{"tevreg0"sv, "u_tevreg0"sv},
+                                  std::pair{"tevreg1"sv, "u_tevreg1"sv}, std::pair{"tevreg2"sv, "u_tevreg2"sv},
+                                  std::pair{"rast0"sv, "u_rast0"sv}, std::pair{"rast1"sv, "u_rast1"sv}}) {
+      unlitFn = rename(std::move(unlitFn), from, to);
+    }
+    std::string block = "\n    // Unlit material program";
+    block += "\n    var u_prev = prev;";
+    for (int i = 1; i < info.loadsTevReg.size(); ++i) {
+      if (info.loadsTevReg.test(i) || info.writesTevReg.test(i)) {
+        block += fmt::format("\n    var u_tevreg{0} = tevreg{0};", i - 1);
+      }
+    }
+    for (int i = 0; i < info.sampledColorChannels.size(); ++i) {
+      if (info.sampledColorChannels.test(i)) {
+        block += fmt::format("\n    let u_rast{0} = raster_input(in.u_cc{0});", i);
+      }
+    }
+    block += unlitFn;
+    block += "\n    u_prev = tev_overflow_vec4f(u_prev);";
+    block += fmt::format("\n    let material = select(vec4f(0.0), vec4f(u_prev.rgb, {}), "
+                         "u32(round(clamp(u_prev.a, 0.0, 1.0) * 255.0)) == 255u);",
+                         config.materialTag254 ? "254.0 / 255.0" : "1.0");
+    // Before the lit stages run: the registers still hold their loaded values.
+    fragmentFnPre += block;
+  }
   const auto shaderSource = fmt::format(R"""(
 {9}
 {8}
@@ -1944,13 +2181,14 @@ fn vs_main(
 }}
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {{{6}{5}
-    return prev;
+fn fs_main(in: VertexOutput) -> {11} {{{6}{5}
+    return {12};
 }}
 )""",
                                         uniBufAttrs, texBindings, vtxOutAttrs, vtxInAttrs, vtxXfrAttrs, fragmentFn,
                                         fragmentFnPre, vtxXfrAttrsPre, uniformPre, shader_helpers(),
-                                        PackedArrayStart ? "array<vec4u, 3>" : "array<u32, 12>");
+                                        PackedArrayStart ? "array<vec4u, 3>" : "array<u32, 12>", fragmentOut,
+                                        fragmentReturn);
   if (EnableDebugPrints) {
     Log.info("Generated shader (hash {:x}): {}", hash, shaderSource);
   }

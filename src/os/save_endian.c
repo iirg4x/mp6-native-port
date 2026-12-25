@@ -1,48 +1,19 @@
-/* MP6 native port -- field-wise big-endian marshal for the persisted
- * save-box structs GW_COMMON / GW_SYSTEM / GW_PLAYER.
- * See include/mp6_save_endian.h for the design contract
- * (why field-wise and not an in-place byte swapper: MWCC bitfields
- * allocate MSB-first, native LE compilers LSB-first, so bitfield units
- * need BIT-level remapping that no byte swap can express).
+/* Field-wise big-endian marshal for GW_COMMON / GW_SYSTEM / GW_PLAYER (design
+ * in include/mp6_save_endian.h: MWCC allocates bitfields MSB-first, native
+ * compilers LSB-first, so no byte swap works).
  *
- * Method (deliberately mechanical, transcribed with include/game/
- * gamework.h open):
- *   - GW_COMMON / GW_SYSTEM: every non-bitfield member's buffer offset is
- *     offsetof(...) on the NATIVE struct -- valid only because the native
- *     (zig cc, x86_64-windows-gnu) layout provably equals the MWCC/GC
- *     layout for these two structs. "Provably": the _Static_asserts below
- *     pin EVERY non-bitfield member to the GC offset documented in
- *     gamework.h's own //0xNN comments (independently re-derived by hand
- *     for this file), plus the struct sizes that the SAVE_BOX_* layout
- *     macros and the already-validating box checksum depend on. A future
- *     compiler/ABI change that shifts anything fails the build loudly
- *     instead of writing silently-corrupt cards.
- *   - GW_PLAYER: offsetof is NOT usable -- the native interior layout
- *     genuinely diverges from the on-card one (MWCC lets `s8 handicap`
- *     live inside the 0x02 u16 bitfield container's unused tail byte;
- *     clang gives that container both bytes, shifting everything until
- *     mgScore's 4-alignment re-syncs at 0x2C -- found BY these asserts
- *     firing on first compile). Its buffer offsets are the explicit
- *     GWP_*_OFS on-card table below; only sizeof (the box stride) is
- *     asserted, which is all the surrounding SAVE_BOX layout consumes.
- *   - Bitfield units can't be offsetof'd; their offsets are constants
- *     bracketed by asserted neighbors, and each field's shift/mask
- *     transcribes MWCC's MSB-first allocation (declaration order from the
- *     top bit down), cross-checked against gamework.h's per-field //bit
- *     comments. The one comment TYPO found (veryHardUnlock and
- *     m562VeryHardUnlock both annotated "Bit 4") resolves by allocation
- *     order to bits 5 and 4 respectively.
- *   - u8/char arrays copy as bytes; nested GW_DECA_SCORE recurses the same
- *     way; struct padding bytes are zero-filled on BOTH directions (the
- *     console memcpy'd whatever RAM garbage sat in the padding -- every
- *     reader on every platform treats those bytes as don't-care, and
- *     deterministic zeros beat garbage for byte-diffing test saves).
+ *   - GW_COMMON / GW_SYSTEM: offsets are offsetof() on the native struct, valid
+ *     because the layout matches the GameCube's; the _Static_asserts pin every
+ *     member to gamework.h's //0xNN offsets.
+ *   - GW_PLAYER: native layout differs (see below), so offsets come from the
+ *     GWP_*_OFS table and only sizeof is asserted.
+ *   - Bitfield shifts/masks follow MWCC's MSB-first order. gamework.h marks both
+ *     veryHardUnlock and m562VeryHardUnlock "Bit 4"; by order they are bits 5
+ *     and 4.
+ *   - Padding is zero-filled both ways.
  *
- * Round-trip contract (verified by tools/save_endian_selftest.c against a
- * real Dolphin .gci AND a synthetic all-fields-distinct pattern): from_be
- * followed by to_be reproduces every non-padding byte exactly; to_be
- * followed by from_be reproduces every field value exactly.
- */
+ * Round trip (tests/native/save_endian_selftest.c): from_be then to_be keeps
+ * every non-padding byte; to_be then from_be keeps every field. */
 #include <stddef.h>
 #include <string.h>
 
@@ -120,22 +91,11 @@ MP6_SL_ASSERT(offsetof(GW_SYSTEM, masuCapsule) == 0x3E);
 MP6_SL_ASSERT(offsetof(GW_SYSTEM, flag) == 0x23E);
 MP6_SL_ASSERT(sizeof(GW_SYSTEM) == 0x2C0);
 
-/* GW_PLAYER -- 0x108 bytes (0x106 data + 2 tail pad to the s32 align).
- *
- * !! NATIVE INTERIOR LAYOUT DIVERGES FROM THE ON-CARD LAYOUT !!
- * MWCC packs the 6-bit `u16 team..metalF` bitfield run into the single
- * byte 0x02 and places the next plain member INSIDE the u16 container's
- * unused tail byte (handicap at on-card 0x03); clang/x86_64-windows-gnu
- * gives that run its full 2-byte container instead, so natively handicap
- * lands at 0x04 (verified by probe: +1 through capsule, then the second
- * bitfield unit shifts to 0x0A..0x0B making the drift +2, until mgScore's
- * s32 4-alignment re-syncs both layouts at 0x2C; starGraph/coinGraph/
- * sizeof match again). offsetof() is therefore NOT usable as the buffer
- * offset for this struct -- the GWP_* table below is the on-card layout,
- * transcribed from gamework.h's //0xNN comments and cross-checked against
- * the SAVE_BOX_SIZE arithmetic (0x5D0+0x2C0+4*0x108 -> the 0xCB2 box the
- * user's validating Dolphin save carries). Only the size (the box stride)
- * must -- and does -- agree natively: */
+/* GW_PLAYER: 0x108 bytes (0x106 data + 2 pad). MWCC puts `s8 handicap` in the
+ * unused tail byte of the 0x02 u16 bitfield container (0x03); clang gives the
+ * container both bytes, so the native layout drifts until mgScore re-aligns at
+ * 0x2C. Buffer offsets therefore come from the GWP_* on-card table; only the
+ * size (the box stride) must match: */
 MP6_SL_ASSERT(sizeof(GW_PLAYER) == 0x108);
 
 /* GW_PLAYER on-card (GC/MWCC) field offsets */

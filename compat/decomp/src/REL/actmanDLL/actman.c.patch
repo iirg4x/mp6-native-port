@@ -1,6 +1,0 @@
---- a/src/REL/actmanDLL/actman.c
-+++ b/src/REL/actmanDLL/actman.c
-@@ -201,0 +202,3 @@
-+
-+/* Native overlay storage is restored only at the REL load boundary. */
-+

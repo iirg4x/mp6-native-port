@@ -1,0 +1,22 @@
+--- a/src/REL/m648DLL/kuribo.cpp
++++ b/src/REL/m648DLL/kuribo.cpp
+@@ -0,0 +1 @@
++#include "mp6_raytracing.h"
+@@ -24 +25 @@
+-Vec lbl_1_bss_D4[0x21];
++Vec lbl_1_bss_D4[0x21] = {};
+@@ -42 +43 @@
+-    static char *objectNames[16] = {
++    static char *const objectNames[16] = {
+@@ -102 +103 @@
+-    static char *objectNames[16] = {
++    static char *const objectNames[16] = {
+@@ -123 +124 @@
+-extern "C" { ListRoot<Kuribo> lbl_1_bss_26C; }
++extern "C" { MP6_REL_OBJECT(ListRoot<Kuribo>, lbl_1_bss_26C); }
+@@ -304,0 +306 @@
++    if (mp6_rt_replace_authored_shadow()) return;
+@@ -338 +340,2 @@
+-}
++    GXEnd();
++}

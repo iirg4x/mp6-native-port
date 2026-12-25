@@ -1,0 +1,4 @@
+--- a/include/REL/m604DLL/player_input.h
++++ b/include/REL/m604DLL/player_input.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS

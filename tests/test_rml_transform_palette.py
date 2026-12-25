@@ -259,7 +259,7 @@ class RmlTransformPaletteTests(unittest.TestCase):
         self.assertIn("pass.SetVertexBuffer(0, resident.vertexBuffer", render)
         self.assertIn("pass.SetIndexBuffer(resident.indexBuffer", render)
         self.assertIn("pass.SetStencilReference(data.stencilRef)", render)
-        self.assertIn("pass.DrawIndexed(data.indexCount)", render)
+        self.assertIn("aurora::gfx::draw_indexed(pass, data.indexCount)", render)
         draw_data = _slice_between(self.pipeline_hpp, "struct DrawData {", "};\nstatic_assert")
         self.assertNotRegex(draw_data, r"GeometryTransform\s*\*|std::span|Rml::Vertex\s*\*")
         self.assertIn("static_assert(std::is_trivially_copyable_v<DrawData>)", self.pipeline_hpp)

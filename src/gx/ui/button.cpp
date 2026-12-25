@@ -49,9 +49,7 @@ Button::Button(Rml::Element *parent, Props props, const Rml::String &tagName)
 void Button::set_text(const Rml::String &text)
 {
     if (mProps.text != text) {
-        const bool partyRow = mRoot->GetTagName() == "button" && mRoot->Closest("window.party-settings");
-        mRoot->SetInnerRML(Rml::String(partyRow ? "<focus-star><story-shape kind=\"star\"/></focus-star>" : "") +
-            "<span>" + escape(text) + "</span>");
+        mRoot->SetInnerRML("<span>" + escape(text) + "</span>");
         mProps.text = text;
     }
 }
@@ -61,11 +59,9 @@ Button &Button::on_pressed(ButtonCallback callback)
     if (!callback) {
         return *this;
     }
-    mHasAction = true;
-    // TODO: convert this to a FluentComponent method?
     on_nav_command([this, callback = std::move(callback)](Rml::Event &, NavCommand cmd) {
         if (cmd == NavCommand::Confirm) {
-            if(!mRoot->Closest("settings-footer")) audio::play_menu_sound(audio::MenuSound::Confirm);
+            audio::play_menu_sound(audio::MenuSound::Confirm);
             callback();
             return true;
         }
@@ -78,22 +74,6 @@ void Button::update_props(Props props)
 {
     set_text(props.text);
     mProps = std::move(props);
-}
-
-void ControlledButton::update()
-{
-    if (mIsSelected) {
-        set_selected(mIsSelected());
-    }
-    Button::update();
-}
-
-bool ControlledButton::selected() const
-{
-    if (mIsSelected) {
-        return mIsSelected();
-    }
-    return Button::selected();
 }
 
 } // namespace mp6::ui

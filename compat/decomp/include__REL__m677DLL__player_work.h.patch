@@ -1,0 +1,10 @@
+--- a/include/REL/m677DLL/player_work.h
++++ b/include/REL/m677DLL/player_work.h
+@@ -27,0 +28 @@
++    MP6_REL_ALLOCATORS
+@@ -113 +114 @@
+-void enqueuePlayerRoute(PlayerWork *character, std::vector<Vec> *route, float speed);
++void enqueuePlayerRoute(PlayerWork *character, RelVector<Vec> *route, float speed);
+@@ -119 +120 @@
+-extern "C" float playerFloorHeight;
++extern float playerFloorHeight;

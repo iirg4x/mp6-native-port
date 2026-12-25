@@ -1,0 +1,8 @@
+--- a/include/REL/m673DLL/minigame_thread.h
++++ b/include/REL/m673DLL/minigame_thread.h
+@@ -16,2 +16,3 @@
+-    std::auto_ptr<TimerOwner> hudTimer; // On-screen timer used during play.
+-    std::auto_ptr<SceneChild> child; // Scene managers owned by this thread.
++    MP6_REL_ALLOCATORS
++    std::unique_ptr<TimerOwner> hudTimer; // On-screen timer used during play.
++    std::unique_ptr<SceneChild> child; // Scene managers owned by this thread.

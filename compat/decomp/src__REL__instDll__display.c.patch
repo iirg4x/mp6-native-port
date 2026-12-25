@@ -1,0 +1,124 @@
+--- a/src/REL/instDll/display.c
++++ b/src/REL/instDll/display.c
+@@ -0,0 +1,3 @@
++#include "mp6_widescreen.h"
++#include "mp6_thp_video.h"
++#include "mp6_ambient_occlusion.h"
+@@ -138 +141 @@
+-    HuSprExecLayerCameraSet(64, 2, 10);
++    mp6_spr_exec_layer_camera_set(64, 2, 10, TRUE);
+@@ -155 +158 @@
+-    mode = (s32)process->property;
++    mode = (s32)(intptr_t)process->property;
+@@ -642 +645,5 @@
+-    pose->characterPositions[i].y = 0.0f;
++    /* Donkey Kong's stump (DATA_inst 11) has its top 26 units above its
++     * origin, while the players' platform top is at its origin. Stand him
++     * on that top instead of at the origin, where he sank into the stump.
++     * Positions are divided by the preview scale before use. */
++    pose->characterPositions[i].y = 26.0f * pose->previewModelScale;
+@@ -907 +914 @@
+-    playerNo = (s32)process->property;
++    playerNo = (s32)(intptr_t)process->property;
+@@ -979,5 +986,4 @@
+-    if (lbl_1_bss_20->type == MG_TYPE_DONKEY) {
+-        fn_800268B0(lbl_1_bss_49E[4], 1.5 * poseData->previewModelScale,
+-                          1.5 * poseData->previewModelScale,
+-                          1.5 * poseData->previewModelScale);
+-    }
++    /* The original draws Donkey Kong (type 7's fifth model) at 1.5 times the
++     * shared scale here, so he overfills his stump, and the Start zoom-out
++     * (fn_1_750C) then snaps him back to the shared scale. Draw him at the
++     * shared scale from the first frame, the size he leaves the screen at. */
+@@ -1023 +1029 @@
+-    GXColor tevColor;
++    GXColor tevColor = { 0, 0, 0, 0 };
+@@ -1024,0 +1031,12 @@
++    /* The tiled backdrop covers this camera's preview color without
++     * changing its depth. Keep that depth inherited by the next camera,
++     * but don't shade the UI using the covered geometry. */
++    mp6_ao_camera_exclude(Hu3DCameraNo);
++    /* Extend only the tiled backdrop across the live canvas. Preserve the
++     * native 64-unit repeat and centered phase instead of stretching it. */
++    f32 margin = mp6_widescreen_half_width_delta();
++    f32 left = -margin;
++    f32 right = 576.0f + margin;
++    f32 textureLeft = left / 64.0f;
++    f32 textureRight = right / 64.0f;
++    u32 renderWidth = mp6_widescreen_render_width();
+@@ -1027 +1045 @@
+-    C_MTXOrtho(projection, 0.0f, 480.0f, 0.0f, 576.0f, 0.0f, 10.0f);
++    C_MTXOrtho(projection, 0.0f, 480.0f, left, right, 0.0f, 10.0f);
+@@ -1031 +1049 @@
+-        GXSetViewportJitter(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f, VIGetNextField());
++        GXSetViewportJitter(0.0f, 0.0f, (f32)renderWidth, 480.0f, 0.0f, 1.0f, VIGetNextField());
+@@ -1033,4 +1051,4 @@
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-    }
+-
+-    GXSetScissor(0, 0, 640, 480);
++        GXSetViewport(0.0f, 0.0f, (f32)renderWidth, 480.0f, 0.0f, 1.0f);
++    }
++
++    GXSetScissor(0, 0, renderWidth, 480);
+@@ -1087,8 +1105,9 @@
+-    GXPosition2f32(0.0f, 0.0f);
+-    GXTexCoord2f32(0.0f, 0.0f);
+-    GXPosition2f32(576.0f, 0.0f);
+-    GXTexCoord2f32(9.0f, 0.0f);
+-    GXPosition2f32(576.0f, 480.0f);
+-    GXTexCoord2f32(9.0f, 7.5f);
+-    GXPosition2f32(0.0f, 480.0f);
+-    GXTexCoord2f32(0.0f, 7.5f);
++    GXPosition2f32(left, 0.0f);
++    GXTexCoord2f32(textureLeft, 0.0f);
++    GXPosition2f32(right, 0.0f);
++    GXTexCoord2f32(textureRight, 0.0f);
++    GXPosition2f32(right, 480.0f);
++    GXTexCoord2f32(textureRight, 7.5f);
++    GXPosition2f32(left, 480.0f);
++    GXTexCoord2f32(textureLeft, 7.5f);
++    GXEnd();
+@@ -1131 +1150,6 @@
+-    HuSprGrpMemberSet(lbl_1_bss_66[0], 0, movie);
++    /* Keep the recovered still-image path when the native THP codec is unavailable. */
++    if (movie != HUSPR_NONE) {
++        HuSprGrpMemberSet(lbl_1_bss_66[0], 0, movie);
++        HuSprPosSet(lbl_1_bss_66[0], 0, 128.0f, 128.0f);
++        HuSprAttrSet(lbl_1_bss_66[0], 0, HUSPR_ATTR_DISPOFF);
++    }
+@@ -1133 +1156,0 @@
+-    HuSprPosSet(lbl_1_bss_66[0], 0, 128.0f, 128.0f);
+@@ -1136 +1159 @@
+-        HuMemDirectMallocNum( 0, GXGetTexBufferSize(284, 256, GX_TF_RGB565, 0, 0), 0x10000000);
++        HuMemDirectMallocNum( 0, GXGetTexBufferSize(284, 256, GX_TF_RGBA8, 0, 0), 0x10000000);
+@@ -1151 +1174 @@
+-    mode = (s32)process->property;
++    mode = (s32)(intptr_t)process->property;
+@@ -1181 +1204,5 @@
+-            HuSprGrpMemberSet(lbl_1_bss_66[0], 0, movie);
++            if (movie != HUSPR_NONE) {
++                HuSprGrpMemberSet(lbl_1_bss_66[0], 0, movie);
++                HuSprPosSet(lbl_1_bss_66[0], 0, 128.0f, 128.0f);
++                HuSprAttrSet(lbl_1_bss_66[0], 0, HUSPR_ATTR_DISPOFF);
++            }
+@@ -1183 +1209,0 @@
+-            HuSprPosSet(lbl_1_bss_66[0], 0, 128.0f, 128.0f);
+@@ -1195 +1221,4 @@
+-    fn_8002BCDC(0, 0, 284, 256, GX_TF_RGB565, 0, lbl_1_bss_4C);
++    if (HuTHPStartCheck()) {
++        /* Copy the decoded movie, never a crop of the widened screen. */
++        mp6_thp_copy_frame_rgba8(lbl_1_bss_4C, 284, 256);
++    }
+@@ -1217 +1246 @@
+-        fn_800360D8(lbl_1_bss_4C, 284, 256, GX_TF_RGB565, GX_CLAMP, GX_CLAMP, GX_TRUE, GX_TEXMAP0);
++        fn_800360D8(lbl_1_bss_4C, 284, 256, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_TRUE, GX_TEXMAP0);
+@@ -1252,0 +1282 @@
++    GXEnd();
+@@ -1259,2 +1289,4 @@
+-    childProcess->property = (void *)processState;
+-}
++    childProcess->property = (void *)(intptr_t)processState;
++    return 0;
++}
++

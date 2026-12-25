@@ -1,58 +1,25 @@
-/* MP6 native port -- real DVD file serving over the extracted GameCube disc
- * tree (GP6E01/{sys/fst.bin,files/}).
+/* DVD file serving from the extracted disc tree (GP6E01/{sys/fst.bin,files/}).
  *
- *   - The real disc's File String Table (sys/fst.bin -- the exact bytes
- *     __DVDFSInit() would have pointed BootInfo->FSTLocation at on real
- *     hardware) is loaded once, lazily, and kept as raw big-endian bytes
- *     -- never byte-swapped in place, read field-by-field via be.h's
- *     be32() at each entry, the same discipline as every other BE fix in
- *     compat/decomp/ -- then walked with the SAME directory-hierarchy
- *     algorithm real hardware's DVDConvertPathToEntrynum used (reference,
- *     read-only, NOT compiled into this port: the decomp repo's
- *     src/dolphin/dvd/dvdfs.c).
- *   - Every path in include/datadir_table.h resolves against this disc's
- *     fst.bin, so HuDataInit()'s up-front DVDConvertPathToEntrynum sanity
- *     check (which OSPanics on the first -1) passes on a complete
- *     extraction.
- *   - Once an entrynum/path is known, the actual bytes are read directly
- *     from the corresponding REAL file under GP6E01/files/ via plain
- *     host fopen/fseek/fread -- there is no raw ISO image to seek into
- *     here, just the already-extracted individual files, so this shim's
- *     own DVDFileInfo.startAddr is always 0 and every read is relative to
- *     that host file's own start, NOT a real absolute GC-disc byte
- *     address. Nothing outside this file and dll_bridge.c ever interprets
- *     startAddr as a real disc offset, so that's safe.
- *   - dll_bridge.c's synthetic "dll/*.rel" paths are checked FIRST,
- *     unconditionally, before any of this -- the statically-linked
- *     overlays keep loading exactly as before; this module only ever
- *     serves paths dll_bridge.c doesn't already recognize.
+ * fst.bin is loaded once and kept big-endian, read field by field, and walked
+ * like the SDK's DVDConvertPathToEntrynum. Bytes are read from the extracted
+ * files themselves, so DVDFileInfo.startAddr is always 0 and offsets are
+ * file-relative. dll_bridge.c's synthetic dll/*.rel paths are checked first.
  *
- * Async reads complete SYNCHRONOUSLY, matching dll_bridge.c's
- * synthetic-path convention: by the time DVDReadAsyncPrio returns, the
- * callback has already fired and the bytes are already in the destination
- * buffer. Safe for every call site this slice reaches (game/dvd.c and
- * game/data.c's own async paths only ever poll a flag the callback itself
- * sets, or chain the next block's read from inside the callback -- both
- * unwind correctly, just faster than real hardware, if the whole transfer
- * is already done by the time the "kick it off" call returns).
- *
- * The bytes this file hands back are raw, unmodified, big-endian disc
- * bytes -- exactly what DVDRead always returned on real hardware.
- * Byte-swapping is each FORMAT's own concern (game/data.c's GetFileInfo,
- * game/decode.c's HuDecodeZlib, game/sprman.c's HuSprAnimRead, ... -- the
- * compat/decomp/ patch queue), never this DVD layer's. See
- * docs/ARCHITECTURE.md, "Data endianness".
- */
+ * Async reads complete before DVDReadAsyncPrio returns, with the callback
+ * already fired; every caller polls a flag or chains from the callback, so
+ * that only finishes faster. Bytes are returned raw; byte swapping belongs to
+ * each format's decoder (see docs/ARCHITECTURE.md). */
 #include "dolphin.h"
 #include "mp6_shim_log.h"
 #include "mp6_dvd_files.h"
+#include "mp6_disc_art.h"
 #include "mp6_path.h"
 #include "mp6_utf8_file.h"
 #include "../content/content_fst_validate.h"
 #include "be.h"
 #include "host.h" /* mp6_host_disc_root -- see mp6_resolve_dvd_paths() below */
 #include "mp6_savestate.h" /* W2: mp6_dvd_savestate_rehydrate() / open-handle count */
-#include "mp6_load_trace.h"
+#include "mp6_diag.h"
 #include "mp6_decode_ahead.h"
 #include "mp6_boot.h" /* mp6_tick_count: scene prefetch recording window */
 
@@ -61,17 +28,12 @@
 #include <string.h>
 #include <ctype.h>
 
-/* SAVESTATE CARVE-OUT. Placing this AFTER this TU's own
- * includes is load-bearing, not stylistic: it is a #pragma clang section that
- * redirects every file-scope definition FOLLOWING it. As a -include (before all
- * headers) it also captured the decomp headers' C TENTATIVE definitions --
- * dolphin/os.h:27 `u32 __OSBusClock;` and friends -- turning those common
- * symbols into strong per-TU definitions and breaking the link with duplicate
- * symbol errors. Here, headers keep their normal linkage and only this file's
- * own statics move. tools/build.py asserts this line exists in every TU listed
- * in HOST_STATE_SECTION_SOURCES. */
+#include "mp6_exit.h"
+/* Savestate carve-out; after this TU's headers (see mp6_host_section.h). */
 #include "mp6_host_section.h"
 
+/* aurora/aurora.h (GXTexture.cpp); a no-op stub in headless builds. */
+void aurora_texture_fingerprint_forget(const void *begin, const void *end);
 
 #ifndef MP6_DVD_FILES_ROOT
 #error "MP6_DVD_FILES_ROOT must be defined by tools/build.py (absolute path to orig/GP6E01/files)"
@@ -83,23 +45,9 @@
 #define MP6_DVD_ROOT_EXPLICIT 0
 #endif
 
-/* =======================================================================
- * Resolve the real disc tree relative to the RUNNING EXE'S OWN location,
- * not the process's current working directory and not solely the
- * build-time MP6_DVD_FILES_ROOT/MP6_DVD_FST_PATH -D's above. Those two
- * are absolute paths baked in at BUILD time (whatever the disc tree
- * resolved to on the machine that ran tools/build.py) -- correct as long
- * as the checkout never moves, but a plain double-click (any cwd) plus
- * any future move/rename of the enclosing workspace tree are both real
- * ways for that baked-in path to stop matching reality even though the
- * real files are still sitting right there, a few directories up from
- * the exe. The workspace layout is a FIXED relative offset from the
- * exe's own directory, so the host seam's exe-relative walk is robust to
- * both, whereas cwd is robust to neither. Falls back to the build-time
- * -D paths if that computed path doesn't exist on disk, so an
- * unusual/flattened deployment layout degrades to a still-working
- * behavior instead of a hard failure.
- * ======================================================================= */
+/* Find the disc tree relative to the running exe (the workspace layout is a
+ * fixed offset from it), so a moved checkout or any working directory still
+ * works; fall back to the build-time paths. */
 
 #define MP6_DVD_PATH_CAP 1200
 
@@ -141,19 +89,9 @@ static int mp6_set_resolved_paths(const char *filesRoot, const char *fstPath)
     return 0;
 }
 
-static int mp6_path_file_nonempty(const char *path)
-{
-    FILE *f = mp6_fopen_utf8(path, "rb");
-    long size = -1;
-    if (f == NULL) return 0;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
-    size = ftell(f);
-    fclose(f);
-    return size > 0;
-}
-
 static int mp6_runtime_wanted_file(const char *rel)
 {
+    if (mp6_content_metadata(rel)) return 0;
     if (strcmp(rel, "opening.bnr") == 0 || strcmp(rel, "sound/MP6_SND.msm") == 0 ||
         strcmp(rel, "sound/MP6_Str.pdt") == 0) return 1;
     return (strncmp(rel, "data", 4) == 0 && (rel[4] == '/' || rel[4] == '\0')) ||
@@ -228,11 +166,6 @@ static int mp6_validate_fst_files_walk(const unsigned char *fst, uint32_t dir,
 
 int mp6_dvd_validate_disc_root(const char *discRoot, char *err, size_t errn)
 {
-    static const char *critical[] = {
-        "files/opening.bnr",
-        "files/sound/MP6_SND.msm",
-        "files/sound/MP6_Str.pdt",
-    };
     char path[1200];
     char filesRoot[1200];
     char validationError[256];
@@ -242,7 +175,7 @@ int mp6_dvd_validate_disc_root(const char *discRoot, char *err, size_t errn)
     long size;
     unsigned int found = 0;
     uint64_t wantedBytes = 0;
-    int i, ok = 0;
+    int ok = 0;
 
     if (err != NULL && errn > 0) err[0] = '\0';
     if (discRoot == NULL || discRoot[0] == '\0') {
@@ -301,16 +234,6 @@ int mp6_dvd_validate_disc_root(const char *discRoot, char *err, size_t errn)
         }
         goto done;
     }
-    for (i = 0; i < (int)(sizeof(critical) / sizeof(critical[0])); ++i) {
-        if (mp6_path_join_checked(path, sizeof(path), discRoot, critical[i]) != 0) {
-            if (err && errn) snprintf(err, errn, "content root path is too long");
-            goto done;
-        }
-        if (!mp6_path_file_nonempty(path)) {
-            if (err && errn) snprintf(err, errn, "missing or empty: %s", path);
-            goto done;
-        }
-    }
     ok = 1;
 done:
     free(fst);
@@ -347,9 +270,6 @@ static void mp6_resolve_dvd_paths(void)
         mp6_path_join_checked(filesRoot, sizeof(filesRoot), discRoot, "files") == 0 &&
         mp6_path_join_checked(fstPath, sizeof(fstPath), discRoot, "sys/fst.bin") == 0 &&
         mp6_set_resolved_paths(filesRoot, fstPath) == 0) {
-        printf("[DVD] resolved the real disc tree relative to the running exe (not cwd): \"%s\"\n",
-               g_resolvedFilesRoot);
-        fflush(stdout);
     }
     /* else: no verified exe-relative tree on this layout -- silently keep
      * the build-time fallback already populated above; fst_load_once()'s
@@ -357,32 +277,15 @@ static void mp6_resolve_dvd_paths(void)
      * also wrong. */
 }
 
-/* =======================================================================
- * Launcher-configured content root.
- *
- * Two tiny additive hooks for the windowed build's pre-boot launcher menu
- * (src/gx/ui/launcher_core.cpp). Both are dead code in every other
- * flow -- the headless build never links the launcher, and the windowed
- * automation invocations (tick budget / --input-script /
- * MP6_AUTO_START_TICKS / MP6_LAUNCHER=0) never call them -- so the
- * resolve-order behavior above is untouched unless a user explicitly
- * configured a content root in the menu.
- * ======================================================================= */
+/* Launcher-configured content root (windowed launcher only; automation never
+ * calls these). */
 
-/* Launcher menu probe: run (or reuse) the normal resolution above and
- * report which files-root it produced and whether its FST actually opens.
- * Returns 1 if the FST is openable, 0 if not. */
-int mp6_dvd_probe_root(char *filesRootOut, size_t n)
+/* Resolve the same disc that the DVD layer will use after launcher overrides. */
+static int mp6_resolved_disc_root(char *root, size_t capacity)
 {
-    char root[MP6_DVD_PATH_CAP];
-    char err[256];
     char *slash, *backslash;
     mp6_resolve_dvd_paths();
-    if (filesRootOut != NULL &&
-        mp6_path_copy_checked(filesRootOut, n, g_resolvedFilesRoot) != 0) {
-        return 0;
-    }
-    if (mp6_path_copy_checked(root, sizeof(root), g_resolvedFstPath) != 0) return 0;
+    if (mp6_path_copy_checked(root, capacity, g_resolvedFstPath) != 0) return 0;
     slash = strrchr(root, '/');
     backslash = strrchr(root, '\\');
     if (backslash != NULL && (slash == NULL || backslash > slash)) slash = backslash;
@@ -393,7 +296,25 @@ int mp6_dvd_probe_root(char *filesRootOut, size_t n)
     if (backslash != NULL && (slash == NULL || backslash > slash)) slash = backslash;
     if (slash == NULL) return 0;
     *slash = '\0'; /* strip sys/ */
-    return mp6_dvd_validate_disc_root(root, err, sizeof(err));
+    return 1;
+}
+
+int mp6_dvd_load_art(void)
+{
+    char root[MP6_DVD_PATH_CAP];
+    return mp6_resolved_disc_root(root, sizeof(root)) && mp6_disc_art_load(root);
+}
+
+/* Keep legacy imports valid for transaction recovery, but require the
+ * graphics before enabling Play or skipping the launcher. */
+int mp6_dvd_probe_root(char *filesRootOut, size_t n)
+{
+    char root[MP6_DVD_PATH_CAP];
+    char err[256];
+    if (!mp6_resolved_disc_root(root, sizeof(root))) return 0;
+    if (filesRootOut != NULL &&
+        mp6_path_copy_checked(filesRootOut, n, g_resolvedFilesRoot) != 0) return 0;
+    return mp6_dvd_validate_disc_root(root, err, sizeof(err)) && mp6_disc_art_read(root, NULL);
 }
 
 /* Launcher menu override: replace both resolved paths outright (the
@@ -411,26 +332,15 @@ int mp6_dvd_set_root_override(const char *filesRoot, const char *fstPath)
     g_pathsResolved = 1;
     g_rootOverridden = 1;
     disc_close_idle();
-    printf("[DVD] launcher-configured content root: \"%s\"\n", g_resolvedFilesRoot);
-    fflush(stdout);
     return 0;
 }
 
-/* =======================================================================
- * FST (File String Table) -- loaded once, lazily, kept raw/big-endian.
- * Layout (12 bytes/entry, see external_refs/.../src/dolphin/dvd/dvdfs.c):
- *   [0..3]  isDirAndStringOff  (top byte: 0=file/nonzero=dir; low 24 bits:
- *                               byte offset of this entry's name in the
- *                               string table that starts right after the
- *                               last entry)
- *   [4..7]  parentOrPosition   (dir: parent entrynum. file: disc byte
- *                               position -- unused here, see header note
- *                               on startAddr)
- *   [8..11] nextEntryOrLength  (dir: entrynum just past this dir's whole
- *                               subtree. file: byte length. Entry 0 (the
- *                               root dir)'s own value here doubles as
- *                               MaxEntryNum, the total entry count.)
- * ======================================================================= */
+/* FST, 12 bytes per entry:
+ *   [0..3]  top byte: 0 file / nonzero dir; low 24 bits: name offset in the
+ *           string table after the last entry
+ *   [4..7]  dir: parent entrynum; file: disc position (unused here)
+ *   [8..11] dir: entrynum past its subtree; file: length. Entry 0's value is
+ *           the total entry count. */
 
 static u8 *g_fstData;
 static u32 g_fstMaxEntry;
@@ -483,22 +393,10 @@ static char *fst_dup(const char *s, size_t n)
     return out;
 }
 
-/* Builds g_entryPaths[] with ONE full depth-first walk of the real FST,
- * mirroring its own on-disc layout invariant (a directory's children are
- * laid out contiguously, depth-first, immediately after it; field2/
- * nextEntryOrLength marks one-past-the-end of that subtree).
- *
- * This exists because FILE entries carry NO parent pointer in this format
- * at all -- a file's own field1/parentOrPosition slot is repurposed to
- * hold a real disc byte position instead (see this file's top comment),
- * not a parent entrynum. The real SDK's own entryToPath()/
- * DVDConvertEntrynumToPath() (external_refs/.../dvdfs.c) gets away with a
- * naive parent-chain walk only because its one real call site
- * (DVDGetCurrentDir) ever passes a DIRECTORY entrynum, whose field1
- * genuinely IS its parent; DVDFastOpen's entrynum is routinely a FILE
- * entry, so that approach doesn't generalize here. A single top-down walk
- * building a full reverse-lookup table sidesteps the question entirely
- * (and costs a few KB for this disc's 945 files). */
+/* Build g_entryPaths[] in one depth-first walk (children follow their
+ * directory contiguously). Files have no parent pointer (that field holds the
+ * disc position), so the SDK's parent-chain walk doesn't work for
+ * DVDFastOpen's file entrynums. */
 static BOOL fst_walk_build(u32 dirIdx, const char *prefix, size_t prefixLen)
 {
     u32 i = dirIdx + 1;
@@ -619,7 +517,6 @@ static void fst_load_once(void)
         return;
     }
     g_fstOk = 1;
-    printf("[DVD] fst.bin loaded: %u entries from \"%s\"\n", g_fstMaxEntry, g_resolvedFstPath);
 }
 
 /* Case-insensitive, length-bounded match against a NUL-terminated FST
@@ -636,20 +533,9 @@ static BOOL fst_name_matches(const char *seg, u32 segLen, const char *name)
     return name[segLen] == '\0';
 }
 
-/* Real disc's DVDConvertPathToEntrynum (external_refs/.../dvdfs.c) walks
- * from a persistent `currentDirectory`, reset only by DVDChangeDir -- which
- * has zero call sites anywhere in this decomp's compiled src/game or
- * src/REL (grep-confirmed), so this reimplementation always starts at
- * root; there's no chdir state that could ever legitimately differ.
- *
- * Deliberately drops dvdfs.c's 8.3-filename-legality OSPanic: several real
- * DATADIR() names (e.g. "capsulechar0.bin", "minikoopaBmdl0.bin") are
- * longer than 8.3, and this disc's own FST resolves them fine regardless
- * -- enforcing that restriction here would reject real, valid files the
- * retail SDK build this shipped with evidently tolerated (whatever
- * __DVDLongFileNameFlag ended up being by the time HuDataInit() ran on
- * real hardware; that's a real-hardware SDK-revision detail, not something
- * this shim needs to reproduce to serve real files correctly). */
+/* Always starts at the root (nothing calls DVDChangeDir). Drops dvdfs.c's 8.3
+ * name check: real names such as "capsulechar0.bin" are longer and resolve
+ * fine. */
 s32 mp6_dvd_path_to_entrynum(const char *path)
 {
     u32 dirLookAt = 0;
@@ -693,25 +579,13 @@ s32 mp6_dvd_path_to_entrynum(const char *path)
     }
 }
 
-/* =======================================================================
- * Host file access.
- *
- * Disc files stay open. The first DVDOpen of an FST file entry opens its
- * host file (mp6_host_file_open), checks its size against fst.bin once, and
- * keeps the handle in g_discFiles[entrynum]; every later DVDOpen of that
- * entry reuses it, DVDClose only drops the game's tag, and reads are
- * positional (no seek state), so a handle can serve any number of game
- * handles at once. The game opens a file for every read (game/dvd.c and
- * the sound engine's sample fetches open, read and close each time), so
- * this removes a host open/size query/close per read: on Windows each of
- * those was a kernel round trip, on the web an awaited call into the page.
- *
- * At most MP6_DISC_HANDLE_CAP host handles stay open; past that the least
- * recently used one with no game handle on it is closed.
- *
- * g_openReal is the game-handle side table (same idiom as dll_bridge.c's
- * synthetic-REL table), keyed by DVDFileInfo* identity.
- * ======================================================================= */
+/* Host file access: disc files stay open. The first DVDOpen of an entry opens
+ * and size-checks its host file and keeps it in g_discFiles[entrynum]; later
+ * opens reuse it, DVDClose only drops the game's tag, and reads are positional.
+ * The game opens a file for every read, so this saves a kernel round trip per
+ * read (an awaited call on the web). At most MP6_DISC_HANDLE_CAP stay open,
+ * least recently used ones without a game handle closing first. g_openReal is
+ * the game-handle table, keyed by DVDFileInfo*. */
 
 #define MP6_MAX_OPEN_REAL 32
 static struct {
@@ -801,26 +675,12 @@ static Mp6HostFile *disc_file_acquire(const char *relpath, s32 entrynum)
     return d->file;
 }
 
-/* =======================================================================
- * Scene prefetch.
- *
- * The game loads a scene's files one after another, each read waiting for
- * the one before: on the web every read is a round trip to the page, and
- * on a phone a file that has left the OS page cache is a flash read (the
- * S22+'s party menu read its board's 7.5 MB ARAM preload in one 35 ms
- * tick). Each overlay call or start (mp6_dvd_scene_hint, from the overlay
- * events) records the disc files the scene opens until the next overlay;
- * the next time that overlay comes up, all of them are fetched ahead
- * before the scene asks for the first: by the page's content provider on
- * the web (mp6_host_file_prefetch), elsewhere by a worker thread that reads
- * them once so the game's own reads find them in the page cache. The lists
- * are kept across launches in <pref dir>/mp6_disc_prefetch.txt, one line
- * per overlay: its name, then the disc-relative path of each file,
- * tab-separated. Until that file exists, the lists shipped in
- * res/disc_prefetch_seed.txt (same format, recorded from the game's scenes)
- * stand in, so a first launch prefetches too. MP6_DISC_PREFETCH=0 turns it
- * off.
- * ======================================================================= */
+/* Scene prefetch: each overlay call or start records the disc files the scene
+ * opens until the next overlay, and the next time that overlay starts they are
+ * fetched ahead (by the page on the web, by a worker thread warming the page
+ * cache elsewhere). Lists persist in <pref dir>/mp6_disc_prefetch.txt (overlay
+ * name, then tab-separated paths); until then res/disc_prefetch_seed.txt stands
+ * in. MP6_DISC_PREFETCH=0 turns it off. */
 
 #define MP6_SCENE_MAX 160
 #define MP6_SCENE_FILES 64
@@ -847,20 +707,24 @@ static SceneFiles g_sceneRecording; /* name[0] == 0 when not recording */
  * them from (g_resolvedFilesRoot, g_entryPaths) are fixed once the FST has
  * loaded, before the worker starts. */
 typedef struct {
-    s32 entry;
+    s32 entry; /* MP6_PREFETCH_SAVE: write `text` as the scene list instead */
     u32 offset, length;
+    char *text;
 } PrefetchItem;
+#define MP6_PREFETCH_SAVE (-1)
 static PrefetchItem g_prefetchQueue[MP6_PREFETCH_QUEUE];
 static unsigned g_prefetchHead, g_prefetchTail;
 static Mp6Mutex g_prefetchLock;
 static Mp6Sem g_prefetchSem;
 
 static int mp6_dvd_is_archive(const char *relpath);
+static void scene_list_write(const char *text);
 
 static void prefetch_worker(void *unused)
 {
     unsigned char *buf = (unsigned char *)malloc(MP6_PREFETCH_CHUNK);
     (void)unused;
+    mp6_host_thread_name("mp6-prefetch");
     for (;;) {
         char hostPath[MP6_DVD_PATH_CAP];
         Mp6HostFile *file;
@@ -870,6 +734,11 @@ static void prefetch_worker(void *unused)
         mp6_host_mutex_lock(&g_prefetchLock);
         item = g_prefetchQueue[g_prefetchHead++ % MP6_PREFETCH_QUEUE];
         mp6_host_mutex_unlock(&g_prefetchLock);
+        if (item.entry == MP6_PREFETCH_SAVE) {
+            scene_list_write(item.text);
+            free(item.text);
+            continue;
+        }
         if (buf == NULL ||
             mp6_path_join_checked(hostPath, sizeof(hostPath), g_resolvedFilesRoot, g_entryPaths[item.entry]) != 0 ||
             (file = mp6_host_file_open(hostPath)) == NULL) {
@@ -928,6 +797,7 @@ static void prefetch_range(s32 entry, u32 offset, u32 length)
         item.entry = entry;
         item.offset = offset;
         item.length = length;
+        item.text = NULL;
         g_prefetchQueue[g_prefetchTail++ % MP6_PREFETCH_QUEUE] = item;
         mp6_host_mutex_unlock(&g_prefetchLock);
         mp6_host_sem_post(&g_prefetchSem);
@@ -983,27 +853,91 @@ static void scene_list_load(void)
     fclose(f);
 }
 
-static void scene_list_save(void)
+/* Writes the scene list file (any thread; the text is complete) through its
+ * own temporary file `suffix`, so the worker's write and one at exit never
+ * share one. Returns 0 once it is in place. */
+static int scene_list_write_file(const char *text, const char *suffix)
 {
     char path[MP6_DVD_PATH_CAP];
     char tmp[MP6_DVD_PATH_CAP];
     FILE *f;
-    int i, j;
+    size_t length = strlen(text);
     if (!scene_list_path(path, sizeof(path)) ||
-        snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp) ||
+        snprintf(tmp, sizeof(tmp), "%s%s", path, suffix) >= (int)sizeof(tmp) ||
         (f = mp6_fopen_utf8(tmp, "w")) == NULL) {
-        return;
+        return -1;
     }
+    if (fwrite(text, 1, length, f) != length) {
+        fclose(f);
+        return -1;
+    }
+    return fclose(f) == 0 && mp6_host_atomic_replace_file(tmp, path) == 0 ? 0 : -1;
+}
+
+static void scene_list_write(const char *text)
+{
+    (void)scene_list_write_file(text, ".bg.tmp");
+}
+
+/* The list as the file holds it: a scene's name, then its tab-separated
+ * paths, one scene a line. */
+static char *scene_list_text(void)
+{
+    size_t size = 1, at = 0;
+    char *text;
+    int i, j;
     for (i = 0; i < g_sceneCount; i++) {
-        fputs(g_scenes[i].name, f);
-        for (j = 0; j < g_scenes[i].count; j++) fprintf(f, "\t%s", g_entryPaths[g_scenes[i].files[j]]);
-        fputc('\n', f);
+        size += strlen(g_scenes[i].name) + 1;
+        for (j = 0; j < g_scenes[i].count; j++) size += strlen(g_entryPaths[g_scenes[i].files[j]]) + 1;
     }
-    if (fclose(f) == 0 && mp6_host_atomic_replace_file(tmp, path) == 0) g_scenesDirty = 0;
+    text = (char *)malloc(size);
+    if (text == NULL) return NULL;
+    for (i = 0; i < g_sceneCount; i++) {
+        size_t n = strlen(g_scenes[i].name);
+        memcpy(text + at, g_scenes[i].name, n);
+        at += n;
+        for (j = 0; j < g_scenes[i].count; j++) {
+            const char *entryPath = g_entryPaths[g_scenes[i].files[j]];
+            n = strlen(entryPath);
+            text[at++] = '\t';
+            memcpy(text + at, entryPath, n);
+            at += n;
+        }
+        text[at++] = '\n';
+    }
+    text[at] = '\0';
+    return text;
+}
+
+/* Saves the list. At a scene change (inBackground) the prefetch worker
+ * writes it: the write, the rename and (Android) the directory fsync ran on
+ * the game thread at every scene change before. At exit, and where there is
+ * no worker, it is written here. */
+static void scene_list_save(int inBackground)
+{
+    char *text = scene_list_text();
+    if (text == NULL) return;
+    if (inBackground && g_scenePrefetch == 2) {
+        mp6_host_mutex_lock(&g_prefetchLock);
+        if (g_prefetchTail - g_prefetchHead < MP6_PREFETCH_QUEUE) {
+            PrefetchItem item;
+            item.entry = MP6_PREFETCH_SAVE;
+            item.offset = item.length = 0;
+            item.text = text;
+            g_prefetchQueue[g_prefetchTail++ % MP6_PREFETCH_QUEUE] = item;
+            mp6_host_mutex_unlock(&g_prefetchLock);
+            mp6_host_sem_post(&g_prefetchSem);
+            g_scenesDirty = 0;
+            return;
+        }
+        mp6_host_mutex_unlock(&g_prefetchLock);
+    }
+    if (scene_list_write_file(text, ".tmp") == 0) g_scenesDirty = 0;
+    free(text);
 }
 
 /* Ends the recording in progress, keeping it as its scene's list. */
-static void scene_record_finish(void)
+static void scene_record_finish_now(int inBackground)
 {
     SceneFiles *scene;
     if (g_sceneRecording.name[0] == '\0') return;
@@ -1015,7 +949,13 @@ static void scene_record_finish(void)
         g_scenesDirty = 1;
     }
     g_sceneRecording.name[0] = '\0';
-    if (g_scenesDirty) scene_list_save();
+    if (g_scenesDirty) scene_list_save(inBackground);
+}
+
+/* At exit: the worker may never get to a queued write. */
+static void scene_record_finish(void)
+{
+    scene_record_finish_now(0);
 }
 
 /* disc_file_acquire: a scene being recorded opened `entry`. */
@@ -1085,11 +1025,11 @@ void mp6_dvd_scene_hint(const char *scene)
         else if (prefetch_worker_start()) g_scenePrefetch = 2;
         else return;
         scene_list_load();
-        atexit(scene_record_finish); /* keep what the last scene recorded */
+        mp6_at_exit(scene_record_finish); /* keep what the last scene recorded */
     }
     /* The overlay's call and its start both hint; record once. */
     if (strcmp(g_sceneRecording.name, scene) == 0) return;
-    scene_record_finish();
+    scene_record_finish_now(1);
 
     known = scene_find(scene, 0);
     for (i = 0; known != NULL && i < known->count; i++) scene_prefetch_file(known->files[i]);
@@ -1259,6 +1199,8 @@ BOOL mp6_dvd_read(DVDFileInfo *fileInfo, void *addr, s32 length, s32 offset)
          * caller's (HuMemDirectMalloc'd) destination buffer. */
         memset((u8 *)addr + toRead, 0, (size_t)length - toRead);
     }
+    /* New bytes at addr: a texture fingerprint remembered there is stale. */
+    aurora_texture_fingerprint_forget(addr, (u8 *)addr + length);
     return TRUE;
 }
 
@@ -1269,33 +1211,11 @@ void mp6_dvd_close(DVDFileInfo *fileInfo)
     real_untag(idx);
 }
 
-/* =======================================================================
- * Savestate support
- * =======================================================================
- * This whole TU's statics are carved out of the savestate (see
- * HOST_STATE_SECTION_SOURCES in tools/build.py), because every one of them
- * is host-owned: the FST blob and its string pool are CRT-heap pointers,
- * g_entryPaths is a heap array of heap strings, and the resolved paths
- * belong to the machine that is RUNNING, not the one that captured.
- *
- * The single thing the carve-out gives up is the identity of files that
- * were open at capture time -- g_openReal[] records a DVDFileInfo* key the
- * restored game state may not hold any more, so its game handles are
- * dropped on restore. That is acceptable ONLY because no
- * compiled caller in this build holds a DVD file open across a frame
- * boundary: every DVDOpen in game/dvd.c closes within the same call,
- * msm_bridge.c reads through a stack-local DVDFileInfo, msmstream.c is not
- * compiled, and THP -- the one caller that would hold a handle across
- * HuPrcVSleep -- is gated off at THPInit (src/null/shims_manual.c).
- *
- * That is an assumption about the rest of the tree, so it is CHECKED rather
- * than trusted: mp6_dvd_open_handle_count() lets the capture path assert it
- * and warn loudly if it ever stops holding (enabling THP or compiling
- * msmstream.c would do it). When that day comes the fix is to move
- * {key, entrynum} into restored memory and re-tag each slot from the
- * rehydrate hook; the entrynum is a restore-stable identity because the FST
- * is deterministically rebuilt from the resolved path. The host handles in
- * g_discFiles belong to this process, not the game, and stay open. */
+/* Savestates: every static here is host state and carved out. Open game
+ * handles can't be re-established, so they are dropped on restore; that is
+ * fine only while nothing holds a disc file across a frame (THP is gated at
+ * THPInit, msmstream.c isn't compiled). mp6_dvd_open_handle_count lets capture
+ * check it. Host handles stay open. */
 int mp6_dvd_open_handle_count(void)
 {
     int i, n = 0;

@@ -1,0 +1,5 @@
+--- a/src/REL/m653DLL/collision_sphere.cpp
++++ b/src/REL/m653DLL/collision_sphere.cpp
+@@ -23 +23 @@
+-    std::vector<CollisionSphere *> matches;
++    RelVector<CollisionSphere *> matches;

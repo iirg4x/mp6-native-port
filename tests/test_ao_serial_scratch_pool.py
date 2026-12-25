@@ -123,10 +123,90 @@ int main() {
 
 class AoSerialScratchPoolTests(unittest.TestCase):
     def test_executable_serial_lease_lifecycle(self):
+        self.run_cpp(CPP_TEST)
+
+    def test_ordered_images_across_cameras_resizes_and_hidden_frames(self):
+        source = (ROOT / "src/gx/ambient_occlusion.cpp").read_text(encoding="utf-8")
+        worker = source[source.index("struct ScratchImage {"):source.index("struct Job {")]
+        self.run_cpp(r"""
+#include <memory>
+#include <cassert>
+#include <utility>
+#include <cstdint>
+struct Job {};
+unsigned allocated = 0, retired = 0;
+namespace wgpu {
+struct TextureView { unsigned id; };
+struct TextureDescriptor { struct { unsigned width, height; } size; unsigned format = 0; };
+struct Texture {
+    unsigned width, height, id, format;
+    unsigned GetFormat() const { return format; }
+    unsigned GetWidth() const { return width; }
+    unsigned GetHeight() const { return height; }
+    TextureView CreateView() const { return {id}; }
+};
+struct Device {
+    Texture CreateTexture(const TextureDescriptor *d) const {
+        return {d->size.width, d->size.height, ++allocated, d->format};
+    }
+};
+}
+namespace gfx { void retire_texture(wgpu::Texture) { ++retired; } }
+""" + worker + r"""
+int main() {
+    const wgpu::Device device;
+    Image a, b, c, d, e;
+    g_blurScratch.acquire(a, device, {{1200, 750}});
+    g_blurScratch.acquire(b, device, {{1200, 750}});
+    assert(a == b && allocated == 1);
+    g_blurScratch.acquire(c, device, {{1200, 720}});
+    assert(c != a && a->view.id == 1 && c->view.id == 2);
+    g_blurScratch.acquire(d, device, {{960, 720}});
+    assert(d != c && allocated == 3 && !retired);
+    b.reset();
+    assert(!retired);
+    a.reset();
+    assert(retired == 1);
+    c.reset();
+    d.reset();
+    assert(g_blurScratch.last.expired() && retired == allocated);
+    g_blurScratch.acquire(e, device, {{960, 720}});
+    assert(e->view.id == 4);
+    g_blurScratch = {};
+    assert(e->view.id == 4 && retired == 3);
+    e.reset();
+    assert(retired == allocated);
+
+    Job one, two, three;
+    const wgpu::TextureDescriptor depth{{1200, 750}, 1};
+    g_depthScratch.acquire(a, device, depth, &one, 5);
+    g_depthScratch.acquire(b, device, depth, &two, 5);
+    assert(a != b); // Earlier composite has not been encoded yet.
+    b->finish(two);
+    g_depthScratch.acquire(c, device, depth, &three, 5);
+    assert(c == b);
+    b->finish(two); // A skipped camera must not release another camera's lease.
+    g_depthScratch.acquire(d, device, depth, &two, 5);
+    assert(c != d);
+    g_depthScratch.acquire(e, device, depth, &one, 6);
+    assert(e == d); // The hidden frame had no composite.
+    e->finish(one);
+    g_depthScratch.acquire(a, device, {{1200, 750}, 2}, &two, 6);
+    assert(a != e && a->texture.GetFormat() == 2);
+    g_depthScratch.acquire(e, device, depth, &one, 6);
+    assert(e == d); // Fall back to this slot when sizes or formats alternate.
+    g_signalScratch.acquire(c, device, depth, &three, 6);
+    assert(c != e && c != a);
+    a.reset(); b.reset(); c.reset(); d.reset(); e.reset();
+    assert(g_depthScratch.last.expired() && g_signalScratch.last.expired() && retired == allocated);
+}
+""")
+
+    def run_cpp(self, program):
         with tempfile.TemporaryDirectory(prefix="ao-serial-scratch-", dir=ROOT / "build") as folder:
             directory = Path(folder)
             source = directory / "serial_scratch_selftest.cpp"
-            source.write_text(CPP_TEST, encoding="utf-8")
+            source.write_text(program, encoding="utf-8")
             exe = directory / "serial-scratch-selftest.exe"
             result = subprocess.run(
                 [build.ZIG, "c++", "-std=c++20", "-O2", "-UNDEBUG",
@@ -151,7 +231,9 @@ class AoSerialScratchPoolTests(unittest.TestCase):
         composite = source.split("void composite(", 1)[1].split("void foliage_seed(", 1)[0]
         # The composite draws through draw_composite before releasing its lease.
         draw = composite.index("draw_composite(ctx, pass, job.composite")
-        lease_reset = composite.index("job.upstream.scratch.reset();")
+        lease_reset = composite.index("end_lease(job);")
+        end_lease = source.split("void end_lease(Job &job) {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("job.upstream.scratch.reset();", end_lease)
         available = composite.index("job.available.store(true, std::memory_order_release);")
         self.assertLess(draw, lease_reset)
         self.assertLess(lease_reset, available)
@@ -190,12 +272,14 @@ class AoSerialScratchPoolTests(unittest.TestCase):
         apply = source.split('extern "C" void mp6_ao_apply', 1)[1].split(
             'extern "C" void mp6_ao_shutdown', 1
         )[0]
-        task = apply.index("gfx::push_encoder_task")
+        task = apply.index("gfx::push_frame_effect_task(g_taskType")
         note = apply.index("mp6_fi_note_ao(view)")
-        composite = apply.index("gfx::push_custom_draw(g_drawType")
+        composite = apply.index("gfx::push_frame_effect_draw(g_drawType")
         self.assertLess(task, note)
         self.assertLess(note, composite)
-        self.assertIn("push_encoder_task drains GX before sealing", apply)
+        renderer = (ROOT / "third_party/aurora/lib/gfx/common.cpp").read_text(encoding="utf-8")
+        enqueue = renderer.split("static bool push_encoder_task_impl(", 1)[1].split("\n}", 1)[0]
+        self.assertLess(enqueue.index("gx::fifo::drain()"), enqueue.index("enqueue_pass("))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,11 @@
+--- a/src/REL/m634DLL/collision_shape.cpp
++++ b/src/REL/m634DLL/collision_shape.cpp
+@@ -12 +12 @@
+-std::vector<CollisionShape *> lbl_1_bss_34;
++MP6_REL_OBJECT(RelVector<CollisionShape *>, lbl_1_bss_34)
+@@ -171,0 +172 @@
++    GXEnd();
+@@ -240 +241,2 @@
+-}
++    GXEnd();
++}

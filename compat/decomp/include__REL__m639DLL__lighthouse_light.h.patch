@@ -1,0 +1,7 @@
+--- a/include/REL/m639DLL/lighthouse_light.h
++++ b/include/REL/m639DLL/lighthouse_light.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS
+@@ -20 +21 @@
+-    std::vector<HSF_TRANSFORM *> children; // The street lights' model nodes.
++    RelVector<HSF_TRANSFORM *> children; // The street lights' model nodes.

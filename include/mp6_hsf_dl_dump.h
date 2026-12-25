@@ -4,9 +4,9 @@
 #ifndef MP6_HSF_DL_DUMP_H
 #define MP6_HSF_DL_DUMP_H
 
+#include "mp6_build.h"
 #include "game/hu3d.h"
 
-void mp6_hsf_dl_dump(HSF_OBJECT *objPtr, HSF_BUFFER *faceBuf, const void *DLBufStartP, s32 totalSize,
-                     s32 DLTotalNum, const HSF_DRAWDATA *DrawData, s32 matChgCnt);
+#define mp6_hsf_dl_dump(...) ((void)0)
 
 #endif

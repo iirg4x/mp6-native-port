@@ -1,0 +1,4 @@
+--- a/src/REL/m610DLL/ground_sprite.cpp
++++ b/src/REL/m610DLL/ground_sprite.cpp
+@@ -85,0 +86 @@
++    GXEnd();

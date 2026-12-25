@@ -1,9 +1,47 @@
 #include "gx.hpp"
 #include "__gx.h"
+#include "../../gx/command_processor.hpp"
+
+#include <aurora/gx_fog.h>
 
 #include <cmath>
 
+static uint32_t sFogRevision = 0;
+static AuroraGxFogRegisters sDrawFog{{0xEE000000, 0xEF000000, 0xF0000000, 0xF1000000, 0xF2000000}};
+
 extern "C" {
+uint32_t aurora_gx_fog_revision(void) {
+  return sFogRevision;
+}
+
+AuroraGxFogRegisters aurora_gx_draw_fog_registers(void) { return sDrawFog; }
+
+void aurora_gx_replay_fog_registers(const AuroraGxFogRegisters* registers) {
+  for (const u32 value : registers->bp) GX_WRITE_RAS_REG(value);
+  __gx->bpSent = 1;
+}
+
+uint32_t aurora_gx_dst_alpha_register(void) { return __gx->cmode1 & 0x1FFu; }
+uint32_t aurora_gx_alpha_update(void) { return (__gx->cmode0 >> 4) & 1u; }
+
+void aurora_gx_restore_fog(uint32_t type) {
+  if (g_gxState.fog.type == type) return;
+  g_gxState.fog.type = static_cast<GXFogType>(type);
+  g_gxState.stateDirty = true;
+  aurora::gx::fifo::invalidate_pipeline_config();
+}
+
+AuroraGxFog aurora_gx_suspend_fog(void) {
+  const auto& fog = g_gxState.fog;
+  const AuroraGxFog saved{
+      {fog.color[0], fog.color[1], fog.color[2], fog.color[3]},
+      {fog.a, fog.b, fog.c},
+      static_cast<uint32_t>(fog.type),
+  };
+  aurora_gx_restore_fog(GX_FOG_NONE);
+  return saved;
+}
+
 void GXSetFog(GXFogType type, float startZ, float endZ, float nearZ, float farZ, GXColor color) {
   // Compute fog coefficients matching SDK
   f32 A, B, C;
@@ -70,12 +108,10 @@ void GXSetFog(GXFogType type, float startZ, float endZ, float nearZ, float farZ,
   SET_REG_FIELD(0, fogclr, 8, 16, color.r);
   SET_REG_FIELD(0, fogclr, 8, 24, 0xF2);
 
-  GX_WRITE_RAS_REG(fog0);
-  GX_WRITE_RAS_REG(fog1);
-  GX_WRITE_RAS_REG(fog2);
-  GX_WRITE_RAS_REG(fog3);
-  GX_WRITE_RAS_REG(fogclr);
-  __gx->bpSent = 1;
+  const AuroraGxFogRegisters next{{fog0, fog1, fog2, fog3, fogclr}};
+  if (!aurora_gx_same_draw_fog(&sDrawFog, &next)) ++sFogRevision;
+  sDrawFog = next;
+  aurora_gx_replay_fog_registers(&next);
 }
 
 void GXSetFogColor(GXColor color) {
@@ -87,6 +123,10 @@ void GXSetFogColor(GXColor color) {
   SET_REG_FIELD(0, fogclr, 8, 24, 0xF2);
   GX_WRITE_RAS_REG(fogclr);
   __gx->bpSent = 1;
+  auto next = sDrawFog;
+  next.bp[4] = fogclr;
+  if (!aurora_gx_same_draw_fog(&sDrawFog, &next)) ++sFogRevision;
+  sDrawFog = next;
 }
 
 void GXSetFogRangeAdj(GXBool enable, u16 center, GXFogAdjTable* table) {

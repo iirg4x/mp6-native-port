@@ -1,0 +1,8 @@
+--- a/src/REL/m677DLL/tarai_falls_event.cpp
++++ b/src/REL/m677DLL/tarai_falls_event.cpp
+@@ -21 +21 @@
+-static int taraiHeightOffset = cmToWorld(222.0f);
++static int taraiHeightOffset = 222.0f;
+@@ -168 +168 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {

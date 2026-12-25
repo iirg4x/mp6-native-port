@@ -18,31 +18,41 @@ import numpy as np
 import wgpu
 
 
+# Keep the seed, depth, filter and composite bindings in sync with Params in ambient_occlusion.cpp.
+AO_PARAMS_BYTES = 6 * 16  # projection, viewport, scissor, depth, sizes, AO image origin
+
+
 class Renderer:
     def __init__(self, timing=False, mobile=False, shader_path=None, shader_source=None, inline_decals=False,
                   prepared_depth=False, tiled=False, attachment_depth=False,
-                  depth_samples=1, attachment_decals=True):
+                  depth_samples=1, attachment_decals=True, reduced_depth=False, grouped=False):
         self.adapter = wgpu.gpu.request_adapter_sync(power_preference='high-performance')
         self.timing = timing
         self.mobile = mobile
         self.inline_decals = inline_decals
         self.prepared_depth = prepared_depth
+        self.reduced_depth = reduced_depth
         self.tiled = tiled
+        self.grouped = grouped
+        if grouped:
+            assert reduced_depth and prepared_depth and not tiled
         self.attachment_depth = attachment_depth
         self.depth_samples = depth_samples
         self.attachment_decals = attachment_decals
         self.device = self.adapter.request_device_sync(required_features=['timestamp-query'] if timing else [])
         source = shader_source if shader_source is not None else load_shader_source(shader_path, android=mobile,
-                                                                                  prepared_depth=prepared_depth)
+                                                                                  prepared_depth=prepared_depth,
+                                                                                  reduced_depth=reduced_depth)
         self.shader = self.device.create_shader_module(code=source)
         depth_shader = self.device.create_shader_module(code=load_shader_source(
             compatibility=mobile, prepared_depth=True, attachment_depth=True,
-            multisampled_depth=depth_samples>1, decals=attachment_decals)) if attachment_depth else self.shader
+            multisampled_depth=depth_samples>1, decals=attachment_decals,
+            reduced_depth=reduced_depth)) if attachment_depth else self.shader
         depth_bindings = (1,3,4) if not attachment_depth or attachment_decals else (1,)
         if prepared_depth or attachment_depth:
-            depth_bindings = (*depth_bindings, 5)
+            depth_bindings = (*depth_bindings, 5, 7)
         self.depth_layout = self.device.create_bind_group_layout(entries=[
-            dict(binding=0, visibility=wgpu.ShaderStage.FRAGMENT, buffer=dict(type='uniform', min_binding_size=80)),
+            dict(binding=0, visibility=wgpu.ShaderStage.FRAGMENT, buffer=dict(type='uniform', min_binding_size=AO_PARAMS_BYTES)),
             *[dict(binding=i, visibility=wgpu.ShaderStage.FRAGMENT,
                    texture=dict(sample_type='depth' if attachment_depth and i==1 else 'unfilterable-float',
                                 view_dimension='2d', multisampled=attachment_depth and i==1 and depth_samples>1))
@@ -54,10 +64,15 @@ class Renderer:
             primitive=dict(topology='triangle-list'))
         self.layouts = []
         for bindings in ((1,), (1,2), (1,2,5)):
+            if grouped and 2 in bindings:
+                bindings = (*bindings, 8)
             if inline_decals:
                 bindings = (*bindings, 3, 4)
-            entries = [dict(binding=0, visibility=wgpu.ShaderStage.FRAGMENT,
-                            buffer=dict(type='uniform', min_binding_size=80))]
+            stages = wgpu.ShaderStage.FRAGMENT
+            if reduced_depth and 5 not in bindings:
+                stages |= wgpu.ShaderStage.VERTEX
+            entries = [dict(binding=0, visibility=stages,
+                            buffer=dict(type='uniform', min_binding_size=AO_PARAMS_BYTES))]
             for i in bindings:
                 entries.append(dict(binding=i, visibility=wgpu.ShaderStage.FRAGMENT,
                                     texture=dict(sample_type='unfilterable-float', view_dimension='2d')))
@@ -72,7 +87,7 @@ class Renderer:
                                      alpha=dict(src_factor='zero',dst_factor='one',operation='add'))) if i==3 else {}))]),
                 primitive=dict(topology='triangle-list')))
         if tiled:
-            entries = [dict(binding=0,visibility=wgpu.ShaderStage.COMPUTE,buffer=dict(type='uniform',min_binding_size=80))]
+            entries = [dict(binding=0,visibility=wgpu.ShaderStage.COMPUTE,buffer=dict(type='uniform',min_binding_size=AO_PARAMS_BYTES))]
             entries += [dict(binding=i,visibility=wgpu.ShaderStage.COMPUTE,
                              texture=dict(sample_type='unfilterable-float',view_dimension='2d')) for i in (1,2)]
             if inline_decals:
@@ -88,12 +103,38 @@ class Renderer:
     def render(self, z, strength=.35, reversed_z=True, viewport=(0, 0, 1, 1),
                scissor=(0, 0, 1, 1), depth_range=(0, 1), ping_pong=False,
                override_filtered=None, decal_before=None, decal_after=None, ao_scale=None, repeat=1,
-               foliage=None, scene=None, timing_samples=1):
+               foliage=None, scene=None, timing_samples=1, upstream_region=None, clip_receivers=False, camera_image=None,
+               read_horizontal=False):
         h, w = z.shape
         if self.prepared_depth:
             assert (decal_before is not None or self.attachment_depth) and not self.inline_decals
         scale = min(1., (960 if self.mobile else 1920) / max(w, h)) if ao_scale is None else ao_scale
-        aw, ah = math.ceil(w*scale), math.ceil(h*scale)
+        grid_w, grid_h = math.ceil(w*scale), math.ceil(h*scale)
+        ox, oy, aw, ah = camera_image or (0, 0, grid_w, grid_h)
+        if camera_image:
+            assert self.reduced_depth and clip_receivers and not self.tiled
+            assert override_filtered is None and ox+aw<=grid_w and oy+ah<=grid_h
+        dw, dh = (aw, ah) if self.reduced_depth else (w, h)
+        if clip_receivers:
+            assert self.reduced_depth and not self.tiled
+
+        def area(width, height, *, signal=True):
+            local = signal and camera_image is not None
+            if local:
+                width, height = grid_w, grid_h
+            def axis(i, size):
+                lo = max(0., viewport[i], scissor[i])
+                hi = min(1., viewport[i]+viewport[i+2], scissor[i]+scissor[i+2])
+                first = min(size, max(0, math.floor(lo*size)-1))
+                last = max(first, min(size, math.ceil(hi*size)+1))
+                return first, last-first
+            left, width = axis(0, width)
+            top, height = axis(1, height)
+            if local:
+                assert ox<=left and oy<=top and left+width<=ox+aw and top+height<=oy+ah
+                return left-ox, top-oy, width, height
+            return left, top, width, height
+
         near, far = 20., 10000.
         def raw_depth(values):
             safe_z = np.maximum(values, near)
@@ -111,7 +152,7 @@ class Renderer:
             return tex
         params = np.array([math.tan(math.radians(45)/2), w/h, near, far,
                            *viewport, *scissor, *depth_range, float(reversed_z), strength,
-                           w, h, aw, ah], dtype=np.float32)
+                           w, h, grid_w, grid_h, ox, oy, 0, 0], dtype=np.float32)
         uniform = self.device.create_buffer_with_data(data=params, usage=wgpu.BufferUsage.UNIFORM)
         depth = upload_depth(z)
         decal_views = None
@@ -169,36 +210,53 @@ class Renderer:
         draws = []
         if prepare:
             before, after = upload_depth(z if decal_before is None else decal_before), upload_depth(z if decal_after is None else decal_after)
-            clean = self.device.create_texture(size=(w, h, 1), format='r32float',
+            clean = self.device.create_texture(size=(dw, dh, 1), format='r32float',
                 usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC)
+            # No earlier camera's depth: a 1x1 texel no depth equals.
+            no_inherited = self.device.create_texture(size=(1, 1, 1), format='r32float',
+                usage=wgpu.TextureUsage.COPY_DST | wgpu.TextureUsage.TEXTURE_BINDING)
+            self.device.queue.write_texture(dict(texture=no_inherited), np.array([-1.], dtype=np.float32),
+                dict(bytes_per_row=4, rows_per_image=1), (1, 1, 1))
             group = self.device.create_bind_group(layout=self.depth_layout, entries=[
-                dict(binding=0, resource=dict(buffer=uniform, size=80)),
+                dict(binding=0, resource=dict(buffer=uniform, size=AO_PARAMS_BYTES)),
                 dict(binding=1, resource=depth.create_view()),
                 *([dict(binding=3, resource=before.create_view()),
                    dict(binding=4, resource=after.create_view())]
                   if not self.attachment_depth or self.attachment_decals else []),
-                *([dict(binding=5, resource=mask.create_view())]
+                *([dict(binding=5, resource=mask.create_view()),
+                   dict(binding=7, resource=no_inherited.create_view())]
                   if self.prepared_depth or self.attachment_depth else [])])
             draws.append((4, self.depth_pipeline, group, clean.create_view()))
             render = encoder.begin_render_pass(**stamps(4, 0), color_attachments=[dict(view=clean.create_view(),
                 clear_value=(0, 0, 0, 0), load_op='clear', store_op='store')])
+            if clip_receivers:
+                render.set_scissor_rect(*area(dw, dh))
             render.set_pipeline(self.depth_pipeline)
             render.set_bind_group(0, group)
             render.draw(3)
             render.end()
+            if upstream_region is not None:
+                return self.compare_upstream_depth(encoder, params, upstream_region, depth, clean,
+                                                   before, after, mask, no_inherited)
             depth = clean
         for i, pipeline in enumerate(self.pipelines):
             if self.tiled and i == 2:
                 textures.append(textures[-1])
                 continue
             width, height = (w, h) if i == 3 else (aw, ah)
+            if self.grouped:
+                assert not (ping_pong or clip_receivers) and override_filtered is None
+                if i == 1:
+                    width = (aw + 3) // 4
+                if i == 2:
+                    height = (ah + 3) // 4
             if i == 2 and ping_pong:
                 target = textures[0]
             else:
                 target = self.device.create_texture(size=(width, height, 1), format='rgba16float',
                         usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST |
                               (wgpu.TextureUsage.STORAGE_BINDING if self.tiled and i==1 else 0))
-            entries = [dict(binding=0, resource=dict(buffer=uniform, size=80)),
+            entries = [dict(binding=0, resource=dict(buffer=uniform, size=AO_PARAMS_BYTES)),
                        dict(binding=1, resource=depth.create_view())]
             if i:
                 previous = textures[-1]
@@ -211,6 +269,8 @@ class Renderer:
                     self.device.queue.write_texture(dict(texture=previous), signal,
                         dict(bytes_per_row=aw*8, rows_per_image=ah), (aw, ah, 1))
                 entries.append(dict(binding=2, resource=previous.create_view()))
+                if self.grouped:
+                    entries.append(dict(binding=8, resource=textures[0].create_view()))
             if i==3: entries.append(dict(binding=5,resource=mask.create_view()))
             if decal_views:
                 entries.extend(dict(binding=binding, resource=view)
@@ -235,6 +295,8 @@ class Renderer:
             render = encoder.begin_render_pass(**stamps(i, 0), color_attachments=[dict(view=target.create_view(),
                      clear_value=(1, 1, 1, 1) if i==3 else (1, 0, 0, 0),
                      load_op='load' if i==3 and scene is not None else 'clear', store_op='store')])
+            if clip_receivers:
+                render.set_scissor_rect(*area(width, height, signal=i!=3))
             render.set_pipeline(pipeline)
             render.set_bind_group(0, group)
             render.draw(3)
@@ -252,7 +314,10 @@ class Renderer:
                     render.end()
                     continue
                 render = encoder.begin_render_pass(**stamps(index, iteration),
-                    color_attachments=[dict(view=view, clear_value=(1, 1, 1, 1) if index==3 else (1, 0, 0, 0), load_op='clear', store_op='store')])
+                    color_attachments=[dict(view=view, clear_value=(1, 1, 1, 1) if index==3 else
+                                       (0, 0, 0, 0) if index==4 else (1, 0, 0, 0), load_op='clear', store_op='store')])
+                if clip_receivers:
+                    render.set_scissor_rect(*area(w, h, signal=False) if index == 3 else area(aw, ah))
                 render.set_pipeline(pipeline)
                 render.set_bind_group(0, group)
                 render.draw(3)
@@ -276,8 +341,8 @@ class Renderer:
                                    for i in range(passes)]
         if prepare:
             clean_raw = self.device.queue.read_texture(dict(texture=depth),
-                dict(bytes_per_row=w*4, rows_per_image=h), (w, h, 1))
-            self.last_clean_depth = np.frombuffer(clean_raw, np.float32).reshape(h, w).copy()
+                dict(bytes_per_row=dw*4, rows_per_image=dh), (dw, dh, 1))
+            self.last_clean_depth = np.frombuffer(clean_raw, np.float32).reshape(dh, dw).copy()
             expected = raw_depth(z) if decal_before is None else np.where(
                                 (raw_depth(z) == raw_depth(decal_after)) &
                                 (raw_depth(decal_before) != raw_depth(decal_after)),
@@ -308,17 +373,105 @@ class Renderer:
                 expected=np.where(water,0.,expected)
                 low=np.where(water,0.,low)
                 high=np.where(water,0.,high)
+                if self.reduced_depth:
+                    def prepared(image):
+                        x = ((np.arange(dw, dtype=np.float32)+ox+.5)*w/grid_w).astype(int)
+                        y = ((np.arange(dh, dtype=np.float32)+oy+.5)*h/grid_h).astype(int)
+                        sampled = image[np.ix_(y, x)]
+                        if clip_receivers:
+                            left, top, width, height = area(dw, dh)
+                            cleared = np.zeros_like(sampled)
+                            roi = np.s_[top:top+height, left:left+width]
+                            cleared[roi] = sampled[roi]
+                            return cleared
+                        return sampled
+                    low, high, expected = map(prepared, (low, high, expected))
                 self_error=np.maximum(low-self.last_clean_depth,self.last_clean_depth-high)
                 np.testing.assert_array_less(self_error, np.maximum(np.abs(expected)*2e-6,np.finfo(np.float32).tiny))
             else:
                 np.testing.assert_array_equal(self.last_clean_depth, expected)
         result = []
-        for tex in (textures[0], textures[2], textures[3]):
+        outputs = [textures[0], textures[2], textures[3]]
+        if read_horizontal:
+            assert not self.tiled
+            outputs.append(textures[1])
+        for tex in outputs:
             size = tex.size
             raw = self.device.queue.read_texture(dict(texture=tex),
                      dict(bytes_per_row=size[0]*8, rows_per_image=size[1]), size)
             result.append(np.frombuffer(raw, np.float16).astype(np.float32).reshape(size[1], size[0], 4))
+        if read_horizontal:
+            horizontal = result.pop()
+            self.last_horizontal = horizontal.reshape(ah, -1)[:, :aw] if self.grouped else horizontal[..., 0]
+        if self.grouped:
+            # Unpack only after the GPU composite has consumed the grouped texture.
+            filtered = result[0].copy()
+            filtered[..., 0] = result[1].transpose(0, 2, 1).reshape(-1, aw)[:ah]
+            result[1] = filtered
         return result
+
+
+    def compare_upstream_depth(self, encoder, params, region, depth, clean, before, after, mask, inherited):
+        """Compare the separate R32 adapter with the combined receiver mask and depth pass."""
+        device = self.device
+        x, y, aw, ah = region
+        w, h = map(int, params[16:18])
+        near, far = params[2:4]
+        unpack = (near*far/(far-near), far/(far-near))
+        viewport, scissor = params[4:8], params[8:12]
+        params[18:20] = aw, ah
+        local = [*params[:20], x, y, *unpack]
+        separate = [*params[:20], x, y, 0, 0]
+        adapter = [*unpack, 0, 0, *viewport, *scissor, x, y, 0, 0]
+        def source(name):
+            code = (ROOT/'src/gx/xegtao'/name).read_text()
+            return code.split('R"wgsl(', 1)[1].split(')wgsl"', 1)[0]
+        def draw(code, entry, values, inputs, formats, size):
+            module = device.create_shader_module(code=code)
+            uniform = device.create_buffer_with_data(data=np.array(values, np.float32), usage=wgpu.BufferUsage.UNIFORM)
+            layout = device.create_bind_group_layout(entries=[
+                dict(binding=0, visibility=wgpu.ShaderStage.FRAGMENT, buffer=dict(type='uniform')),
+                *[dict(binding=i, visibility=wgpu.ShaderStage.FRAGMENT, texture=dict(
+                    sample_type='depth' if tex is depth else 'uint' if tex.format=='r32uint' else 'unfilterable-float',
+                    multisampled=tex is depth and self.depth_samples>1)) for i, tex in inputs.items()]])
+            group = device.create_bind_group(layout=layout, entries=[
+                dict(binding=0, resource=dict(buffer=uniform, size=4*len(values))),
+                *[dict(binding=i, resource=tex.create_view()) for i, tex in inputs.items()]])
+            pipeline = device.create_render_pipeline(
+                layout=device.create_pipeline_layout(bind_group_layouts=[layout]),
+                vertex=dict(module=module, entry_point='vs_main'),
+                fragment=dict(module=module, entry_point=entry, targets=[dict(format=f) for f in formats]))
+            targets = [device.create_texture(size=(*size, 1), format=f, usage=wgpu.TextureUsage.RENDER_ATTACHMENT |
+                       wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.TEXTURE_BINDING) for f in formats]
+            render = encoder.begin_render_pass(color_attachments=[dict(
+                view=t.create_view(), clear_value=(0,0,0,0), load_op='clear', store_op='store') for t in targets])
+            render.set_pipeline(pipeline)
+            render.set_bind_group(0, group)
+            render.draw(3)
+            render.end()
+            return targets
+        reference, = draw(source('adapter_shader.hpp'), 'fs_canonical_depth', adapter,
+                          {1: clean}, ['r32float'], (aw, ah))
+        fused = load_shader_source(prepared_depth=True, attachment_depth=True, xegtao_depth=True,
+                                   multisampled_depth=self.depth_samples>1, decals=self.attachment_decals)
+        inputs = {1: depth, 5: mask, 7: inherited}
+        if self.attachment_decals:
+            inputs.update({3: before, 4: after})
+        receivers, candidate = draw(fused, 'fs_prepare_xegtao', local, inputs, ['r8unorm','r32float'], (aw, ah))
+        # A nonuniform AO signal detects incorrect origins in either composite input.
+        signal = device.create_texture(size=(aw,ah,1), format='r32uint',
+            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        device.queue.write_texture(dict(texture=signal), np.arange(aw*ah, dtype=np.uint32)%220,
+                                   dict(bytes_per_row=aw*4), (aw,ah,1))
+        def composite(values, tex):
+            return draw(source('composite_shader.hpp'), 'fs_composite', values,
+                        {1:tex, 2:signal, 5:mask}, ['rgba16float'], (w,h))[0]
+        old, new = composite(separate, clean), composite(local, receivers)
+        device.queue.submit([encoder.finish()])
+        def read(tex, bpp):
+            return np.frombuffer(device.queue.read_texture(dict(texture=tex),
+                dict(bytes_per_row=tex.width*bpp), (tex.width,tex.height,1)), np.uint8)
+        return read(reference, 4), read(candidate, 4), read(old, 8), read(new, 8)
 
 
 def plane(width=512, height=288, distance=400., lift=0.):
@@ -377,6 +530,195 @@ class ShaderQuality(unittest.TestCase):
     def setUpClass(cls):
         cls.renderer = Renderer(tiled=cls.tiled)
         print('GPU:', json.dumps(dict(cls.renderer.adapter.info)), flush=True)
+
+    def test_isolated_strip_has_no_normal_from_missing_depth(self):
+        # A lone foreground column has no horizontal tangent. Treating the
+        # missing neighbor as the eye invents a grazing surface whose normal
+        # can flip with a one-bit change to the projected position.
+        z = np.zeros((31, 57), dtype=np.float32)
+        z[:, 11] = 400.
+        z[:, 21:36] = 400.
+        for compatibility in (False, True):
+            for reduced in (False, True):
+                with self.subTest(compatibility=compatibility, reduced=reduced):
+                    renderer = Renderer(mobile=compatibility, prepared_depth=True, reduced_depth=reduced)
+                    raw, filtered, _ = renderer.render(z, ao_scale=1., decal_before=z, decal_after=z)
+                    for signal in (raw, filtered):
+                        np.testing.assert_array_equal(signal[2:-2, 11, 0], 1.)
+                        np.testing.assert_array_equal(signal[2:-2, 11, 1:], 0.)
+                        self.assertTrue(np.all(np.abs(signal[2:-2, 28, 3]) > .99))
+
+    def test_reduced_horizons_match_full_grid_at_native_size(self):
+        # With identical depth grids the two tap schedules should agree,
+        # including receiver edges, reversed Z and non-central viewports.
+        z, _ = feet_scene(383, 217)
+        y, x = np.indices(z.shape)
+        z = np.where((x+3*y) % 71 == 0, 0., z)
+        for compatibility in (True, False):
+            full, mobile = (Renderer(mobile=compatibility, prepared_depth=True, reduced_depth=small)
+                            for small in (False, True))
+            for reverse, viewport, scissor in (
+                (True, (0, 0, 1, 1), (0, 0, 1, 1)),
+                (False, (-.238, 0, 1, 1), (.02, .1, .477, .87)),
+                # Either end of a ray can leave this pane. Put the clip
+                # boundaries through texel centers on both axes.
+                (True, (0, 0, 1, 1), (105.5/383, 50.5/217, 151/383, 127/217)),
+                (False, (.01, -.1, .95, 1.2), (.32, .08, .29, .81)),
+            ):
+                with self.subTest(compatibility=compatibility, reverse=reverse):
+                    opts = dict(ao_scale=1., viewport=viewport, scissor=scissor, reversed_z=reverse,
+                                decal_before=z, decal_after=z)
+                    reference = full.render(z, **opts)
+                    self.assertLess(reference[0][..., 0].min(), .98)
+                    for before, after in zip(reference, mobile.render(z, **opts)):
+                        np.testing.assert_array_equal(after, before)
+
+    def test_mobile_normal_taps_at_narrow_camera_edges(self):
+        # The fast path tests the two outer taps on one axis. Put both
+        # near and distant geometry immediately outside a five-texel strip.
+        h, w = 39, 65
+        y, x = np.indices((h, w))
+        for compatibility in (True, False):
+            full, mobile = (Renderer(mobile=compatibility, prepared_depth=True, reduced_depth=reduced)
+                            for reduced in (False, True))
+            for distance, clip in (
+                (x - 18, (18.5 / w, 0., 5 / w, 1.)),
+                (y - 14, (0., 14.5 / h, 1., 5 / h)),
+            ):
+                z = np.where(distance < 0, 180., np.where(distance >= 5, 920., 400. + x + y))
+                opts = dict(ao_scale=1., scissor=clip, decal_before=z, decal_after=z)
+                reference = full.render(z, **opts)
+                self.assertTrue(np.any(reference[0][..., 1:]))
+                for before, after in zip(reference, mobile.render(z, **opts)):
+                    np.testing.assert_array_equal(after, before)
+
+    def test_mobile_whole_view_matches_clipped_shader(self):
+        for compatibility in (True, False):
+            opts = dict(mobile=compatibility, prepared_depth=True, attachment_depth=True,
+                        reduced_depth=True)
+            general = Renderer(**opts)
+            fast = Renderer(**opts, shader_source=load_shader_source(
+                compatibility=compatibility, prepared_depth=True, reduced_depth=True, whole_view=True))
+            for w, h, scale in ((137, 79, 1.), (235, 155, .61)):
+                y, x = np.indices((h, w))
+                z = np.where((3*x+y)%53==0, 0., 430.+x*.2+y*.15+25*((x//23+y//17)%2))
+                original = general.render(z, ao_scale=scale)
+                self.assertLess(original[0][...,0].min(), 1.)
+                for before, after in zip(original, fast.render(z, ao_scale=scale)):
+                    np.testing.assert_array_equal(after, before)
+
+    def test_constant_visibility_survives_both_blur_passes(self):
+        # A non-white constant lets R16 targets expose drift that a completely
+        # empty kernel skips. Keep real positions, normals and invalid pixels.
+        y, x = np.indices((79, 137))
+        z = np.where((x + 3*y) % 83 == 0, 0., 430. + x*.2 + y*.15 + 25*((x//23 + y//17) % 2))
+        output = 'return vec4f(1.0 - p.depth.w * amount, normal);'
+        for compatibility in (True, False):
+            for group in (True, False):
+                with self.subTest(compatibility=compatibility, grouped=group):
+                    source = load_shader_source(compatibility=compatibility, prepared_depth=True,
+                                                reduced_depth=True, whole_view=group, grouped=group)
+                    self.assertEqual(source.count(output), 1)
+                    source = source.replace(output, 'return vec4f(0.64990234375, normal);')
+                    renderer = Renderer(mobile=compatibility, prepared_depth=True, attachment_depth=True,
+                                        reduced_depth=True, grouped=group, shader_source=source)
+                    raw, final, _ = renderer.render(z, ao_scale=1., read_horizontal=True)
+                    self.assertGreater(np.count_nonzero(raw[..., 0] < 1.), 1000)
+                    self.assertTrue(np.any(raw[..., 0] == 1.))
+                    np.testing.assert_array_equal(renderer.last_horizontal, raw[..., 0])
+                    np.testing.assert_array_equal(final, raw)
+
+    def test_mobile_whole_view_composite_matches_with_coverage(self):
+        for compatibility in (True, False):
+            with self.subTest(compatibility=compatibility):
+                self.compare_grouped_composite(compatibility)
+
+    def compare_grouped_composite(self, compatibility):
+        opts = dict(mobile=compatibility, prepared_depth=True, attachment_depth=True, reduced_depth=True)
+        reference = Renderer(**opts)
+        source = load_shader_source(compatibility=compatibility, prepared_depth=True, reduced_depth=True,
+                                    whole_view=True, grouped=True)
+        grouped = Renderer(**opts, grouped=True, shader_source=source)
+        for w, h, scale in ((137, 79, 1.), (235, 155, .61), (619, 387, .405), (33, 3, .3)):
+            with self.subTest(size=(w, h), scale=scale):
+                y, x = np.indices((h, w))
+                z = np.where((3*x+y)%53 == 0, 0., 430.+x*.2+y*.15+25*((x//23+y//17)%2))
+                mask = np.zeros((h, w, 4), np.float32)
+                mask[(x+3*y)%29 == 0, 3] = 1.
+                mask[(x+2*y)%11 == 0, :3] = (.15, .07, .04)
+                color = np.full((h, w, 4), (.8, .6, .4, 1.), np.float32)
+                args = dict(ao_scale=scale, foliage=mask, scene=color, read_horizontal=True)
+                actual = grouped.render(z, **args)
+                expected = reference.render(z, **args)
+                np.testing.assert_array_equal(grouped.last_horizontal, reference.last_horizontal)
+                for before, after in zip(expected, actual):
+                    np.testing.assert_array_equal(after, before)
+                if h > 3:
+                    self.assertLess(actual[-1][..., 0].min(), np.float16(.8))
+                covered = mask[..., 3] > 0
+                np.testing.assert_array_equal(actual[-1][covered], color.astype(np.float16)[covered])
+
+    def test_mobile_split_receivers_match_unclipped_passes(self):
+        h, w = 173, 279
+        y, x = np.indices((h, w))
+        z = np.where((x+y)%37==0, 0., 300. + x*.35 + y*.25 + 12.*((x//17+y//21)%2))
+        mask = np.zeros((h, w, 4), np.float32)
+        mask[(x+3*y)%29==0, 3] = 1.
+        cameras = [
+            ((-.238, 0, 1, 1), (0, 0, .497, 1)),
+            ((.475, 0, .525, .583), (.503, 0, .497, .496)),
+            ((.0625, .3125, .875, .6875), (.25, .15, .75, .61)),
+        ]
+        for compatibility in (True, False):
+            renderer = Renderer(mobile=compatibility, prepared_depth=True,
+                                attachment_depth=not compatibility, reduced_depth=True)
+            for viewport, scissor in cameras:
+                opts = dict(viewport=viewport, scissor=scissor, ao_scale=.61, foliage=mask,
+                            decal_before=np.where(x%19==0, z+30., z), decal_after=z)
+                original = renderer.render(z, **opts)
+                clipped = renderer.render(z, clip_receivers=True, **opts)
+                self.assertLess(original[0][..., 0].min(), 1.)
+                for before, after in zip(original, clipped):
+                    np.testing.assert_array_equal(after, before)
+                # Include a clear three-texel border for both blur orders.
+                aw, ah = math.ceil(w*.61), math.ceil(h*.61)
+                def interval(axis, size):
+                    start = max(0, math.floor(max(viewport[axis],scissor[axis])*size)-4)
+                    end = min(1.,viewport[axis]+viewport[axis+2],scissor[axis]+scissor[axis+2])
+                    return start, min(size, math.ceil(end*size)+4)
+                left, right = interval(0, aw)
+                top, bottom = interval(1, ah)
+                old_depth = renderer.last_clean_depth.copy()
+                small = renderer.render(z, clip_receivers=True, **opts,
+                                        camera_image=(left,top,right-left,bottom-top))
+                roi = np.s_[top:bottom,left:right]
+                np.testing.assert_array_equal(renderer.last_clean_depth, old_depth[roi])
+                for before, after in zip(original[:2], small[:2]):
+                    np.testing.assert_array_equal(after, before[roi])
+                np.testing.assert_array_equal(small[2], original[2])
+
+    def test_camera_local_receivers_match_full_target_depth_and_composite(self):
+        w, h = 253, 141
+        y, x = np.indices((h, w))
+        z = np.where((x+y)%23==0, 0., 300. + x + y*.75)
+        foliage = np.zeros((h, w, 4), np.float32)
+        foliage[...,3] = np.where(x%13==0, 1., np.where(y%11==0, .25, 0.))
+        for samples, decals in ((1, False), (4, True)):
+            renderer = Renderer(prepared_depth=True, attachment_depth=True, depth_samples=samples,
+                                attachment_decals=decals)
+            for region, viewport, reverse in (
+                ((0,0,w,h), (0,0,1,1), False),
+                ((0,0,192,192), (0,0,.5,1), True),
+                ((64,0,192,192), (.5,0,.5,1), True),
+                ((64,64,192,128), (.51,.61,.49,.39), False)):
+                with self.subTest(samples=samples, region=region, reverse=reverse):
+                    a,b,c,d = renderer.render(z, viewport=viewport, scissor=(.01,.02,.99,.98),
+                        foliage=foliage, reversed_z=reverse, depth_range=(.1,.93),
+                        decal_before=np.where((x%7)==0, z+45., z), decal_after=z, upstream_region=region)
+                    np.testing.assert_array_equal(a,b)
+                    np.testing.assert_array_equal(c,d)
+                    self.assertGreater(np.unique(a).size, 10)
+                    self.assertGreater(np.unique(c).size, 10)
 
     def test_sloped_planes_have_no_banding_at_near_and_far_depth(self):
         for distance in (150., 400., 2400., 6000.):
@@ -588,7 +930,7 @@ class ShaderQuality(unittest.TestCase):
         alpha_layout=device.create_bind_group_layout(entries=[dict(binding=0,
             visibility=wgpu.ShaderStage.FRAGMENT,texture=dict(sample_type='unfilterable-float'))])
         alpha_group=device.create_bind_group(layout=alpha_layout,entries=[dict(binding=0,resource=alpha_texture.create_view())])
-        uniform=device.create_buffer(size=80,usage=wgpu.BufferUsage.UNIFORM)
+        uniform=device.create_buffer(size=AO_PARAMS_BYTES,usage=wgpu.BufferUsage.UNIFORM)
         for reverse in (False,True):
             raw=np.where(foreground,.3,.7).astype(np.float32)
             if reverse: raw=1-raw
@@ -603,7 +945,7 @@ class ShaderQuality(unittest.TestCase):
                 fragment=dict(module=self.renderer.shader,entry_point='fs_foliage_seed',targets=[dict(format='rgba8unorm')]),
                 depth_stencil=dict(format='depth32float',depth_write_enabled=True,depth_compare='always'))
             seed_group=device.create_bind_group(layout=self.renderer.layouts[0],entries=[
-                dict(binding=0,resource=dict(buffer=uniform,size=80)),dict(binding=1,resource=source.create_view())])
+                dict(binding=0,resource=dict(buffer=uniform,size=AO_PARAMS_BYTES)),dict(binding=1,resource=source.create_view())])
             leaf=device.create_render_pipeline(layout=device.create_pipeline_layout(bind_group_layouts=[alpha_layout]),
                 vertex=dict(module=shader,entry_point='vs'),
                 fragment=dict(module=shader,entry_point='fs',targets=[dict(format='rgba8unorm',blend=dict(
@@ -635,7 +977,7 @@ class ShaderQuality(unittest.TestCase):
             }
             @fragment fn fs()->@location(0) vec4f {return vec4f(0,0,0,1);}
         ''')
-        uniform=device.create_buffer(size=80,usage=wgpu.BufferUsage.UNIFORM)
+        uniform=device.create_buffer(size=AO_PARAMS_BYTES,usage=wgpu.BufferUsage.UNIFORM)
         for reverse in (False,True):
             raw=np.where(foreground,.3,.7).astype(np.float32)
             if reverse:raw=1-raw
@@ -650,7 +992,7 @@ class ShaderQuality(unittest.TestCase):
                 fragment=dict(module=self.renderer.shader,entry_point='fs_foliage_seed',targets=[dict(format='rgba8unorm')]),
                 depth_stencil=dict(format='depth32float',depth_write_enabled=True,depth_compare='always'))
             group=device.create_bind_group(layout=self.renderer.layouts[0],entries=[
-                dict(binding=0,resource=dict(buffer=uniform,size=80)),dict(binding=1,resource=source.create_view())])
+                dict(binding=0,resource=dict(buffer=uniform,size=AO_PARAMS_BYTES)),dict(binding=1,resource=source.create_view())])
             water=device.create_render_pipeline(layout='auto',vertex=dict(module=shader,entry_point='vs'),
                 fragment=dict(module=shader,entry_point='fs',targets=[dict(format='rgba8unorm',write_mask=wgpu.ColorWrite.ALPHA)]),
                 depth_stencil=dict(format='depth32float',depth_write_enabled=False,

@@ -1,0 +1,14 @@
+--- a/src/REL/m624DLL/node_callbacks.cpp
++++ b/src/REL/m624DLL/node_callbacks.cpp
+@@ -43 +43 @@
+-extern ListRoot<HandleListObject> lbl_1_bss_7C;
++extern ListRoot<HandleListObject> &lbl_1_bss_7C; /* PC: MP6_REL_OBJECT storage */
+@@ -151 +151 @@
+-unsigned long fn_1_5E1C(HandleListObject *object) {
++u32 fn_1_5E1C(HandleListObject *object) {
+@@ -155 +155 @@
+-void *fn_1_5E24(unsigned long handle)
++void *fn_1_5E24(u32 handle)
+@@ -160 +160 @@
+-ListRoot<HandleListObject> lbl_1_bss_7C;
++MP6_REL_OBJECT(ListRoot<HandleListObject>, lbl_1_bss_7C);

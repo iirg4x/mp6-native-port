@@ -1,6 +1,7 @@
 #include "shader_info.hpp"
 #include "../gfx/uniform_writer.hpp"
 #include "command_processor.hpp"
+#include "motion.hpp"
 
 #include <cmath>
 
@@ -14,6 +15,17 @@ namespace {
 Module Log("aurora::gx");
 
 bool is_alpha_bump_channel(GXChannelID id) { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
+
+bool uses_alpha_bump(const TevStage& stage) noexcept {
+  if (!is_alpha_bump_channel(stage.channelId) || stage.indTexAlphaSel == GX_ITBA_OFF) {
+    return false;
+  }
+  const auto usesBump = [](GXTevColorArg arg) { return arg == GX_CC_RASC || arg == GX_CC_RASA; };
+  const auto& c = stage.colorPass;
+  const auto& a = stage.alphaPass;
+  return usesBump(c.a) || usesBump(c.b) || usesBump(c.c) || usesBump(c.d) ||
+         a.a == GX_CA_RASA || a.b == GX_CA_RASA || a.c == GX_CA_RASA || a.d == GX_CA_RASA;
+}
 
 Vec4<float> texture_size_bias(const gfx::TextureBind& tex) {
   auto width = static_cast<float>(tex.texObj.width());
@@ -54,13 +66,6 @@ void color_arg_reg_info(GXTevColorArg arg, const TevStage& stage, ShaderInfo& in
     if (!info.writesTevReg.test(GX_TEVREG2)) {
       info.loadsTevReg.set(GX_TEVREG2);
     }
-    break;
-  case GX_CC_TEXC:
-  case GX_CC_TEXA:
-    CHECK(stage.texCoordId != GX_TEXCOORD_NULL, "tex coord not bound");
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "tex map not bound");
-    info.sampledTexCoords.set(stage.texCoordId);
-    info.sampledTextures.set(stage.texMapId);
     break;
   case GX_CC_RASC:
   case GX_CC_RASA:
@@ -130,12 +135,6 @@ void alpha_arg_reg_info(GXTevAlphaArg arg, const TevStage& stage, ShaderInfo& in
       info.loadsTevReg.set(GX_TEVREG2);
     }
     break;
-  case GX_CA_TEXA:
-    CHECK(stage.texCoordId != GX_TEXCOORD_NULL, "tex coord not bound");
-    CHECK(stage.texMapId != GX_TEXMAP_NULL, "tex map not bound");
-    info.sampledTexCoords.set(stage.texCoordId);
-    info.sampledTextures.set(stage.texMapId);
-    break;
   case GX_CA_RASA:
     if (stage.channelId != GX_COLOR_NULL && stage.channelId != GX_COLOR_ZERO &&
         !is_alpha_bump_channel(stage.channelId)) {
@@ -177,6 +176,14 @@ void alpha_arg_reg_info(GXTevAlphaArg arg, const TevStage& stage, ShaderInfo& in
   }
 }
 } // namespace
+
+bool uses_tev_texture(const TevStage& stage) noexcept {
+  const auto usesTexture = [](GXTevColorArg arg) { return arg == GX_CC_TEXC || arg == GX_CC_TEXA; };
+  const auto& c = stage.colorPass;
+  const auto& a = stage.alphaPass;
+  return usesTexture(c.a) || usesTexture(c.b) || usesTexture(c.c) || usesTexture(c.d) ||
+         a.a == GX_CA_TEXA || a.b == GX_CA_TEXA || a.c == GX_CA_TEXA || a.d == GX_CA_TEXA;
+}
 
 ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   ZoneScoped;
@@ -230,29 +237,35 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   }
   for (int i = 0; i < config.tevStageCount; ++i) {
     const auto& stage = config.tevStages[i];
-    // Skip if not enabled
-    if (stage.indTexStage >= config.numIndStages) {
-      continue;
-    }
-    const bool usesIndStage = stage.indTexMtxId != GX_ITM_OFF || is_alpha_bump_channel(stage.channelId);
-    const bool usesTevTexCoord = stage.indTexMtxId != GX_ITM_OFF || stage.indTexWrapS != GX_ITW_OFF ||
+    const auto texCoord = resolve_tev_texcoord(config, stage.texCoordId);
+    const bool hasTexCoord = texCoord != GX_TEXCOORD_NULL;
+    const bool usesTexture = hasTexCoord && stage.texMapId != GX_TEXMAP_NULL && uses_tev_texture(stage);
+    const bool usesIndMatrix = hasTexCoord && stage.indTexMtxId != GX_ITM_OFF;
+    const bool usesTevTexCoord = usesIndMatrix || stage.indTexWrapS != GX_ITW_OFF ||
                                  stage.indTexWrapT != GX_ITW_OFF || stage.indTexAddPrev;
-    if (usesTevTexCoord && stage.texCoordId != GX_TEXCOORD_NULL) {
-      info.sampledTexCoords.set(stage.texCoordId);
+    if (hasTexCoord && stage.texMapId != GX_TEXMAP_NULL && (usesTexture || usesTevTexCoord)) {
+      info.sampledTexCoords.set(texCoord);
     }
-    if (usesTevTexCoord && stage.texMapId != GX_TEXMAP_NULL &&
-        (stage.indTexMtxId != GX_ITM_OFF || stage.indTexAddPrev)) {
+    if (usesTexture) {
       info.sampledTextures.set(stage.texMapId);
     }
-    if (!usesIndStage) {
+    // With no generated coordinates, TEV texture reads are black. An observed
+    // alpha bump can still use the indirect sample, at the origin.
+    if (stage.indTexStage >= config.numIndStages || (!usesIndMatrix && !uses_alpha_bump(stage))) {
       continue;
     }
     info.usedIndStages.set(stage.indTexStage);
     const auto& indStage = config.indStages[stage.indTexStage];
     info.sampledTextures.set(indStage.texMapId);
-    info.sampledTexCoords.set(indStage.texCoordId);
+    const auto indTexCoord = resolve_tev_texcoord(config, indStage.texCoordId);
+    if (indTexCoord != GX_TEXCOORD_NULL) {
+      info.sampledTexCoords.set(indTexCoord);
+    }
     info.sampledIndTextures.set(indStage.texMapId);
     // Track which indirect matrix is used
+    if (!usesIndMatrix) {
+      continue;
+    }
     if (stage.indTexMtxId >= GX_ITM_0 && stage.indTexMtxId <= GX_ITM_2) {
       info.usedIndTexMtxs.set(stage.indTexMtxId - GX_ITM_0);
     } else if (stage.indTexMtxId >= GX_ITM_S0 && stage.indTexMtxId <= GX_ITM_S2) {
@@ -331,7 +344,19 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
   if (info.usedIndTexMtxs.any()) {
     info.uniformSize += MaxIndTexMtxs * sizeof(Mat2x4<float>);
   }
+  // The slope field uses the last binding. Fall back to the original
+  // material whenever a TEV or indirect stage already needs that slot.
+  if (config.waterProfile && !info.sampledTextures[MaxTextures - 1] && !info.sampledIndTextures[MaxTextures - 1]) {
+    if (config.waterProfile == MP6_WATER_BAY) info.sampledTextures.set(2); // Island distance map.
+    if (config.waterProfile & GX2_WATER_BANK) info.sampledTextures.set(GX2_WATER_BANK_MAP);
+    info.waterFloats = GX2WaterFloatCount(config.waterProfile);
+    info.uniformSize += info.waterFloats * sizeof(float);
+  }
   info.uniformSize += info.sampledTextures.count() * sizeof(Vec4<float>);
+  if (config.motionVectors) {
+    info.motionVectors = true;
+    info.uniformSize += motion::uniform_size(info.compactMatrices);
+  }
   info.uniformSize = gfx::align_uniform(info.uniformSize);
   if (info.uniformSize > MaxUniformSize) {
     Log.fatal("Uniform size exceeds maximum: {} > {}", info.uniformSize, MaxUniformSize);
@@ -391,6 +416,7 @@ gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRa
     g_gxState.stateDirty = false;
     return {};
   }
+  buf.shadow(fifo::uniform_shadow(info.uniformSize));
 
   buf.append(vtxStart);
   buf.append<u32>(info.compactMatrices ? 0 : g_gxState.currentPnMtx);
@@ -421,12 +447,18 @@ gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRa
   } else {
     proj.m2 = proj.m2 + proj.m3;
   }
-  buf.append(proj);
+  // [MP6] Temporal upscalers: this frame's sub-pixel jitter.
+  Mat4x4<float> plainProj;
+  buf.append(motion::jitter_projection(proj, plainProj));
 
   // [MP6] Retained replay: name the uniform bytes each matrix lands in.
   const auto appendMtx = [&buf](u32 slot, bool normal) {
     if (fifo::g_retainRecording) fifo::retained_note_matrix(buf.offset(), slot, normal);
     buf.append(normal ? g_gxState.pnMtx[slot].nrm : g_gxState.pnMtx[slot].pos);
+  };
+  const auto appendTexMtx = [&buf](u32 slot) {
+    if (fifo::g_retainRecording) fifo::retained_note_texture_matrix(buf.offset(), slot);
+    buf.append(g_gxState.texMtxs[slot]);
   };
   if (info.compactMatrices) {
     const auto pnIndex = std::min<u32>(g_gxState.currentPnMtx, MaxPnMtx - 1);
@@ -436,7 +468,7 @@ gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRa
         if (i < MaxPnMtx) {
           appendMtx(i, false);
         } else {
-          buf.append(g_gxState.texMtxs[i - MaxPnMtx]);
+          appendTexMtx(i - MaxPnMtx);
         }
       }
     }
@@ -446,7 +478,7 @@ gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRa
       appendMtx(i, false);
     }
     for (int i = 0; i < MaxTexMtx; i++) {
-      buf.append(g_gxState.texMtxs[i]);
+      appendTexMtx(i);
     }
     for (u32 i = 0; i < MaxPnMtx; i++) {
       appendMtx(i, true);
@@ -523,6 +555,16 @@ gfx::Range build_uniform(const ShaderInfo& info, u32 vtxStart, const BindGroupRa
     const auto& tex = get_texture(static_cast<GXTexMapID>(i));
     // CHECK(tex, "unbound texture {}", i);
     buf.append(texture_size_bias(tex));
+  }
+  if (info.waterFloats) {
+    for (unsigned i = 0; i < info.waterFloats; ++i) {
+      const float value = g_gxState.water[i];
+      const bool clock = i == 15 && g_gxState.water[18] >= 0.f;
+      buf.append(clock ? fifo::water_phase(value, buf.offset()) : value);
+    }
+  }
+  if (info.motionVectors) {
+    motion::write_uniform(buf, plainProj, !info.compactMatrices);
   }
   g_gxState.stateDirty = false;
   return buf.finish();

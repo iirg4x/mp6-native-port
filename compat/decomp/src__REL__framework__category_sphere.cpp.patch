@@ -1,0 +1,20 @@
+--- a/src/REL/framework/category_sphere.cpp
++++ b/src/REL/framework/category_sphere.cpp
+@@ -9 +9 @@
+-RegisteredValue::RegisteredValue(long category)
++RegisteredValue::RegisteredValue(s32 category)
+@@ -26 +26 @@
+-RegisteredValue::RegisteredValue(const Sphere &sphere, long category)
++RegisteredValue::RegisteredValue(const Sphere &sphere, s32 category)
+@@ -37 +37 @@
+-RegisteredValue::RegisteredValue(const Point3d &point, long category)
++RegisteredValue::RegisteredValue(const Point3d &point, s32 category)
+@@ -80 +80 @@
+-void collectCategoryValues(std::vector<Sphere *> *out, long category)
++void collectCategoryValues(RelVector<Sphere *> *out, s32 category)
+@@ -89 +89 @@
+-void collectCategorySpheres(std::vector<Sphere *> *out, long category)
++void collectCategorySpheres(RelVector<Sphere *> *out, s32 category)
+@@ -111 +111 @@
+-void RegisteredValue::setPriority(unsigned long category)
++void RegisteredValue::setPriority(u32 category)

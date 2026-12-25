@@ -1,0 +1,8 @@
+--- a/include/REL/m655DLL/screen_sprite_work.h
++++ b/include/REL/m655DLL/screen_sprite_work.h
+@@ -25 +25 @@
+-    std::vector<signed char> captureBuffer;
++    RelVector<signed char> captureBuffer;
+@@ -31 +31 @@
+-    std::list<ScreenParticle> motions;
++    std::list<ScreenParticle, RelAllocator<ScreenParticle> > motions;

@@ -1,0 +1,9 @@
+--- a/include/REL/m623DLL/circle_renderer.h
++++ b/include/REL/m623DLL/circle_renderer.h
+@@ -20 +20,2 @@
+-    std::list<CircleEntry *> cameraOneRecords;
++    using Records = std::list<CircleEntry *, RelAllocator<CircleEntry *>>;
++    Records cameraOneRecords;
+@@ -22 +23 @@
+-    std::list<CircleEntry *> cameraTwoRecords;
++    Records cameraTwoRecords;

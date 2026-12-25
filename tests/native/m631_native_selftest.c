@@ -28,7 +28,7 @@ s16 GwMgNightF;
 /* This callback is not part of the shared header because it is actor-private. */
 void fn_1_A4FC(M631MotionPairNode *callback,
                M631MotionPairNode *context, f32 distance);
-void fn_1_A0(void);
+void ObjectSetup(void);
 
 /* Engine seams used by the selected setup function. */
 static HUPROCESS object_manager;
@@ -121,7 +121,7 @@ void Hu3DNoSyncSet(BOOL noSync) {
     no_sync_value = noSync;
 }
 
-void MgSeqCreate(MGSEQ_PARAM *parameter) {
+void fn_80070788(MGSEQ_PARAM *parameter) {
     assert(parameter == &lbl_1_data_0);
 }
 
@@ -320,7 +320,7 @@ static void test_job_pool(void) {
     int index;
 
     fn_1_B014();
-    assert(lbl_1_bss_1414.storage == &lbl_1_bss_14[0]);
+    assert(lbl_1_bss_1414.unk08 == &lbl_1_bss_14[0]);
     assert(lbl_1_bss_1414.freeHead == &lbl_1_bss_14[0]);
     assert(lbl_1_bss_1414.activeHead == NULL);
 
@@ -385,7 +385,7 @@ static void test_native_setup_allocations(void) {
     setup_count = 0;
     scene_init_calls = 0;
     no_sync_value = 0;
-    fn_1_A0();
+    ObjectSetup();
     assert(object_count == 5);
     assert(setup_count == 5);
     assert(scene_init_calls == 4);

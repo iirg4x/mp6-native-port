@@ -1,0 +1,135 @@
+--- a/src/REL/framework/thread.cpp
++++ b/src/REL/framework/thread.cpp
+@@ -50,2 +50,2 @@
+-void initializeThreadStack(unsigned long *storage, unsigned long count);
+-int checkThreadStack(unsigned long *begin, int mode);
++void initializeThreadStack(u32 *storage, u32 count);
++int checkThreadStack(u32 *begin, int mode);
+@@ -54,2 +53,0 @@
+-void *operator new[](unsigned long);
+-void operator delete[](void *);
+@@ -60,0 +59,29 @@
++// Each resume saves the active parent, so framework workers may nest inside HuPrc or one another.
++static CThread *activeThread;
++
++OSPriority CThread::currentPriority() {
++    return activeThread ? activeThread->thread.priority : 16;
++}
++
++void CThread::nativeEntry(void *context) {
++    CThread *owner = static_cast<CThread *>(context);
++    owner->entryFunction(owner->entryArgument);
++    owner->terminated = true;
++    // The fiber backend must never return from its entry function. The owner later destroys it.
++    for (;;) mp6_coro_switch(0);
++}
++
++void CThread::resume() {
++    if (terminated) return;
++    CThread *parent = activeThread;
++    activeThread = this;
++    mp6_coro_switch(coroutine);
++    activeThread = parent;
++}
++
++void CThread::suspend() {
++    activeThread == this ? (void)0 :
++        __msl_assertion_failed("activeThread == this", "thread.cpp", 0);
++    mp6_coro_switch(0);
++}
++
+@@ -63,1 +90,1 @@
+-                           unsigned long stackBytes, OSPriority schedulingPriority,
++                           u32 stackBytes, OSPriority schedulingPriority,
+@@ -65,1 +92,1 @@
+-    unsigned long stackWords = stackBytes / sizeof(unsigned long);
++    u32 stackWords = stackBytes / sizeof(u32);
+@@ -67,1 +94,1 @@
+-    unsigned long *stackStorage = new unsigned long[stackWords];
++    u32 *stackStorage = static_cast<u32 *>(mp6_rel_allocate(stackWords * sizeof(u32)));
+@@ -75,1 +102,1 @@
+-                           unsigned long stackBytes, OSPriority schedulingPriority,
++                           u32 stackBytes, OSPriority schedulingPriority,
+@@ -78,1 +105,1 @@
+-    unsigned long stackWords = stackBytes / sizeof(unsigned long);
++    u32 stackWords = stackBytes / sizeof(u32);
+@@ -80,1 +107,1 @@
+-    initialize(entryFunction, entryArgument, (unsigned long *)stackBuffer, stackWords,
++    initialize(entryFunction, entryArgument, (u32 *)stackBuffer, stackWords,
+@@ -86,1 +113,1 @@
+-                         unsigned long *stackStorage, unsigned long stackWords,
++                         u32 *stackStorage, u32 stackWords,
+@@ -91,1 +117,0 @@
+-    initializeThreadStack(stackStorage, stackWords);
+@@ -96,8 +122,10 @@
+-    bool threadCreated = OSCreateThread(&thread, entryFunction, entryArgument,
+-                                        stackStorage + stackWords,
+-                                        stackWords * sizeof(unsigned long), priority,
+-                                        threadFlags);
+-
+-    if (!threadCreated) {
+-        OSPanic(__FILE__, __LINE__, "OSCreateThread() failed.");
+-    }
++    thread.stackBase = reinterpret_cast<u8 *>(stackStorage + stackWords);
++    thread.stackEnd = stackStorage;
++    thread.priority = priority;
++    this->entryFunction = entryFunction;
++    this->entryArgument = entryArgument;
++    terminated = false;
++    // The shared native backend supplies the execution stack, as it does for HuPrc.
++    // Keep the original allocation above to preserve this module's game-heap budget.
++    coroutine = mp6_coro_create(nativeEntry, this, 0, 0);
++    (void)threadFlags;
+@@ -108,11 +136,6 @@
+-    if (!OSIsThreadTerminated(&thread)) {
+-        OSCancelThread(&thread);
+-    }
+-    if (threadStackDebugEnabled) {
+-        unsigned long totalStackBytes = thread.stackBase -
+-            reinterpret_cast<unsigned char *>(thread.stackEnd);
+-        unsigned long unusedStackBytes = stackUsage();
+-        printf("delete CThread@%p\nstack remain/total = 0x%08x/0x%08x (%f%%)\n", this,
+-               unusedStackBytes, totalStackBytes, 100.0 * unusedStackBytes / totalStackBytes);
+-    }
+-    delete[] storage;
++    activeThread != this ? (void)0 :
++        __msl_assertion_failed("activeThread != this", "thread.cpp", 0);
++    mp6_coro_destroy(coroutine);
++    coroutine = 0;
++    terminated = true;
++    mp6_rel_release(storage);
+@@ -130,14 +153,4 @@
+-unsigned long CThread::stackUsage() {
+-    unsigned long *stackStart = thread.stackEnd;
+-    if (checkThreadStack(stackStart, 1)) {
+-        OSPanic(__FILE__, __LINE__, "stack overflow\n");
+-    }
+-    unsigned long *stackWord = stackStart;
+-    unsigned long *stackEnd = reinterpret_cast<unsigned long *>(thread.stackBase);
+-    for (; stackWord < stackEnd; ++stackWord) {
+-        if (*stackWord != OS_THREAD_STACK_MAGIC) {
+-            break;
+-        }
+-    }
+-    return reinterpret_cast<unsigned char *>(stackWord) -
+-        reinterpret_cast<unsigned char *>(stackStart);
++u32 CThread::stackUsage() {
++    // The native backend owns an opaque execution stack. Do not claim that the unused
++    // console-sized bookkeeping buffer measures it; zero is a conservative diagnostic.
++    return 0;
+@@ -147,2 +160,2 @@
+-int checkThreadStack(unsigned long *stackBegin, int checkMode) {
+-    unsigned long *guardEnd = stackBegin + THREAD_STACK_GUARD_WORD_COUNT;
++int checkThreadStack(u32 *stackBegin, int checkMode) {
++    u32 *guardEnd = stackBegin + THREAD_STACK_GUARD_WORD_COUNT;
+@@ -168,8 +181,2 @@
+-void initializeThreadStack(unsigned long *stackStorage, unsigned long stackWordCount) {
+-    if (threadStackDebugEnabled) {
+-        unsigned long *stackEnd = stackStorage + stackWordCount;
+-        while (stackStorage != stackEnd) {
+-            *stackStorage++ = THREAD_STACK_DEBUG_BIT_PATTERN;
+-        }
+-    }
+-}
++void initializeThreadStack(u32 *stackStorage, u32 stackWordCount) {
++}

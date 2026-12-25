@@ -1,0 +1,4 @@
+--- a/include/REL/m655DLL/target_effect.h
++++ b/include/REL/m655DLL/target_effect.h
+@@ -19,0 +20 @@
++    MP6_REL_ALLOCATORS

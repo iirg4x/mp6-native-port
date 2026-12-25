@@ -1,0 +1,57 @@
+--- a/src/REL/m631Dll/game.c
++++ b/src/REL/m631Dll/game.c
+@@ -3 +3,2 @@
+-#include "REL/m631Dll/utilities.h"
++#include "mp6_m631_native.h"
++#include "game/audio.h"
+@@ -83 +84 @@
+-inline void fn_1_3704(M631AnimationNode *work, s32 positionIndex);
++void fn_1_3704(M631AnimationNode *work, s32 positionIndex);
+@@ -101,2 +102,2 @@
+-void fn_1_4F18(M631SceneListNode *callbackNode);
+-s32 fn_1_4F6C(M631SceneListNode *callbackNode);
++void fn_1_4F18(void *callbackData);
++s32 fn_1_4F6C(void *callbackData);
+@@ -163 +164 @@
+-    object->data = HuMemDirectMallocNum(HEAP_HEAP, 9148, 0x10000000);
++    object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M631SceneWork), 0x10000000);
+@@ -169 +170 @@
+-        object->data = HuMemDirectMallocNum(HEAP_HEAP, 356, 0x10000000);
++        object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M631ActorWork), 0x10000000);
+@@ -725,0 +727 @@
++    (void)obj;
+@@ -1185 +1187,6 @@
+-               M631MotionPairNode *context, f32 value) { }
++               M631MotionPairNode *context, f32 value)
++{
++    (void)callback;
++    (void)context;
++    (void)value;
++}
+@@ -1517 +1524 @@
+-inline void fn_1_3704(M631AnimationNode *work, s32 positionIndex)
++void fn_1_3704(M631AnimationNode *work, s32 positionIndex)
+@@ -1969,2 +1976,2 @@
+-                  (void (*)(void *))fn_1_4F18,
+-                            (s32 (*)(void *))fn_1_4F6C,
++                  fn_1_4F18,
++                            fn_1_4F6C,
+@@ -1994,3 +2001,3 @@
+-void fn_1_4F18(M631SceneListNode *callbackNode)
+-{
+-    M631SceneListNode *node = callbackNode;
++void fn_1_4F18(void *callbackData)
++{
++    M631SceneListNode *node = (M631SceneListNode *)callbackData;
+@@ -2004 +2011 @@
+-s32 fn_1_4F6C(M631SceneListNode *callbackNode) {
++s32 fn_1_4F6C(void *callbackData) {
+@@ -2007 +2014 @@
+-    node = callbackNode;
++    node = (M631SceneListNode *)callbackData;
+@@ -2017 +2024,4 @@
+-               M631MotionPairNode *context, f32 value) { }
++               M631MotionPairNode *context, f32 value)
++{
++    (void)callback; (void)context; (void)value;
++}

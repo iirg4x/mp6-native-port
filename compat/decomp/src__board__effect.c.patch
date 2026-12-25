@@ -1,0 +1,350 @@
+--- a/src/board/effect.c
++++ b/src/board/effect.c
+@@ -14,0 +15,2 @@
++#include "mp6_widescreen.h" /* widescreen support -- FadeDraw below */
++
+@@ -28,0 +31,18 @@
++// Grow once when an effect opts into sorted colors, never in the draw loop.
++static void ParticleSortReserve(int count)
++{
++    PARTICLECOLORSORT *buffer;
++    if (count <= tempColorNum) {
++        return;
++    }
++    buffer = HuMemDirectMallocNum(HEAP_HEAP, count * sizeof(*buffer), 0x10000000);
++    if (!buffer) {
++        return;
++    }
++    if (tempColorBuf) {
++        HuMemDirectFree(tempColorBuf);
++    }
++    tempColorBuf = buffer;
++    tempColorNum = count;
++}
++
+@@ -34,2 +54 @@
+-    tempColorBuf = HuMemDirectMallocNum(HEAP_HEAP, MB_EFFECT_COLOR_BUFFER_BYTES, 0x10000000);
+-    tempColorNum = 0;
++    ParticleSortReserve(MB_EFFECT_COLOR_BUFFER_BYTES / sizeof(*tempColorBuf));
+@@ -43,0 +63 @@
++        tempColorNum = 0;
+@@ -48,2 +68,20 @@
+-    unsigned killF : 1; // Fade task should remove itself on its next update.
+-    unsigned pauseF : 1; // Fade reached its target alpha and stopped changing.
++    /* HOST ABI -- bit-field storage unit, not a behaviour change.
++     *
++     * This struct is never allocated: FadeOMExec and friends reach it
++     * through omObjGetWork(obj, FADEEFFWORK), which game/object.h defines
++     * as a plain cast onto OMOBJ's inline `u32 work[4]` -- 16 bytes, with
++     * `void *data` as the very next member.  Declared `unsigned`, the two
++     * flags claim a whole 4-byte unit under this compiler and push `alpha`
++     * to offset 4, which makes the struct 20 bytes: `speed` then lands ON
++     * obj->data.  omDelObjEx frees obj->data when it tears the object
++     * down, so closing the board pause menu handed the allocator the bit
++     * pattern of a float -- "misaligned address 0xc0aaaa83 for type
++     * 'MEMORY_BLOCK'", 0xc0aaaa83 being -5.3333f, the fade's own speed.
++     *
++     * `u8` puts the flags in a 1-byte unit, `alpha` back at offset 1, and
++     * the struct back to exactly 16 bytes -- which is the size the
++     * recovered source was written against, since anything larger would
++     * have corrupted obj->data on real hardware too.  The assert below
++     * makes the constraint explicit instead of implicit. */
++    u8 killF : 1; // Fade task should remove itself on its next update.
++    u8 pauseF : 1; // Fade reached its target alpha and stopped changing.
+@@ -56,0 +95,7 @@
++
++/* omObjGetWork() aliases FADEEFFWORK onto OMOBJ::work[4] and OMOBJ::data
++ * sits immediately after it, so overflowing work[] silently turns a
++ * member write into a corrupted heap pointer.  Fail the build instead. */
++_Static_assert(sizeof(FADEEFFWORK) <= sizeof(((OMOBJ *)0)->work),
++               "FADEEFFWORK overflows OMOBJ::work[4] -- omObjGetWork aliases "
++               "it there and the next member is the pointer omDelObjEx frees");
+@@ -183 +228,13 @@
+-	x2 = HU_FB_WIDTH;
++	/* FadeDraw is the board's own full-screen colour fade (the flash/
++	 * blackout the board throws up over everything). x2 is the ONLY place
++	 * its width enters: the MTXOrtho right edge, the viewport, the scissor
++	 * and all four quad corners below are every one of them derived from
++	 * it, so widening this single local widens the whole effect coherently.
++	 * Left at HU_FB_WIDTH the fade covered exactly the native 640 of a
++	 * wider frame and the sides showed the unfaded scene straight through
++	 * -- one of the two board pause/overlay leftovers the widescreen work flagged as
++	 * NOT FIXED. HU_FB_WIDTH (640, byte-identical) when widescreen is
++	 * disabled; GXPosition2u16's u16 range comfortably holds any width
++	 * mp6_widescreen_render_width() can return (it is clamped to the GPU's
++	 * own max 2D texture dimension). */
++	x2 = (float)mp6_widescreen_render_width();
+@@ -237 +293,0 @@
+-    CONFETTIEFFDATA *data; // Per-piece position, motion, rotation and lifetime.
+@@ -238,0 +295,4 @@
++/* The particle array belongs to obj->data. A native pointer here would
++ * extend past the four inline words and alias that same field on 64-bit. */
++_Static_assert(sizeof(CONFETTIEFFWORK) <= sizeof(((OMOBJ *)0)->work),
++               "confetti state must fit the inline object storage");
+@@ -266 +326 @@
+-    work->data =
++    obj->data =
+@@ -275 +335 @@
+-    for(data=work->data, i=0; i<work->maxCnt; i++, data++) {
++    for(data=obj->data, i=0; i<work->maxCnt; i++, data++) {
+@@ -299 +359 @@
+-    for(data=work->data, i=0; i<work->maxCnt; i++, data++) {
++    for(data=confettiOMObj->data, i=0; i<work->maxCnt; i++, data++) {
+@@ -313 +373 @@
+-        HuMemDirectFree(work->data);
++        /* omDelObjEx releases the particle array. */
+@@ -339 +399 @@
+-        for(data=work->data, i=0; i<work->maxCnt; i++, data++) {
++        for(data=obj->data, i=0; i<work->maxCnt; i++, data++) {
+@@ -374 +434 @@
+-    for(data=work->data, i=0; i<work->maxCnt; i++, data++) {
++    for(data=obj->data, i=0; i<work->maxCnt; i++, data++) {
+@@ -426 +486 @@
+-        for(data=work->data, i=0; i<work->maxCnt; i++, data++) {
++        for(data=confettiOMObj->data, i=0; i<work->maxCnt; i++, data++) {
+@@ -453,0 +514,66 @@
++
++/* Tells the port's GXSetArray bridge the real byte sizes of the three
++ * indexed vertex arrays ParticleDraw() binds, exactly as
++ * game/hsfanim.c's own mp6ParticleArraysRegister() already does for the
++ * GAME-level particle system (Hu3DParticleCreate) and as
++ * src/hsf/hsf_load_native.c does for every HSF model buffer.
++ *
++ * WHY THIS IS NEEDED HERE TOO. ParticleDraw() re-binds all three arrays
++ * every frame and then draws with GXCallDisplayList(particleP->dl, ...)
++ * -- the display list mbParticleCreate() recorded ONCE, at create time.
++ * There is no immediate-mode GXBegin after those binds, and the
++ * bridge's learned-size fallback (src/gx/aurora_bridge.c section 1)
++ * only ever grows an array's registered size from the nverts of the next
++ * immediate-mode GXBegin. So for these three arrays the fallback learns
++ * nothing of this draw: they upload 0 bytes (or, worse, whatever
++ * nverts*stride some unrelated later draw happens to contribute), and
++ * the display list's GX_INDEX16 fetches read out of range. Measured
++ * symptom on the retail W01 Party route, at the turn-order dice blocks
++ * (build/framedump_dice_scout, presented frame at tick 7125): the
++ * dice-appear effect renders as a large hard-edged dark quad with
++ * dashed orange/blue stripes plus long thin streaks instead of the
++ * intended sparkle sprites. game/hsfanim.c's patch describes the
++ * identical failure in the same words ("sparkle quads drew as garbage
++ * streaks or nothing at all"); board/effect.c is the same code shape and
++ * was simply never given the same registration.
++ *
++ * The upload windows match ParticleDraw()'s own binds exactly:
++ *   GX_VA_POS  particleP->vertex, stride sizeof(HuVecF), indices
++ *              0..num*4-1 -> num*4*sizeof(HuVecF) (the whole allocation);
++ *   GX_VA_TEX0 particleP->st, stride sizeof(HuVec2f), indices 0..num*4-1
++ *              -> num*4*sizeof(HuVec2f) (the whole allocation);
++ *   GX_VA_CLR0 either particleP->color (stride sizeof(GXColor), indices
++ *              0..num-1 -> the whole allocation) when mbParticleColorCreate
++ *              has run, or &particleP->data->color (stride
++ *              sizeof(MBPARTICLEDATA), indices 0..num-1 ->
++ *              (num-1)*stride + sizeof(GXColor), i.e. exactly the tail of
++ *              data[]'s allocation from that member, never past its end).
++ * Both CLR0 candidates are registered when they exist, since which one
++ * ParticleDraw() binds is decided per frame by particleP->colorF.
++ * Registering a reused heap address updates the entry in place, so a
++ * killed-and-recreated particle model stays correct. Diagnostic-free and
++ * behaviour-identical on real hardware, which needs no sizes at all. */
++#include "mp6_gxarray_registry.h"
++static void mp6ParticleArraysRegister(MBPARTICLE *particleP)
++{
++    if (particleP == NULL || particleP->num <= 0) {
++        return; /* no drawable quads; (num-1) below would underflow */
++    }
++    if (particleP->vertex) {
++        mp6_gxarray_register(particleP->vertex,
++            (uint32_t)particleP->num * 4u * (uint32_t)sizeof(HuVecF));
++    }
++    if (particleP->st) {
++        mp6_gxarray_register(particleP->st,
++            (uint32_t)particleP->num * 4u * (uint32_t)sizeof(HuVec2f));
++    }
++    if (particleP->data) {
++        mp6_gxarray_register(&particleP->data->color,
++            ((uint32_t)particleP->num - 1u) * (uint32_t)sizeof(MBPARTICLEDATA)
++                + (uint32_t)sizeof(GXColor));
++    }
++    if (particleP->color) {
++        mp6_gxarray_register(particleP->color,
++            (uint32_t)particleP->num * (uint32_t)sizeof(GXColor));
++    }
++}
+@@ -544,0 +671,20 @@
++    /* Closes mbParticleCreate's own GXBegin(GX_QUADS, maxCnt*4) fourteen
++     * lines up; anchors to the closing brace of that GXBegin's quad-index
++     * loop, the last statement inside the GXBeginDisplayList/
++     * GXEndDisplayList bracket that ends just below.
++     *
++     * A no-op on real hardware: GXEnd is an empty inline
++     * (include/dolphin/gx/GXVert.h) and the GX FIFO parser ends a
++     * primitive purely by vertex count, so retail source omits it
++     * wherever the declared count was streamed exactly -- as it is here.
++     * Aurora instead byte-accounts each primitive at the GXEnd call, and
++     * its display-list recording buffer is tracked separately from the
++     * immediate-mode buffer that accounting reads (src/gx/
++     * aurora_bridge.c section 5). A primitive left open inside a
++     * display-list bracket is therefore measured against whatever
++     * unrelated immediate-mode traffic runs until the next GXBegin
++     * auto-closes it -- garbage bytes, and the CHECK fires at an innocent
++     * later call site. Same fix and same reason as
++     * compat/decomp/src__game__hsfdraw.c.patch's explicit GXEnd() after
++     * each of MDFaceDraw's three vertex loops. */
++    GXEnd();
+@@ -545,0 +692,3 @@
++    /* See mp6ParticleArraysRegister above -- without this the display
++     * list recorded just now fetches from zero-length uploads. */
++    mp6ParticleArraysRegister(particleP);
+@@ -563,0 +713 @@
++    ParticleSortReserve(particleP->num);
+@@ -568,0 +719,3 @@
++    /* The per-particle colour array only exists from here on, and it is
++     * what ParticleDraw() binds for GX_VA_CLR0 once colorF is set. */
++    mp6ParticleArraysRegister(particleP);
+@@ -582,6 +735,2 @@
+-    // Each partition stack holds 32 s32 bounds: 128 bytes, with 4-byte alignment.
+-    static s32 effColorNum[32];
+-    static s32 effColorNo[32];
+-    // Pending partition bounds use parallel stacks, with stackSize measured in bytes.
+-    char *leftStack = (char *)effColorNum;
+-    char *rightStack = (char *)effColorNo;
++    static s32 leftStack[32];
++    static s32 rightStack[32];
+@@ -599,0 +749,3 @@
++    if (count < 2) {
++        return;
++    }
+@@ -608,3 +760,3 @@
+-            stackSize -= sizeof(s32);
+-            left = *(s32 *)(leftStack + stackSize);
+-            right = *(s32 *)(rightStack + stackSize);
++            --stackSize;
++            left = leftStack[stackSize];
++            right = rightStack[stackSize];
+@@ -622 +774 @@
+-            i += ((u32)scanLeft - (u32)scanStart) / sizeof(*scanLeft);
++            i += scanLeft - scanStart;
+@@ -627 +779 @@
+-            j -= ((u32)scanStart - (u32)scanRight) / sizeof(*scanRight);
++            j -= scanStart - scanRight;
+@@ -642,3 +794,3 @@
+-                *(s32 *)(leftStack + stackSize) = left;
+-                *(s32 *)(rightStack + stackSize) = i - 1;
+-                stackSize += sizeof(s32);
++                leftStack[stackSize] = left;
++                rightStack[stackSize] = i - 1;
++                ++stackSize;
+@@ -649,3 +801,3 @@
+-                *(s32 *)(leftStack + stackSize) = j + 1;
+-                *(s32 *)(rightStack + stackSize) = right;
+-                stackSize += sizeof(s32);
++                leftStack[stackSize] = j + 1;
++                rightStack[stackSize] = right;
++                ++stackSize;
+@@ -656,20 +808,6 @@
+-    {
+-        s32 insertKey;
+-        int i;
+-        int j;
+-        PARTICLECOLORSORT *insertP;
+-        PARTICLECOLORSORT *moveP;
+-        u32 insertIndex;
+-        for (i = 1, insertP = &color[1]; i < count; i++, insertP++) {
+-            insertKey = insertP->key;
+-            insertIndex = insertP->index;
+-            j = i - 1;
+-            moveP = insertP - 1;
+-            while (j >= 0 && color[j].key > insertKey) {
+-                ParticleSortEntryCopy(moveP + 1, moveP);
+-                j--;
+-                moveP--;
+-            }
+-            moveP[1].key = insertKey;
+-            moveP[1].index = insertIndex;
+-        }
++    for (i = 1; i < count; ++i) {
++        const PARTICLECOLORSORT entry = color[i];
++        for (j = i; j > 0 && color[j - 1].key > entry.key; --j) {
++            ParticleSortEntryCopy(&color[j], &color[j - 1]);
++        }
++        color[j] = entry;
+@@ -683,32 +821,13 @@
+-    float scalePair[2];
+-    float translation[4];
+-    register const float *scalePairPtr = scalePair;
+-    register const float *translationPtr = translation;
+-    register float posXY, posZX, posYZ, scaleXY, v0, v1, v2;
+-    translation[0] = translation[3] = pos->x;
+-    translation[1] = pos->y;
+-    translation[2] = pos->z;
+-    scalePair[0] = scalePair[1] = scale;
+-    asm {
+-        psq_l scaleXY, 0(scalePairPtr), 0, 0
+-        psq_l posXY, 0(translationPtr), 0, 0
+-        psq_l posZX, 8(translationPtr), 0, 0
+-        psq_l posYZ, 4(translationPtr), 0, 0
+-        psq_l v0, 0(src), 0, 0
+-        psq_l v1, 8(src), 0, 0
+-        psq_l v2, 16(src), 0, 0
+-        ps_madd v0, v0, scaleXY, posXY
+-        ps_madd v1, v1, scaleXY, posZX
+-        ps_madd v2, v2, scaleXY, posYZ
+-        psq_st v0, 0(dst), 0, 0
+-        psq_st v1, 8(dst), 0, 0
+-        psq_st v2, 16(dst), 0, 0
+-        psq_l v0, 24(src), 0, 0
+-        psq_l v1, 32(src), 0, 0
+-        psq_l v2, 40(src), 0, 0
+-        ps_madd v0, v0, scaleXY, posXY
+-        ps_madd v1, v1, scaleXY, posZX
+-        ps_madd v2, v2, scaleXY, posYZ
+-        psq_st v0, 24(dst), 0, 0
+-        psq_st v1, 32(dst), 0, 0
+-        psq_st v2, 40(dst), 0, 0
++    const Vec translation = *pos;
++    int pair;
++    /* Paired-single madd rounds once; preserve its fused arithmetic. Each
++     * source pair is loaded before its stores, including in-place updates. */
++    for (pair = 0; pair < 4; pair += 2) {
++        const Vec a = src[pair];
++        const Vec b = src[pair + 1];
++        dst[pair].x = fmaf(a.x, scale, translation.x);
++        dst[pair].y = fmaf(a.y, scale, translation.y);
++        dst[pair].z = fmaf(a.z, scale, translation.z);
++        dst[pair + 1].x = fmaf(b.x, scale, translation.x);
++        dst[pair + 1].y = fmaf(b.y, scale, translation.y);
++        dst[pair + 1].z = fmaf(b.z, scale, translation.z);
+@@ -721,8 +840,9 @@
+-    asm {
+-        psq_l fp0, 0(zero), 0, 0
+-        psq_st fp0, 0(dst), 0, 0
+-        psq_st fp0, 8(dst), 0, 0
+-        psq_st fp0, 16(dst), 0, 0
+-        psq_st fp0, 24(dst), 0, 0
+-        psq_st fp0, 32(dst), 0, 0
+-        psq_st fp0, 40(dst), 0, 0
++    const HuVec2f value = *zero;
++    int pair;
++    for (pair = 0; pair < 4; pair += 2) {
++        dst[pair].x = value.x;
++        dst[pair].y = value.y;
++        dst[pair].z = value.x;
++        dst[pair + 1].x = value.y;
++        dst[pair + 1].y = value.x;
++        dst[pair + 1].z = value.y;
+@@ -735,10 +855,3 @@
+-    asm {
+-        psq_l fp0, 0(src), 0, 0
+-        psq_l fp1, 8(src), 0, 0
+-        psq_l fp2, 16(src), 0, 0
+-        psq_l fp3, 24(src), 0, 0
+-        psq_st fp0, 0(dst), 0, 0
+-        psq_st fp1, 8(dst), 0, 0
+-        psq_st fp2, 16(dst), 0, 0
+-        psq_st fp3, 24(dst), 0, 0
+-    }
++    const HuVec2f values[4] = {src[0], src[1], src[2], src[3]};
++    int i;
++    for (i = 0; i < 4; ++i) dst[i] = values[i];
+@@ -806 +919 @@
+-    if (particleP->colorF && particleP->color) {
++    if (particleP->colorF && particleP->color && particleP->num <= tempColorNum) {

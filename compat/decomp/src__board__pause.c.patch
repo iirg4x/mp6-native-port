@@ -1,0 +1,19 @@
+--- a/src/board/pause.c
++++ b/src/board/pause.c
+@@ -4,0 +5 @@
++#include "game/board/object.h"
+@@ -15,2 +16,3 @@
+-#include "game/board/window.h"
+-
++#include "mp6_board.h"
++
++#include "mp6_widescreen.h" /* widescreen support */
+@@ -789 +790,0 @@
+-        mesA = (u32)" ";
+@@ -800,2 +801,4 @@
+-        }
+-        mbWinInsertMesSet(work->mgWin[i & 1], mesA, insertMesTbl2[i]);
++            mbWinInsertMesSet(work->mgWin[i & 1], mesA, insertMesTbl2[i]);
++        } else {
++            mp6_board_window_insert_text(work->mgWin[i & 1], " ", insertMesTbl2[i]);
++        }

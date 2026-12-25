@@ -1,0 +1,9 @@
+--- a/include/REL/m622DLL/texture_capture_owner.h
++++ b/include/REL/m622DLL/texture_capture_owner.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS
+@@ -16,2 +17,2 @@
+-    std::vector<signed char> firstBuffer;
+-    std::vector<signed char> secondBuffer;
++    RelVector<signed char> firstBuffer;
++    RelVector<signed char> secondBuffer;

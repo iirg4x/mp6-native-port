@@ -1,98 +1,25 @@
-/* MP6 native port -- native HSF (3D scene) deserializer.
- * See include/mp6_hsf_native.h for the architecture summary and the
- * contract this module implements.
+/* Native HSF (3D model) deserializer (contract in include/mp6_hsf_native.h).
  *
- * ==========================================================================
- * FILE FORMAT DERIVATION
- * ==========================================================================
- * Every FHDR_ and F<TYPE>_ byte offset constant below is the ORIGINAL 32-bit MWCC/PPC
- * EABI layout of the matching HSF_* struct in game/hsfformat.h -- hand
- * derived under natural-alignment rules (this project's own configure.py
- * confirms `-enum int`, and there are no `#pragma pack`s or bitfields
- * anywhere in this format, so "natural alignment, C field order preserved,
- * struct size rounded up to its own max member alignment" fully determines
- * every offset) and cross-validated three independent ways:
- *   1. Two of the format's own field NAMES self-report their byte offset in
- *      hex (`HSF_MATERIAL.unk18`/`.unk20`/`.unk2C`, `HSF_ATTRIBUTE.unk8`/
- *      `.unk10`/`.unk18`/`.unk20`/`.unk24`/`.unk38`/`.unk6C`, `HSF_MESH.
- *      unk121`, `HSF_LIGHT.unk2C`) -- every single one lines up EXACTLY
- *      with this derivation once the enclosing struct's own base offset
- *      (0 for HSF_MATERIAL/HSF_ATTRIBUTE; +16 for HSF_MESH/HSF_LIGHT/
- *      HSF_CAMERA, since those unkNN names were assigned relative to the
- *      OUTER HSF_OBJECT, which has a 16-byte name/type/constData/flags
- *      header before the mesh/camera/light union begins) is added back in.
- *   2. The compiled disassembly (external_refs/repos/marioparty6/build/
- *      GP6E01/asm/game/hsfload.s) uses `mulli rX, rY, 0x144` for HSF_OBJECT
- *      array indexing and `mulli rX, rY, 0x84` for HSF_ATTRIBUTE -- both
- *      EXACTLY match this derivation's own computed sizeof (324, 132).
- *   3. Real, decoded bytes from the actual disc's data/title.bin (entries
- *      0x13/0x14/0x15 -- TITLE_HSF_PARTY/STAR/SIX, extracted+zlib-inflated
- *      per game/data.c's GetFileInfo/game/decode.c's HuDecodeZlib) were
- *      inspected field-by-field: every section's real `ofs` exactly equals
- *      the previous section's `ofs + num*sizeof(...)` per this derivation,
- *      and every field's real decoded value (a "HSFV037" magic, plausible
- *      floats/colors/flags/a real "I8title_gokou_e" bitmap name at the
- *      exact string-table offset this derivation predicts) confirms both
- *      the struct layouts AND the section/pool addressing scheme below.
+ * FHDR_ and F<TYPE>_ offsets are the original 32-bit PPC layout of the
+ * game/hsfformat.h structs (natural alignment, no packing), checked against the
+ * unkNN field names, the disassembly's array strides (HSF_OBJECT 0x144,
+ * HSF_ATTRIBUTE 0x84) and decoded disc files.
  *
- * Struct-level notes worth keeping in mind while reading the code:
- *   - HSF_HEADER has 21 fixed {s32 ofs; s32 num;} section descriptors
- *     after an 8-byte magic (176 bytes total) -- no pointers, no
- *     endianness-vs-pointer-width ambiguity at all, the simplest part of
- *     the format.
- *   - Per-section arrays are NOT necessarily contiguous with each other in
- *     the file (a zero-count section's own `ofs` is meaningless leftover
- *     "current write cursor" and must never be dereferenced) -- but each
- *     section IS internally self-describing: every offset your own code
- *     needs (a buffer's data pool offset, a face group's per-entry offset,
- *     a symbol-pool index) is stored explicitly in the file, so this
- *     loader never needs to infer padding/alignment itself, only follow
- *     the offsets exactly as game/hsfload.c's own pointer arithmetic does.
- *   - The "symbol pool" (head.symbol section) is a flat array of raw u32
- *     indices -- HSF_MESH.child/.shape/.cluster fields (declared as
- *     pointer types, but really just small integers on disk) are each an
- *     INDEX into this pool, scaled by 4, not a byte offset; the pool
- *     itself then holds `childNum`/`shapeNum`/`clusterNum` further raw
- *     indices (into the object/vertex/cluster arrays respectively) at that
- *     position. See SymAt()/its 3 call sites.
- *   - HSF_OBJECT's own `mesh`/`camera`/`light` union is sized to fit the
- *     largest variant (HSF_MESH, 308 bytes) regardless of an object's
- *     actual `type` -- every object in the file occupies a full 324-byte
- *     slot (16-byte header + 308-byte union), confirmed by the disassembly
- *     stride above.
- *   - HSF_MESH.normal->data's ELEMENT format (packed HSF_S8VEC, 3 signed
- *     bytes/normal, vs. full HuVecF, 12-byte float triples) is decided by
- *     whether the WHOLE MODEL has any cenv (skinning) data at all, per
- *     game/hsfdraw.c's own vertex-format selection (confirmed by direct
- *     source review) -- NOT a fixed format. The file itself stores normals
- *     in whichever encoding matches that choice, so this deserializer reads
- *     each model's normals at the matching stride (float for a cenv model,
- *     packed bytes otherwise) rather than assuming one fixed layout -- see
- *     LoadNormalArrays().
- * ==========================================================================
+ *   - The header is 21 {ofs, num} section descriptors after an 8-byte magic. A
+ *     zero-count section's ofs is meaningless; everything else is addressed by
+ *     explicit file offsets, exactly as game/hsfload.c follows them.
+ *   - HSF_MESH.child/.shape/.cluster are indices into the symbol pool (a u32
+ *     array), whose entries index the object/vertex/cluster arrays (SymAt).
+ *   - Every object occupies a full 324-byte slot (16-byte header + the
+ *     308-byte mesh/camera/light union).
+ *   - Normals are packed S8 vectors, or floats when the model has cenv
+ *     (skinning) data, matching hsfdraw's vertex format (LoadNormalArrays).
  *
- * Every HSF section is deserialized for real; none are stub-tolerated:
- *   - `motion` (object/material/attribute keyframe animation -- camera
- *     moves, storybook page-turns, model motion in the opening) is built by
- *     LoadMotion() below; see that function's own header comment for the
- *     full struct-layout writeup and the automatic-activation mechanism
- *     (Hu3DModelCreate -> Hu3DMotionModelCreate -> Hu3DMotionExec ->
- *     mesh.curr) it plugs into.
- *   - cenv/cluster/shape/skeleton/part/matrix (skeletal-envelope skinning
- *     and vertex-morph deformation) are built by LoadCenv()/LoadClusters()/
- *     LoadShapes()/LoadSkeleton()/LoadParts()/LoadMatrix() below.
- *   - `mapAttr` is built by LoadMapAttr(). Worth recording since it
- *     contradicts a natural guess: mapAttr is NOT a rendering/material
- *     construct (game/hsfdraw.c never reads it) -- it's the game BOARD's
- *     own wall/floor collision grid, read only by game/mapspace.c. None of
- *     the models this port currently loads (opening cutscene + title
- *     screen) are board models, so mapAttrNum is 0 for all of them in
- *     practice; this is still real, faithful code for whichever model
- *     eventually loads an actual board HSF.
- * ==========================================================================
- */
+ * Every section is built: motion (LoadMotion), cenv/cluster/shape/skeleton/
+ * part/matrix, and mapAttr, which is the board's collision grid
+ * (game/mapspace.c), not a material. */
 #include "game/hsfformat.h"
-#include "mp6_load_trace.h"
+#include "mp6_diag.h"
 #include "host.h" /* mp6_host_monotonic_ns, MP6_HSF_PROFILE */
 #include "mp6_name_index.h"
 #include "game/memory.h"
@@ -113,17 +40,8 @@
 /* Debug switches, read once: getenv scans the whole environment under a
  * lock, and the loader asked per material, buffer and track (thousands of
  * times at a board start). */
-static int mp6_hsf_env_flag(int *cache, const char *name)
-{
-    if (*cache < 0) *cache = getenv(name) != NULL;
-    return *cache;
-}
-static int g_hsfMatTrace = -1, g_hsfDlDump = -1, g_hsfVerbose = -1;
-#define MP6_HSF_MAT_TRACE_ON() mp6_hsf_env_flag(&g_hsfMatTrace, "MP6_HSF_MAT_TRACE")
-/* The per-model census lines (loaded counts, deform sections, shape meshes):
- * three flushed log lines per model cost about as much as converting it. */
-#define MP6_HSF_VERBOSE_ON() mp6_hsf_env_flag(&g_hsfVerbose, "MP6_HSF_VERBOSE")
-#define MP6_DL_DUMP_ON() mp6_hsf_env_flag(&g_hsfDlDump, "MP6_DL_DUMP")
+#define MP6_HSF_VERBOSE_ON() 0
+#define MP6_DL_DUMP_ON() 0
 
 /* ==========================================================================
  * Section header (HSF_HEADER, file-original layout: magic[8] + 21x
@@ -365,20 +283,10 @@ typedef struct { u8 magic[8]; FSection sec[FSEC_COUNT]; } FHeader;
 #define FSHP_VERTEX  8
 #define FSHP_SIZE    12
 
-/* HSF_MAPATTR (file) -- 24 bytes. NOT a rendering/material construct --
- * confirmed by direct grep across every game C source: only game/mapspace.c
- * ever reads hsf->mapAttr (MapWall/MapWallCheck/MapPos, the game BOARD's
- * own wall/floor collision system: "does this X/Z position fall inside this
- * mapAttr's bounding box, and if so, walk its packed polygon list"),
- * game/hsfdraw.c never references it at all. Matches game/hsfload.c's
- * MapAttrLoad() exactly: minX/minZ/maxX/maxZ (float bounding box) + a
- * `data` field that -- like HSF_PART.vertex -- is a plain u16-ELEMENT index
- * (no symbol-pool indirection: MapAttrLoad's own `&data[(u32)mapAttrFile->
- * data]` casts the in-place field straight to an index) into a shared u16
- * pool sitting right after all the mapAttr headers; `dataLen` is a real,
- * consumed field (MapWallCheck's own `for(...; var_r30 < arg2->dataLen;)`
- * loop bound over the packed polygon list), unlike HSF_MATRIX's placeholder
- * palette bytes -- both are read here, not left as native-only bookkeeping. */
+/* HSF_MAPATTR, 24 bytes: the board's wall/floor collision grid, read only by
+ * game/mapspace.c. A float bounding box plus `data`, a u16-element index into
+ * the shared polygon pool after the headers, and dataLen (MapWallCheck's loop
+ * bound). */
 #define FMAPATTR_MINX     0
 #define FMAPATTR_MINZ     4
 #define FMAPATTR_MAXX     8
@@ -500,15 +408,9 @@ static void ReadHeader(const u8 *base, FHeader *h)
     }
 }
 
-/* ==========================================================================
- * Load context -- carries the file base + parsed header + every
- * already-built native array, so later sections (object/attribute/bitmap)
- * can resolve cross-section index references (SearchXxxPtr equivalents)
- * against real, already-converted native pointers instead of raw file
- * offsets. Mirrors game/hsfload.c's own static globals (Model, vtxtop,
- * ClusterTop, ...) but as one explicit struct instead of file-scope
- * statics.
- * ========================================================================== */
+/* Load context: the file, its header and every native array built so far, so
+ * later sections resolve cross-references to native pointers (hsfload.c's
+ * Model/vtxtop/ClusterTop globals as one struct). */
 typedef struct {
     const u8 *base;
     size_t fileSize; /* exact validated logical length, excluding allocator padding */
@@ -546,36 +448,13 @@ typedef struct {
 
     BOOL normalIsFloat;   /* see LoadNormalArrays()'s own comment */
 
-    /* Tag for every HEAP_MODEL sub-allocation the LoadXxx helpers below
-     * make -- (u32)hsf, i.e. the SAME value game/hsfman.c's
-     * Hu3DModelCreate independently computes as modelP->mallocNo right
-     * after this loader returns (`modelP->mallocNo = (u32)modelP->hsf`).
-     * Set ONCE in MP6_LoadHSFNative, right after allocating the outer hsf
-     * struct (before any sub-allocation happens so the tag is already
-     * known), and passed to HuMemDirectMallocNum -- an untagged
-     * HuMemDirectMalloc sub-allocation defaults to -256 (game/memory.c's
-     * HuMemMemoryAlloc), which Hu3DModelKill's own, unmodified decomp
-     * bulk-free (`HuMemDirectFreeNum(HEAP_MODEL, modelP->mallocNo)`) would
-     * never match, leaking it permanently. The OUTER hsf struct itself is
-     * NOT tagged this way -- Hu3DModelKill frees it via a separate, plain
-     * `HuMemDirectFree(modelP->hsf)` call (game/hsfman.c), matching how
-     * this function's own two HSF_DATA allocations stay plain
-     * HuMemDirectMalloc. */
+    /* Tag for every HEAP_MODEL sub-allocation: (u32)hsf, the value Hu3DModelCreate
+         * later uses as modelP->mallocNo, so Hu3DModelKill's bulk free reclaims them
+         * (an untagged allocation defaults to -256 and leaks). Set before the first
+         * sub-allocation. The outer HSF_DATA is freed separately and stays
+         * untagged. */
     u32 mallocTag;
 
-    /* Total face corner indices clamped into buffer range by
-     * SanitizeMeshFaceCorners (see that function's own comment) -- logged
-     * once per model by MP6_LoadHSFNative when non-zero. */
-    u32 sanitizedFaceCorners;
-
-    /* Per-mesh shape (vertex-morph) binding tally, both logged once per model
-     * by MP6_LoadHSFNative. `shapeBoundMeshes` is the number of meshes whose
-     * ShapeProc gate this loader actually opened -- the runtime census of
-     * which models morph; `shapeRefusedMeshes` counts meshes that DECLARE a
-     * shape array this loader would not bind (see BindMeshShape's refusal
-     * list), which must stay 0 across the retail corpus. */
-    u32 shapeBoundMeshes;
-    u32 shapeRefusedMeshes;
 } LoadCtx;
 
 /* Keep the standalone preflight's conservative native-allocation strides
@@ -655,14 +534,8 @@ static char *GetStr(const LoadCtx *ctx, u32 strOfs)
     return (char *)p;
 }
 
-/* Motion-track name lookups use a 16-BIT string-table offset (the raw
- * on-disk HSF_TRACK.target/.cluster field, before resolution) -- distinct
- * from every other section's 32-bit string offset. Matches
- * game/hsfload.c's own GetMotionString(u16*)/
- * SetMotionName() exactly (game/hsfload.c's DicStringTable global, the
- * OTHER branch of MotionGetName(), is never assigned anything anywhere in
- * this codebase -- confirmed by grep -- so that branch is dead code on
- * real hardware too; not replicated here). */
+/* Motion track names use a 16-bit string offset, unlike other sections
+ * (hsfload.c GetMotionString; its DicStringTable branch is dead and skipped). */
 static char *GetMotionStr(const LoadCtx *ctx, u16 strOfs)
 {
     return GetStr(ctx, (u32)strOfs);
@@ -675,16 +548,9 @@ static u32 SymAt(const LoadCtx *ctx, u32 idx)
     return be32(ctx->base + ctx->h.sec[FSEC_SYMBOL].ofs + idx * 4);
 }
 
-/* TRUE when the symbol-pool slice [idx, idx+count) lies wholly inside the
- * pool. The pool section's `num` is an ENTRY count (one u32 each), which is
- * exactly how the preflight's own mp6_hsf_v_symbol_slice reads it.
- *
- * Only the per-mesh SHAPE slice needs this at load time: every other symbol
- * slice this loader dereferences (object child lists, material attribute
- * lists, cluster and shape-SECTION vertex lists) is already proved in-pool by
- * mp6_hsf_preflight before a single byte is read, but the per-MESH shape slice
- * (HSF_MESH.shapeNum/.shape) is not -- that field pair had no consumer when
- * the preflight was written. See BindMeshShape. */
+/* TRUE when symbol-pool slice [idx, idx + count) is inside the pool (num
+ * counts u32 entries). Only the per-mesh shape slice needs this here; the
+ * preflight already proves every other slice. */
 static BOOL SymSliceInPool(const LoadCtx *ctx, u32 idx, u32 count)
 {
     u32 total;
@@ -758,16 +624,8 @@ static void LoadPalettes(LoadCtx *ctx)
         u16 *data = NULL;
 
         if (copySize > 0) {
-            /* Palette entries are GPU-side TLUT data, NOT CPU-parsed fields
-             * -- the ONLY consumer is game/hsfdraw.c's LoadTexture ->
-             * GXInitTlutObj -> GXLoadTlut, and Aurora ingests that buffer
-             * exactly like texture pixel bytes: raw, big-endian,
-             * GameCube-native (the same contract LoadBitmaps' own
-             * pixel-copy comment below documents). Byte-swapping a TLUT
-             * entry to host order inverts its alpha as the GPU decodes it
-             * (the RGB5A3/RGB565 opacity bit lands in the wrong place), so
-             * memcpy must preserve the file's big-endian entry stream
-             * unchanged -- never be16()-swap this data. */
+            /* TLUT entries go to the GPU raw and big-endian, like texel bytes; swapping
+                         * them inverts alpha. Never be16 this data. */
             data = (u16 *)HuMemDirectMallocNum(HEAP_MODEL, (s32)(sizeof(u16) * copySize), ctx->mallocTag);
             memcpy(data, poolBase + dataOfs, sizeof(u16) * copySize);
         }
@@ -853,35 +711,20 @@ static void LoadBitmaps(LoadCtx *ctx)
         pal = FindPaletteById(ctx, palId);
         out[i].palData = pal ? pal->data : NULL;
 
-        /* Pixel data: raw GX-native texel bytes -- Aurora consumes this
-         * GameCube-native GPU data completely UNCHANGED (no byte-swap, no
-         * relayout).
-         *
-         * Byte count includes every TILE-aligned mip level requested by
-         * the bitmap or its attributes, not just w*h*bpp/8 or level zero.
-         * Distant scenery otherwise samples freed/adjacent heap bytes.
-         *
-         * Copy bound: the source is an offset into the decoded FILE buffer,
-         * and some base-only bitmaps are physically TRUNCATED at EOF (the authoring tool wrote
-         * the naive size: actman "test09a" is short 1,800 bytes, ishi
-         * "testPic" 222). Real hardware just DMA'd whatever followed in
-         * RAM; this port bounds the copy by the buffer's own allocation
-         * exact logical extent established by mp6_hsf_preflight (which first
-         * verifies mp6_heap_block_data_size and then narrows allocator padding
-         * to the checked string-table end) and ZERO-pads the missing tail, the
-         * same policy as tools/mp6scene/mp6_hsf.py's importer. */
+        /* Texels are GX-native bytes Aurora reads unchanged. The byte count includes
+                 * every tile-aligned mip level the bitmap or its attributes ask for, or
+                 * distant scenery samples neighbouring memory. Some bitmaps are truncated
+                 * at EOF (actman "test09a" by 1,800 bytes, ishi "testPic" by 222); the copy
+                 * is bounded by the extent the preflight established and the missing tail
+                 * zero-padded, like tools/mp6scene/mp6_hsf.py. */
         (void)mp6_hsf_v_bitmap_chain_bytes(out[i].dataFmt, pixSize,
                     (u16)sizeX, (u16)sizeY, mipLevels[i], &chainBytes);
         pixelBytes = (u32)chainBytes; /* preflight proved the complete allocation */
-        /* Texels are used where they are in the file, as on the GameCube:
-         * the file buffer lives as long as the model (see GetStr), Aurora
-         * reads the GX-native bytes unchanged, and nothing is copied. It
-         * also keeps the GameCube's neighbours: m613 (Jump the Gun) clears
-         * borders with 16-bit writes in all three canvases, one of them a
-         * 4-bit 32 KB texture, so it writes up to 128 KB past it -- into the
-         * next texture in the file, harmlessly; into the next heap block's
-         * header when every bitmap had its own copy. Only a bitmap the file
-         * truncates (its chain runs past the end) gets a zero-padded copy. */
+        /* Texels are used in place in the file buffer (which lives as long as the
+                 * model), as on the GameCube. That keeps the GameCube's neighbours: m613
+                 * writes up to 128 KB past a 4-bit texture, harmlessly into the next one,
+                 * but into a heap header when each bitmap had its own copy. Only a
+                 * truncated chain gets a zero-padded copy. */
         if (pixelBytes > 0 && (uint64_t)(poolBase - ctx->base) + dataOfs + pixelBytes <= ctx->fileSize) {
             out[i].data = (void *)(poolBase + dataOfs);
         } else if (pixelBytes > 0) {
@@ -948,8 +791,6 @@ static void LoadMaterials(LoadCtx *ctx)
         out[i].hiliteScale = bef32(rec + FMAT_HILITESCALE);
         out[i].unk18 = bef32(rec + FMAT_UNK18);
         out[i].invAlpha = bef32(rec + FMAT_INVALPHA);
-        if (out[i].invAlpha != 0.0f && MP6_HSF_MAT_TRACE_ON()) /* debug: translucent materials as loaded */
-            printf("[HSF-MAT] %s invAlpha=%.3f pass=%u flags=0x%x\n", out[i].name ? out[i].name : "?", out[i].invAlpha, (unsigned)be16(rec + FMAT_PASS), (unsigned)be32(rec + FMAT_FLAGS));
         out[i].unk20[0] = bef32(rec + FMAT_UNK20 + 0);
         out[i].unk20[1] = bef32(rec + FMAT_UNK20 + 4);
         out[i].refAlpha = bef32(rec + FMAT_REFALPHA);
@@ -1000,19 +841,21 @@ static void LoadAttributes(LoadCtx *ctx)
 
         out[i].animWorkP = NULL;  /* runtime-only; always 0 on disk for a fresh model (verified
                                     * against real title HSF bytes -- see mp6_hsf_native.h). */
-        for (k = 0; k < 4; k++) out[i].unk8[k] = rec[FATTR_UNK8 + k];
+        for (k = 0; k < 2; k++) out[i].unk_08[k] = rec[FATTR_UNK8 + k];
+        out[i].colorCombineMode = rec[FATTR_UNK8 + 2];
+        out[i].unkB = rec[FATTR_UNK8 + 3];
         out[i].kColor = bef32(rec + FATTR_KCOLOR);
-        for (k = 0; k < 4; k++) out[i].unk10[k] = rec[FATTR_UNK10 + k];
+        for (k = 0; k < 4; k++) out[i].unk_10[k] = rec[FATTR_UNK10 + k];
         out[i].nbtTpLvl = bef32(rec + FATTR_NBTTPLVL);
-        for (k = 0; k < 8; k++) out[i].unk18[k] = rec[FATTR_UNK18 + k];
+        for (k = 0; k < 8; k++) out[i].unk_18[k] = rec[FATTR_UNK18 + k];
         out[i].textureEnable = bef32(rec + FATTR_UNK20);
-        for (k = 0; k < 4; k++) out[i].unk24[k] = rec[FATTR_UNK24 + k];
+        for (k = 0; k < 4; k++) out[i].unk_24[k] = rec[FATTR_UNK24 + k];
         out[i].scale = ReadVec2f(rec + FATTR_SCALE);
         out[i].trans = ReadVec2f(rec + FATTR_TRANS);
-        for (k = 0; k < 44; k++) out[i].unk38[k] = rec[FATTR_UNK38 + k];
+        for (k = 0; k < 44; k++) out[i].unk_38[k] = rec[FATTR_UNK38 + k];
         out[i].wrapS = be32(rec + FATTR_WRAPS);
         out[i].wrapT = be32(rec + FATTR_WRAPT);
-        for (k = 0; k < 12; k++) out[i].unk6C[k] = rec[FATTR_UNK6C + k];
+        for (k = 0; k < 12; k++) out[i].unk_6C[k] = rec[FATTR_UNK6C + k];
         out[i].maxLod = be32(rec + FATTR_MAXLOD);
         out[i].flag = be32(rec + FATTR_FLAG);
 
@@ -1241,16 +1084,9 @@ static void LoadFaceGroups(LoadCtx *ctx)
     out = (HSF_BUFFER *)HuMemDirectMallocNum(HEAP_MODEL, (s32)(sizeof(HSF_BUFFER) * (u32)num), ctx->mallocTag);
     memset(out, 0, sizeof(HSF_BUFFER) * (u32)num);
 
-    /* The TRISTRIP pool is GLOBAL to the whole face SECTION, not per-group.
-     * game/hsfload.c's FaceLoad() computes
-     * `strip = &((HSF_FACE *)newFace->data)[newFace->count]` INSIDE its
-     * first per-group loop and never resets it, so the value its second
-     * loop (the one that resolves every strip.data) actually uses is the
-     * LAST iteration's: end of the LAST group's face records. Computing
-     * this per-group instead (groupBase + count*FFACE_SIZE) only coincides
-     * with the original for the final group -- every other group's
-     * TRISTRIP strip indices would resolve into the NEXT group's face
-     * records instead of the shared strip pool. */
+    /* The TRISTRIP pool is global to the face section: FaceLoad's strip pointer
+         * ends at the last group's records and is never reset, so every group's strip
+         * indices resolve from there, not per group. */
     {
         const u8 *poolBaseAll = secBase + (u32)num * FBUF_SIZE;
         const u8 *lastRec = secBase + (u32)(num - 1) * FBUF_SIZE;
@@ -1360,44 +1196,29 @@ static void LoadFaceGroups(LoadCtx *ctx)
     ctx->faceNum = num;
 }
 
-/* ==========================================================================
- * Face-corner sanitization. The preflight proves every face/strip RECORD
- * lies inside the file, but an in-range record may still carry an
- * out-of-range corner VALUE -- an authoring defect the retail loader never
- * checks (its GX draw simply overreads the array that follows). Exactly one
- * shipped mesh does this: the Boo shopkeeper's 2-vertex "itemhook_R" marker
- * triangle names vertex 2, in all three copies of the model
- * (capsuleshop[8] size 91475, m433[32] size 91476, m661[33] size 100755 --
- * attributed by running the preflight over all 9649 retail HSFs).
- * Rejecting the whole model for that one corner erased a real, visible
- * retail character from the scene ("[HSF] rejected malformed decoded
- * model: mesh lacks valid draw buffers (6, 0)" during board load), so the
- * preflight now only COUNTS such corners (MP6HsfValidated.oobFaceCorners)
- * and this pass clamps them into range: the affected primitive becomes
- * degenerate (zero area -- for itemhook_R, corners (1,2,0) become (1,1,0))
- * which is invisible, the closest safe equivalent of retail's silent
- * overread. Only the corners the validator itself ranges over are touched:
- * TRI reads index[0..2], TRISTRIP reads strip.index[0..2] + its strip
- * pool, everything else reads index[0..3] -- so a TRI's never-read 4th
- * corner slot can't inflate the count. Clamp targets: vertex/normal have
- * no sentinel (preflight hard-rejects a corner whose vertex/normal buffer
- * is empty), color/st clamp toward their -1 "unused" sentinel.
- * ========================================================================== */
-static s16 ClampFaceCornerIdx(s16 v, s32 count, s16 lo, u32 *fixCount)
+/* Face-corner sanitization. The preflight proves every face record is inside
+ * the file, but one shipped mesh (the Boo shopkeeper's 2-vertex "itemhook_R"
+ * marker, in all three copies of the model) names vertex 2. Retail just
+ * overreads; rejecting the model hid the character, so the preflight counts
+ * such corners and this clamps them, making the primitive degenerate and
+ * invisible. Only corners the validator ranges over are touched (TRI 0..2,
+ * TRISTRIP 0..2 plus its pool, others 0..3). Color/ST clamp toward their -1
+ * "unused" sentinel. */
+static s16 ClampFaceCornerIdx(s16 v, s32 count, s16 lo, LoadCtx *ctx)
 {
     s16 hi = (count > 0) ? (s16)(count - 1) : lo;
-    if (v < lo) { (*fixCount)++; return lo; }
-    if (v > hi) { (*fixCount)++; return hi; }
-    return v;
+    if (v >= lo && v <= hi) return v;
+    (void)ctx;
+    return v < lo ? lo : hi;
 }
 
 static void SanitizeFaceIndexSet(HSF_FACE_INDEX *idx, s32 vc, s32 nc,
-                                 s32 cc, s32 sc, u32 *fixCount)
+                                 s32 cc, s32 sc, LoadCtx *ctx)
 {
-    idx->vertex = ClampFaceCornerIdx(idx->vertex, vc, 0, fixCount);
-    idx->normal = ClampFaceCornerIdx(idx->normal, nc, 0, fixCount);
-    idx->color  = ClampFaceCornerIdx(idx->color,  cc, -1, fixCount);
-    idx->st     = ClampFaceCornerIdx(idx->st,     sc, -1, fixCount);
+    idx->vertex = ClampFaceCornerIdx(idx->vertex, vc, 0, ctx);
+    idx->normal = ClampFaceCornerIdx(idx->normal, nc, 0, ctx);
+    idx->color  = ClampFaceCornerIdx(idx->color,  cc, -1, ctx);
+    idx->st     = ClampFaceCornerIdx(idx->st,     sc, -1, ctx);
 }
 
 static void SanitizeMeshFaceCorners(LoadCtx *ctx, HSF_OBJECT *obj)
@@ -1407,7 +1228,6 @@ static void SanitizeMeshFaceCorners(LoadCtx *ctx, HSF_OBJECT *obj)
     s32 nc = (obj->mesh.normal != NULL) ? obj->mesh.normal->count : 0;
     s32 sc = (obj->mesh.st != NULL) ? obj->mesh.st->count : 0;
     s32 cc = (obj->mesh.color != NULL) ? obj->mesh.color->count : 0;
-    u32 fixed = 0;
     s32 j;
     int k;
 
@@ -1421,116 +1241,38 @@ static void SanitizeMeshFaceCorners(LoadCtx *ctx, HSF_OBJECT *obj)
         if ((f->typeSrc & HSF_FACE_MASK) == HSF_FACE_TRISTRIP) {
             u32 m;
             for (k = 0; k < 3; k++) {
-                SanitizeFaceIndexSet(&f->strip.index[k], vc, nc, cc, sc, &fixed);
+                SanitizeFaceIndexSet(&f->strip.index[k], vc, nc, cc, sc, ctx);
             }
             for (m = 0; f->strip.data != NULL && m < f->strip.count; m++) {
-                SanitizeFaceIndexSet(&f->strip.data[m], vc, nc, cc, sc, &fixed);
+                SanitizeFaceIndexSet(&f->strip.data[m], vc, nc, cc, sc, ctx);
             }
         } else {
             int corners = ((f->typeSrc & HSF_FACE_MASK) == HSF_FACE_TRI) ? 3 : 4;
             for (k = 0; k < corners; k++) {
-                SanitizeFaceIndexSet(&f->index[k], vc, nc, cc, sc, &fixed);
+                SanitizeFaceIndexSet(&f->index[k], vc, nc, cc, sc, ctx);
             }
         }
     }
-    ctx->sanitizedFaceCorners += fixed;
 }
 
-/* ==========================================================================
- * Per-mesh SHAPE (vertex-morph) binding -- HSF_MESH.shapeNum/.shape.
+/* Per-mesh SHAPE (morph) binding, HSF_MESH.shapeNum/.shape. This drives w01's
+ * launcher flower petals; with the fields left 0 the morph silently never ran.
  *
- * This is the channel that drives w01's launcher flower: the file the player
- * is flung out of (w01.bin entry 0x23 / 0x26) declares a 5-entry shape section
- * and each of its five petal meshes declares `shapeNum=4, shapeType=0`, i.e.
- * four authored petal poses the motion lerps between as the petals fold over
- * the player. game/ShapeExec.c's ShapeProc gates that morph on exactly
- * `obj->type == HSF_OBJ_MESH && obj->mesh.shapeNum != 0`, so leaving these two
- * fields 0/NULL -- as this loader did, under a comment asserting no model in
- * this content had shape>0 -- silently deleted the morph from every model that
- * has one, in every preset, with the animation itself running correctly (the
- * motion writes `baseMorph` 0 -> 3.0 every frame; nothing consumed it).
- * Measured, not inferred: docs/research/flower_isolation.md.
+ * `shape` is a symbol-pool index whose shapeNum entries are vertex-buffer
+ * indices (like mesh.child), not shape-section indices.
  *
- * FILE FORM (game/hsfload.c's DispObject, HSF_OBJ_MESH case):
- *   `shape` is a SYMBOL-POOL index whose `shapeNum` consecutive entries are
- *   each a VERTEX-BUFFER index -- `newObj->mesh.shape = &NSymIndex[data->shape]`
- *   then `newObj->mesh.shape[i] = &vtxtop[(u32)newObj->mesh.shape[i]]`, where
- *   retail's `vtxtop` is the vertex HSF_BUFFER array base (hsfload.c:303).
- *   Same indirection as HSF_MESH.child and HSF_CLUSTER.vertex.
- *   It is NOT an index into the file's shape SECTION: decoded first-hand from
- *   the shipped disc, w01[0x23]'s petal_s1 carries mesh shape sym 14 -> vertex
- *   buffers [2,3,4,5] (petal_s1_shape1..4), while shape-section entry 0 holds
- *   the same four indices at its own, different pool offset 34.
+ * SetShapeMain needs: every pose non-NULL (so binding is all-or-nothing; a
+ * failure keeps the static pose), no pose longer than the live buffer, and
+ * non-decreasing pose counts (the next pose is read under the current count).
+ * MESH_SHAPE_MAX (33, the morphWeight size) applies only to shapeType 2, the
+ * only branch that reads morphWeight: m609's poly meshes have shapeNum 61.
+ * Poses are separate buffers from the live one, so the morph recomputes from
+ * untouched data each frame; with cenv as well, ShapeProc's writeNum makes
+ * skinning read the morphed buffer, as on retail.
  *
- * WHAT THE BOUND DATA MUST SATISFY, from SetShapeMain's own body:
- *   - every shape[i] is dereferenced unconditionally (`shape->count`,
- *     `shape->data`), so a NULL entry is a fault, not a skipped pose. The
- *     binding is therefore ALL-OR-NOTHING: if any pose fails to resolve the
- *     mesh keeps shapeNum=0 and simply draws its static pose -- exactly what
- *     this port did for every shape mesh before this function existed.
- *   - the lerp writes into `obj->mesh.vertex->data` for `shape->count`
- *     elements, so no pose may be LONGER than the live buffer.  (It may be
- *     shorter; the tail then keeps its loaded value, which is what a partial
- *     pose means.)
- *   - the lerp's READ of the NEXT pose is bounded by the CURRENT pose's count,
- *     not by its own (`for (i = 0; i < shape->count; i++) ... shapeNext->data[i]`),
- *     so pose counts must be NON-DECREASING.  On Gekko a short successor was a
- *     silent overread of whatever the file laid down next; here each pose is
- *     its own exact-sized allocation, so it would be a genuine out-of-bounds
- *     read.  Retail's own data satisfies this trivially -- every pose of a
- *     mesh is that mesh's vertex buffer re-posed, hence identical counts (48
- *     for each of w01[0x23]'s twenty petal poses) -- so this rejects nothing
- *     the game ships and forecloses the one unbounded read the enabled path
- *     would otherwise introduce.
- *   - ONLY the shapeType==2 branch sums `mesh.morphWeight[i]` for i < shapeNum,
- *     and HSF_MESH.morphWeight is exactly 33 floats -- so MESH_SHAPE_MAX is a
- *     type-2 bound and nothing else.  Applying it to every type would be a
- *     silent regression of this very fix: the shipped corpus holds 31 meshes
- *     with shapeNum > 33 -- m609's fourteen `poly*` meshes at shapeNum=61
- *     (shapeType 0, x2 container entries) and `hata01` at shapeNum=34
- *     (shapeType 1) in s03[5]/w06[20]/w06n[20] -- and a blanket cap would
- *     leave exactly those posed statically while every smaller morph came
- *     alive.  The pool bound above is what keeps a large shapeNum honest.
- *     (Gating on shapeType at LOAD time is sound because shapeType is a file
- *     byte no runtime path rewrites -- ShapeExec.c's `== 2` compare is its
- *     only reader in the whole decomp.  For the record, the retail corpus
- *     contains no shapeType==2 mesh at all: 197 type 0 + 28 type 1, so the
- *     morphWeight branch is unreachable on shipped data and this cap has no
- *     effect on it either way.)
- *     That branch also reads each pose only under its OWN count, so it needs
- *     the live-buffer bound but not the monotonic one; the checks below apply
- *     both to every type regardless, since only the cap is type-specific.
- *
- * The bind pose is safe by construction here: the poses are SEPARATE vertex
- * buffers from the mesh's live one (verified on the shipped file above -- the
- * live petal_s1 buffer is index 6, the poses are 2..5), so the morph never
- * reads a buffer it is concurrently writing.  That is not a one-file
- * observation: over the whole disc NO pose index equals its own mesh's live
- * vertex index (census below), so the morph is idempotent per frame
- * everywhere -- it recomputes the live buffer from untouched pose data rather
- * than smoothing the live buffer into itself.  The loader's vtxtop/normtop
- * bind-pose copies are untouched by this: they are allocated only for cenv
- * (skinning) meshes and SetShapeMain never writes either one.  A mesh carrying
- * BOTH shape and cenv chains exactly as retail does -- ShapeProc runs first
- * and bumps `writeNum`, which is precisely the flag EnvelopeExec.c's
- * SetEnvelopMain reads to source from the already-morphed live buffer instead
- * of vtxtop (EnvelopeExec.c:166-170).
- *
- * FULL-DISC CENSUS of the conditions below, simulated over every shipped HSF
- * (9,649 models in 259 containers, read from the retail ISO through
- * tools/mp6scene/mp6_container.py):
- *
- *     shape meshes 225 in 83 models / 23 containers -- BOUND 225, REFUSED 0
- *     shapeType histogram {0: 197, 1: 28}   (no shapeType==2 anywhere)
- *     pose buffers aliasing their own live buffer: 0
- *     bound meshes with shapeNum > 33: 31   (m609 poly* x28 at 61,
- *                                            hata01 x3 at 34)
- *
- * Every refusal condition below is therefore dead on retail content: the
- * binding is all-or-nothing per mesh, and no shipped mesh takes the "nothing"
- * branch.  A non-zero `refused` count at runtime names content this loader
- * has never seen, not a mesh the game expects to morph.
- * ========================================================================== */
+ * Over every shipped HSF (9,649 models): 225 shape meshes, all bound, none
+ * refused, no shapeType 2, no pose aliasing its live buffer. A refusal at
+ * runtime means content this loader has never seen. */
 
 /* SetShapeMain's shapeType==2 branch indexes mesh.morphWeight[i] for
  * i < shapeNum; that array is 33 floats wide (game/hsfformat.h).  No OTHER
@@ -1559,7 +1301,6 @@ static void BindMeshShape(LoadCtx *ctx, HSF_OBJECT *obj, const u8 *mrec)
             || !SymSliceInPool(ctx, sym, num)
             || obj->mesh.vertex == NULL || obj->mesh.vertex->data == NULL
             || obj->mesh.vertex->count <= 0) {
-        ctx->shapeRefusedMeshes++;
         return;
     }
     liveCount = obj->mesh.vertex->count;
@@ -1568,7 +1309,6 @@ static void BindMeshShape(LoadCtx *ctx, HSF_OBJECT *obj, const u8 *mrec)
         u32 vtxIdx = SymAt(ctx, sym + j);
         const HSF_BUFFER *pose;
         if (vtxIdx >= (u32)ctx->vertexNum) {
-            ctx->shapeRefusedMeshes++;
             return;
         }
         pose = &ctx->vertex[vtxIdx];
@@ -1577,7 +1317,6 @@ static void BindMeshShape(LoadCtx *ctx, HSF_OBJECT *obj, const u8 *mrec)
          * header comment's second and third bullets). */
         if (pose->data == NULL || pose->count <= 0
                 || pose->count > liveCount || pose->count < prevCount) {
-            ctx->shapeRefusedMeshes++;
             return;
         }
         prevCount = pose->count;
@@ -1591,19 +1330,11 @@ static void BindMeshShape(LoadCtx *ctx, HSF_OBJECT *obj, const u8 *mrec)
     }
     obj->mesh.shape = arr;
     obj->mesh.shapeNum = num;
-    ctx->shapeBoundMeshes++;
 }
 
-/* ==========================================================================
- * Objects (the scene-graph hierarchy). Two-pass: (1) every object's own
- * scalar fields + type-specific sub-struct + its own child-index list,
- * unconditionally over the WHOLE flat array; (2) parent pointers, via a
- * flat "each container object stamps its own children" pass rather than
- * true top-down recursion (equivalent for a tree, avoids native recursion
- * depth). See this function's own inline comments for why pass 1 is
- * deliberately unconditional (safer than the original's reachability-gated
- * behavior, never less correct).
- * ========================================================================== */
+/* Objects in two passes: (1) every object's fields, sub-struct and child list
+ * over the whole array (not just reachable ones); (2) parent pointers, each
+ * container stamping its children (no recursion). */
 static void LoadObjects(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_OBJECT].num;
@@ -1749,17 +1480,9 @@ static void LoadObjects(LoadCtx *ctx)
                  * (and note it needs mesh.vertex, bound just above). */
                 BindMeshShape(ctx, &out[i], mrec);
 
-                /* Per-mesh cenv (skinning). Only meaningful when the MODEL
-                 * has any cenv at all (ctx->cenvNum > 0); a mesh in a model
-                 * with no cenv data has no envelope binding and vtxtop/
-                 * normtop stay NULL (see the else branch below).
-                 * game/EnvelopeExec.c's SetEnvelop reads obj->mesh.vtxtop/
-                 * normtop as the pristine BIND-POSE source and writes the
-                 * skinned result into obj->mesh.vertex/normal->data (the live,
-                 * drawn buffers) -- so vtxtop/normtop must be SEPARATE copies
-                 * of the bind pose (== the freshly-loaded vertex/normal data,
-                 * before any frame deforms the live buffers). Allocated once,
-                 * here, HEAP_MODEL-owned. */
+                /* Skinning: EnvelopeExec reads vtxtop/normtop as the bind pose and writes the
+                                 * live vertex/normal buffers, so they are separate copies made once here.
+                                 * NULL in models without cenv. */
                 if (ctx->cenvNum > 0) {
                     u32 meshCenvNum = be32(mrec + FMESH_CENVNUM);
                     s32 meshCenvIdx = (s32)be32(mrec + FMESH_CENV);
@@ -1817,21 +1540,11 @@ static void LoadObjects(LoadCtx *ctx)
 }
 
 /* ==========================================================================
- * CLUSTER (vertex-morph deformation -- the opening storybook's page-curl /
- * book-opening) + its supporting PART section, plus SHAPE (a sibling
- * morph-target mechanism, loaded for completeness).
- *
- * Consumed, unmodified, by game/ClusterExec.c (ClusterMotionExec ->
- * SetClusterMain) and game/hsfman.c/hsfmotion.c (Hu3DMotionClusterSet, which
- * game/hsfman.c's Hu3DModelCreate calls automatically the instant
- * hsf->clusterNum != 0). The deform itself writes IN PLACE into the
- * model's own already-loaded vertex buffer (obj->mesh.vertex->data) every
- * frame; Aurora re-reads that same pointer's current bytes at end-of-frame
- * (see src/gx/aurora_bridge.c's mp6_GXSetArray3), so an in-place morph
- * is picked up on screen with zero per-frame allocation -- SetClusterMain
- * allocates nothing, and this loader (like every other section here)
- * allocates once, at load, into HEAP_MODEL, owned+freed by the game's own
- * Hu3DModelKill.
+ * CLUSTER (vertex morphs: the opening storybook's page curl) with its PART
+ * section, and SHAPE. Consumed unmodified by ClusterExec.c and
+ * Hu3DMotionClusterSet (called by Hu3DModelCreate when clusterNum != 0). The
+ * morph writes the model's vertex buffer in place each frame and Aurora reads
+ * it live, so nothing is allocated per frame.
  * ========================================================================== */
 
 /* game/hsfload.c's PartLoad(): each part's `vertex` is a u16-ELEMENT index
@@ -1881,16 +1594,10 @@ static HSF_PART *FindPartById(const LoadCtx *ctx, s32 id)
     return &ctx->part[id];
 }
 
-/* game/hsfload.c's ClusterLoad(). Note two deliberate in-place-faithful
- * choices, both matching the original exactly:
- *   - `targetName` is stored as the resolved STRING here, NOT the object
- *     index. game/hsfman.c's ClusterAdjustObject() (called from
- *     Hu3DMotionClusterSet at model-create time, once, guarded by the
- *     `adjusted` flag) overwrites this union field in place with the real
- *     object index later -- storing the string now is exactly what lets
- *     that already-compiled resolver work. `adjusted` therefore MUST start 0.
- *   - `vertex` is a SYMBOL-POOL index (like HSF_MESH.child/.shape): the pool
- *     holds `vertexNum` further vertex-buffer indices at that position. */
+/* hsfload.c's ClusterLoad: targetName is stored as the string, because
+ * ClusterAdjustObject replaces it with the object index once (guarded by
+ * `adjusted`, which must start 0); vertex is a symbol-pool index like
+ * mesh.child. */
 static void LoadClusters(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_CLUSTER].num;
@@ -1992,21 +1699,11 @@ static void LoadShapes(LoadCtx *ctx)
 }
 
 /* ==========================================================================
- * CENV (skeletal-envelope skinning) + its supporting SKELETON (bind-pose
- * joint transforms) and MATRIX (the runtime bone-matrix palette) sections
- * -- the opening storybook's chain (chn1..3) and any other genuinely
- * skinned sub-object.
- *
- * Consumed, unmodified, by game/EnvelopeExec.c (InitEnvelope at load, then
- * EnvelopeProc every frame) -- like cluster, it deforms IN PLACE into the
- * model's own vertex/normal buffers, reading from a pristine bind-pose copy
- * (vtxtop/normtop) this loader allocates once. game/hsfman.c's Hu3DExec
- * gates EnvelopeProc on hsf->cenvNum, and game/hsfdraw.c switches the normal
- * vertex-array format to GX_F32 (float) when cenvNum != 0 -- so enabling
- * cenv REQUIRES float normals (LoadNormalArrays honors ctx->normalIsFloat,
- * set from realCenvNum, for exactly this). Everything allocates once, at
- * load, into HEAP_MODEL; the per-frame EnvelopeProc/SetEnvelop math
- * allocates nothing.
+ * CENV (envelope skinning) with SKELETON (bind pose) and MATRIX (bone
+ * palette): the opening storybook's chain and other skinned meshes.
+ * EnvelopeExec deforms the vertex and normal buffers in place from a bind-pose
+ * copy. hsfdraw switches normals to float when cenvNum != 0, so cenv models
+ * load float normals (ctx->normalIsFloat). Everything allocates once.
  * ========================================================================== */
 
 /* game/hsfload.c's CenvLoad(): a two-region pool -- the single/dual/multi
@@ -2161,15 +1858,9 @@ static void LoadSkeleton(LoadCtx *ctx)
     ctx->skeletonNum = num;
 }
 
-/* game/hsfload.c's MatrixLoad() + game/EnvelopeExec.c's own indexing. The
- * file has one HSF_MATRIX header (base_idx + count) followed by the runtime
- * bone-matrix PALETTE -- but InitEnvelope() fills that palette itself at
- * load (SetMtx/SetRevMtx), never reading the file's placeholder Mtx bytes,
- * so this only needs to allocate a correctly-SIZED, zeroed palette. The
- * palette is indexed (SetRevMtx/SetEnvelop) up to roughly
- * base_idx + count + count*meshCount + count; this allocates that with
- * generous slack so a mis-estimate can never fault (over-allocation of a
- * few dozen KB of 48-byte matrices, all HEAP_MODEL-owned). */
+/* MatrixLoad: InitEnvelope fills the bone palette itself, so this only
+ * allocates a zeroed palette, sized with slack over base_idx + count +
+ * count * meshCount + count. */
 static void LoadMatrix(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_MATRIX].num;
@@ -2224,15 +1915,7 @@ static void LoadMatrix(LoadCtx *ctx)
     ctx->matrixNum = num;
 }
 
-/* ==========================================================================
- * MAPATTR. Faithfully mirrors game/hsfload.c's own MapAttrLoad(), a plain
- * in-place "resolve one index field into a real pointer" loader, same
- * shape as PartLoad()/ShapeLoad(). See FMAPATTR_* above for the important
- * caveat: mapAttr is the game BOARD's own wall/floor collision grid
- * (game/mapspace.c), NOT a rendering/material construct -- game/hsfdraw.c
- * never reads hsf->mapAttr at all; its real consumer is game/mapspace.c's
- * MapWall/MapPos.
- * ========================================================================== */
+/* MAPATTR, as hsfload.c's MapAttrLoad (see FMAPATTR_* above). */
 static void LoadMapAttr(LoadCtx *ctx)
 {
     s32 num = ctx->h.sec[FSEC_MAPATTR].num;
@@ -2287,67 +1970,21 @@ static void LoadMapAttr(LoadCtx *ctx)
     ctx->mapAttrNum = num;
 }
 
-/* ==========================================================================
- * Motion: per-object/material/attribute keyframe animation embedded
- * directly in the same HSF file as the static geometry this deserializer
- * already loads -- the mechanism behind the opening cutscene's camera
- * moves, storybook page-turns, and model motion.
+/* Motion: keyframe animation embedded in the model file (opening camera moves,
+ * page turns). Consumed unmodified by Hu3DMotionExec: Hu3DModelCreate wires the
+ * embedded motion as the model's motId when motionNum != 0, and objMesh reads
+ * mesh.curr instead of mesh.base once it has one.
  *
- * Consumed by game/hsfmotion.c's Hu3DMotionExec() every frame, completely
- * UNMODIFIED (confirmed by direct source review): the instant
- * hsf->motionNum != 0, game/hsfman.c's Hu3DModelCreate() (also unmodified)
- * automatically wires this model's own embedded motion up as its motId
- * (Hu3DMotionModelCreate() just points a fresh HU3D_MOTION slot's .hsf
- * right back at THIS SAME model's own hsf -- no separate load, no extra
- * API call needed from this deserializer), and game/hsfdraw.c's objMesh()
- * (also unmodified) switches from reading mesh.base (the static bind pose)
- * to mesh.curr (the live value Hu3DMotionExec() writes into every frame)
- * the moment that model's motId is non-NONE -- see objCall()'s own
- * `attachMotionF = (modelP->motId != HU3D_MOTIONID_NONE)` line. Every
- * piece of this consumption path is unmodified decomp code; this
- * deserializer's only job is to feed it correctly-shaped data.
+ * Mirrors game/hsfload.c's MotionLoad family, including its quirks: only
+ * fileMotion[0] is processed, and motionNum becomes its track count (consumers
+ * only test it for nonzero).
  *
- * Faithfully mirrors game/hsfload.c's own MotionLoad()/MotionLoadTransform()/
- * MotionLoadCluster()/MotionLoadClusterWeight()/MotionLoadMaterial()/
- * MotionLoadAttribute(), including one real quirk worth calling out
- * explicitly: ONLY fileMotion[0] is ever processed, regardless of
- * head.motion.num (every real model this project has inspected has exactly
- * one motion section entry; this matches what the original compiled game
- * does too, not an approximation this port introduces), and hsf->motionNum
- * ends up being fileMotion[0].numTracks -- NOT head.motion.num -- copying
- * the original's own field reuse verbatim. That name is misleading, but
- * every consumer (Hu3DModelCreate et al.) only ever tests it for
- * nonzero-ness as a "this model has a motion" boolean, so the exact value
- * is behaviorally inert either way; kept byte-faithful rather than
- * "corrected" to a real motion count nobody asks for.
- *
- * Cluster/cluster-weight tracks (the vertex-morph deformation behind e.g.
- * the storybook's own page-curl -- REL/bootDll/opening.c's own
- * Hu3DMotionClusterSpeedSet(OpeningMdlId[1], 0, 0.5f) call confirms the
- * book model genuinely has one) resolve against the real cluster array
- * LoadClusters() already built (see the HSF_TRACK_CLUSTER/_WEIGHT case in
- * LoadMotion() below) -- a miss yields -1, the same "not found" sentinel
- * game/hsfload.c's own FindClusterName() returns for a genuine miss. This
- * is load-bearing, not cosmetic: game/hsfmotion.c's Hu3DMotionExec()
- * dereferences `hsf->cluster[trackP->cluster]` completely unconditionally
- * for these two track types (gated only on a MOTOFF attribute flag this
- * port never sets, NOT on HU3D_ATTR_CLUSTER_ON) -- with a stale or
- * out-of-range index and no bounds check, that would be a genuine access
- * violation the very first frame this model's motion runs.
- * compat/decomp/src/game/hsfmotion.c.patch adds the matching bounds check
- * on the consumer side (the -1 sentinel alone isn't sufficient without
- * it); see that patch's own comment for why both sides of this fix are
- * needed.
- * ========================================================================== */
+ * Cluster and cluster-weight tracks resolve against LoadClusters' array, -1 on
+ * a miss as in FindClusterName. Hu3DMotionExec indexes hsf->cluster[] with it
+ * unconditionally, so the hsfmotion.c patch adds the matching bounds check. */
 
-/* game/hsfload.c's own FindObjectName()/FindClusterName()/
- * FindAttributeName(): plain linear strcmp search. Object/attribute names
- * were already resolved into real strings earlier in this same
- * MP6_LoadHSFNative() call (LoadObjects()/LoadAttributes()), so these
- * search the SAME model's own arrays -- exactly matching the original's
- * `MotionOnly == FALSE` behavior (the ONLY case this deserializer's
- * automatic-embedded-motion scope ever needs; see this section's own
- * header comment). */
+/* Linear name search like hsfload.c's Find*Name, over this model's arrays
+ * (the MotionOnly == FALSE case). */
 /* A motion resolves every track's target name against the model's names;
  * a linear strcmp search per track made LoadMotion the costliest part of
  * loading a model, so LoadMotion indexes both name arrays once
@@ -2374,14 +2011,8 @@ static s32 FindAttrIdxByName(const LoadCtx *ctx, const char *name)
     return -1;
 }
 
-/* Resolves one track's curve-keyframe data (HSF_CURVE_STEP/_LINEAR/_BEZIER/
- * _BITMAP/_CONST, game/hsfformat.h) into a freshly allocated, fully
- * BE-converted native array -- exactly matching every MotionLoadXxx()
- * function in game/hsfload.c (they all share this identical switch body;
- * HSF_CURVE_BITMAP is only ever actually used by ATTRIBUTE tracks in
- * practice, but resolving it uniformly for every track type is a strict
- * superset of the original's own behavior, not a divergence, since no
- * other track type's real curveType is ever BITMAP). */
+/* One track's curve keys (STEP/LINEAR/BEZIER/BITMAP/CONST) into a native
+ * array, the shared switch of hsfload.c's MotionLoad functions. */
 static void ResolveTrackCurve(LoadCtx *ctx, const u8 *trackRec, const u8 *poolBase, HSF_TRACK *outTrack)
 {
     u16 curveType = be16(trackRec + FTRACK_CURVETYPE);
@@ -2399,15 +2030,8 @@ static void ResolveTrackCurve(LoadCtx *ctx, const u8 *trackRec, const u8 *poolBa
          * pointers inside, file and native strides match exactly (8
          * bytes/key); still need the BE->host float conversion though. */
         if (numKeyframes > 0) {
-            /* Tagged + NULL-checked like every other allocation in this
-             * file (the HuMemDirectMallocNum spelling routes through the
-             * HsfCheckedMallocNum macro above). These three curve arrays
-             * were the file's ONLY plain HuMemDirectMalloc calls -- an
-             * untagged sub-allocation defaults to -256, which neither
-             * Hu3DModelKill's bulk free nor Hu3DMotionKill's standalone
-             * teardown ever matches, leaking it permanently (see the
-             * LoadCtx.mallocTag comment; measured 410,747 allocations /
-             * 41.4 MB disc-wide -- docs/research/hsf_stub_audit.md D5). */
+            /* Tagged like every other allocation here; these untagged curve arrays
+                         * leaked 41 MB disc-wide before. */
             float (*data)[2] = (float (*)[2])HuMemDirectMallocNum(
                 HEAP_MODEL, (s32)(sizeof(float) * 2 * (u32)numKeyframes),
                 ctx->mallocTag);
@@ -2467,14 +2091,7 @@ static void ResolveTrackCurve(LoadCtx *ctx, const u8 *trackRec, const u8 *poolBa
         break;
 
     case HSF_CURVE_CONST:
-        /* No pool at all -- game/hsfload.c's own MotionLoadXxx() switch
-         * does literally nothing for this case, leaving the in-place
-         * struct's raw file bytes as the value (the file already stores
-         * the literal float directly in this same 4-byte slot). Mirrored
-         * here by decoding those same raw bytes as a float directly
-         * (rather than a byte-for-byte struct copy, which would wrongly
-         * reinterpret them as a pointer on this 64-bit, pointer-widened
-         * port -- see this file's own top-of-file note). */
+        /* CONST: the float is stored in the field itself. */
         outTrack->value = bef32(trackRec + FTRACK_DATA);
         break;
 
@@ -2583,17 +2200,8 @@ static void LoadMotion(LoadCtx *ctx)
 
         case HSF_TRACK_CLUSTER:
         case HSF_TRACK_CLUSTER_WEIGHT:
-            /* Resolved against the cluster array LoadClusters() built
-             * (called before LoadMotion, see MP6_LoadHSFNative's own call
-             * order) -- game/hsfload.c's MotionLoadCluster()/
-             * MotionLoadClusterWeight() resolve the track's target STRING
-             * to a cluster index via FindClusterName exactly this way. A
-             * miss still yields -1 (a real "not found" value the original
-             * returns too); every consumer that indexes
-             * hsf->cluster[track->cluster] is bounds-guarded against it
-             * (compat/decomp/src/game/hsfmotion.c.patch for Hu3DMotionExec,
-             * compat/decomp/src/game/ClusterExec.c.patch for
-             * ClusterMotionExec) -- see those patches' own comments. */
+            /* Resolve the cluster name to an index (-1 on a miss, like FindClusterName);
+                         * the hsfmotion.c and ClusterExec.c patches bounds-check it. */
             {
                 char *cname = GetMotionStr(ctx, rawTarget);
                 out->cluster = (s16)FindClusterIdxByName(ctx, cname);
@@ -2643,13 +2251,6 @@ static void LoadMotion(LoadCtx *ctx)
         }
 
         ResolveTrackCurve(ctx, trec, poolBase, out);
-        if ((type == HSF_TRACK_MATERIAL || type == HSF_TRACK_ATTRIBUTE) && MP6_HSF_MAT_TRACE_ON())
-            printf("[HSF-MAT] motion %s: type %u target %d channel %u curve %u keys %u\n", motion->name ? motion->name : "?", (unsigned)type,
-                   out->attrIdx, (unsigned)out->channel, (unsigned)out->curveType, (unsigned)out->numKeyframes);
-        if (type == HSF_TRACK_MATERIAL && out->channel == HSF_CHANNEL_INVALPHA && out->curveType == HSF_CURVE_BEZIER && out->data && MP6_HSF_MAT_TRACE_ON()) {
-            const float *k = (const float *)out->data; int n;
-            for (n = 0; n < out->numKeyframes && n < 8; n++) printf("[HSF-MAT]   key t=%.1f invAlpha=%.3f\n", k[n * 4], k[n * 4 + 1]);
-        }
     }
 
     mp6_name_index_free(&g_motionObjIndex);
@@ -2668,67 +2269,8 @@ static HSF_DATA *mp6_load_hsf_native(void *dataPtr, char **stringTableOut);
 
 /* MP6_HSF_PROFILE=1 (with MP6_LOAD_TRACE=1): game-thread time per loader
  * stage, printed after each [MP6-LOAD] line (mp6_hsf_profile_flush). */
-enum { HSF_ST_PREFLIGHT, HSF_ST_TEXTURES, HSF_ST_ARRAYS, HSF_ST_FACES, HSF_ST_CENV, HSF_ST_OBJECTS,
-       HSF_ST_DEFORM, HSF_ST_MOTION, HSF_ST_MATRIX, HSF_ST_ENVELOPE, HSF_ST_COUNT };
-static const char *const g_hsfStageNames[HSF_ST_COUNT] = {
-    "preflight", "textures", "arrays", "faces", "cenv", "objects", "deform", "motion", "matrix", "envelope",
-};
-static int g_hsfProfile = -1;
-static uint64_t g_hsfStageNs[HSF_ST_COUNT];
-static uint64_t g_hsfStageMark;
+#define hsf_stage(stage) ((void)0)
 
-static void hsf_stage(int stage)
-{
-    uint64_t now;
-    if (g_hsfProfile != 1) return;
-    now = mp6_host_monotonic_ns();
-    if (stage >= 0) g_hsfStageNs[stage] += now - g_hsfStageMark;
-    g_hsfStageMark = now;
-}
-
-void mp6_hsf_profile_flush(void)
-{
-    char line[256];
-    int n, k;
-    uint64_t total = 0;
-    if (g_hsfProfile != 1) return;
-    for (k = 0; k < HSF_ST_COUNT; k++) total += g_hsfStageNs[k];
-    if (total == 0) return;
-    n = snprintf(line, sizeof(line), "[MP6-HSF] stages");
-    for (k = 0; k < HSF_ST_COUNT && n > 0 && (size_t)n < sizeof(line); k++) {
-        if (g_hsfStageNs[k] >= 50000u)
-            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%.1fms", g_hsfStageNames[k],
-                          g_hsfStageNs[k] / 1e6);
-    }
-    printf("%s\n", line);
-    fflush(stdout);
-    memset(g_hsfStageNs, 0, sizeof(g_hsfStageNs));
-}
-
-/* MP6_HSF_STUB=1: every model loads as an empty root, the M2-era inert
- * stub -- kept so a debugging session can tell "the bug is in this
- * deserializer" from "somewhere else in the HSF consumption path"
- * (hsfdraw.c/hsfman.c/hsfmotion.c). Never the default. It deliberately does
- * not read `dataPtr`: it has no validated length. */
-static HSF_DATA *mp6_load_hsf_stub(char **stringTableOut)
-{
-    HSF_DATA *model = (HSF_DATA *)HuMemDirectMalloc(HEAP_MODEL, sizeof(HSF_DATA));
-    HSF_OBJECT *root = (HSF_OBJECT *)HuMemDirectMalloc(HEAP_MODEL, sizeof(HSF_OBJECT));
-    MP6_LOG_ONCE("HSF", "LoadHSF-stub-forced");
-    if (model == NULL || root == NULL) {
-        OSReport("[FATAL] LoadHSF forced-stub allocation failed\n");
-        _Exit(EXIT_FAILURE);
-    }
-    memset(model, 0, sizeof(HSF_DATA));
-    memset(root, 0, sizeof(HSF_OBJECT));
-    root->type = HSF_OBJ_ROOT;
-    root->name = "";
-    model->root = root;
-    model->object = root;
-    model->objectNum = 0;
-    if (stringTableOut != NULL) *stringTableOut = NULL;
-    return model;
-}
 
 int mp6_hsf_preflight_bytes(const void *data, size_t capacity, Mp6HsfPreflight *out)
 {
@@ -2743,50 +2285,19 @@ int mp6_hsf_preflight_bytes(const void *data, size_t capacity, Mp6HsfPreflight *
 
 HSF_DATA *MP6_LoadHSFNative(void *dataPtr, char **stringTableOut)
 {
-    static int stub = -1;
-    uint64_t traceStart;
-    HSF_DATA *hsf;
-    if (stub < 0) {
-        const char *e = getenv("MP6_HSF_STUB");
-        stub = e != NULL && e[0] == '1';
-    }
-    if (stub) return mp6_load_hsf_stub(stringTableOut);
-    if (g_hsfProfile < 0) {
-        const char *e = getenv("MP6_HSF_PROFILE");
-        g_hsfProfile = e != NULL && e[0] == '1';
-    }
-    traceStart = mp6_load_trace_begin();
-    hsf = mp6_load_hsf_native(dataPtr, stringTableOut);
-    mp6_load_trace_end(traceStart, MP6_LOAD_HSF, 0);
-    return hsf;
+    return mp6_load_hsf_native(dataPtr, stringTableOut);
 }
 
 /* The result decode-ahead's worker computed for the buffer it just filled.
  * MP6_HSF_AHEAD_VERIFY=1 also runs the game-thread check and compares. */
 static int mp6_hsf_ahead_checked(const u8 *base, uint32_t capacity, MP6HsfValidated *validated)
 {
-    static int verify = -1;
     Mp6HsfPreflight ahead;
     if (!mp6_decode_ahead_hsf_preflight(base, capacity, &ahead)) return 0;
     validated->logicalSize = (size_t)ahead.logicalSize;
     validated->stringOffset = ahead.stringOffset;
     validated->stringSize = ahead.stringSize;
     validated->oobFaceCorners = ahead.oobFaceCorners;
-    if (verify < 0) {
-        const char *e = getenv("MP6_HSF_AHEAD_VERIFY");
-        verify = e != NULL && e[0] == '1';
-    }
-    if (verify) {
-        static unsigned checked;
-        MP6HsfValidated own;
-        if (!mp6_hsf_preflight(base, (size_t)capacity, &own, NULL, 0) || own.logicalSize != validated->logicalSize ||
-            own.stringOffset != validated->stringOffset || own.stringSize != validated->stringSize ||
-            own.oobFaceCorners != validated->oobFaceCorners) {
-            fprintf(stderr, "[HSF] decode-ahead preflight MISMATCH (capacity=%u)\n", (unsigned)capacity);
-            return 0;
-        }
-        if (++checked % 100 == 0) fprintf(stderr, "[HSF] decode-ahead preflight verified %u\n", checked);
-    }
     return 1;
 }
 
@@ -2863,32 +2374,6 @@ static HSF_DATA *mp6_load_hsf_native(void *dataPtr, char **stringTableOut)
     hsf_stage(HSF_ST_CENV);
     LoadObjects(&ctx);
     hsf_stage(HSF_ST_OBJECTS);
-    if (ctx.sanitizedFaceCorners != 0 || validated.oobFaceCorners != 0) {
-        /* Loud but non-fatal: exactly which corners is attributable offline
-         * by re-running the preflight over the disc corpus; logicalSize
-         * uniquely names the three known files (91475/91476/100755 = the
-         * Boo shopkeeper -- see SanitizeMeshFaceCorners' header comment). */
-        fprintf(stderr, "[HSF] sanitized %u face corner index(es) outside mesh buffer "
-                "(preflight counted %u; retail authoring overread, clamped to degenerate; "
-                "logicalSize=%u)\n",
-                (unsigned)ctx.sanitizedFaceCorners,
-                (unsigned)validated.oobFaceCorners,
-                (unsigned)validated.logicalSize);
-        fflush(stderr);
-    }
-    if ((ctx.shapeBoundMeshes != 0 && MP6_HSF_VERBOSE_ON()) || ctx.shapeRefusedMeshes != 0) {
-        /* The runtime census of which models actually morph: one line per
-         * shape-carrying model, naming how many meshes had their ShapeProc
-         * gate opened. `refused` must stay 0 on retail content -- a non-zero
-         * count names a file whose per-mesh shape slice this loader would not
-         * bind (BindMeshShape's refusal list), and that mesh then draws its
-         * static pose exactly as it did before the binding existed. */
-        printf("[HSF] shape meshes bound=%u refused=%u (file shape section=%d, "
-               "logicalSize=%u)\n",
-               (unsigned)ctx.shapeBoundMeshes, (unsigned)ctx.shapeRefusedMeshes,
-               ctx.h.sec[FSEC_SHAPE].num, (unsigned)validated.logicalSize);
-        fflush(stdout);
-    }
 
     /* Part before cluster (cluster references parts); both before motion
      * (motion CLUSTER tracks resolve cluster names). Same dependency order

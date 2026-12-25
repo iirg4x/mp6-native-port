@@ -1,0 +1,51 @@
+--- a/src/REL/mgmbingodll/movie.c
++++ b/src/REL/mgmbingodll/movie.c
+@@ -1,0 +2 @@
++#include "mp6_widescreen.h"
+@@ -58,3 +59,5 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSprite != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
++            HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        }
+@@ -76,0 +80,4 @@
++    /* The order array needs one slot for its terminator. */
++    if (minigameCount < 0 || minigameOrder == NULL) minigameCount = 0;
++    if (minigameCount >= (s16)sizeof(lbl_1_bss_2))
++        minigameCount = (s16)sizeof(lbl_1_bss_2) - 1;
+@@ -79,0 +87,4 @@
++    lbl_1_bss_84 = lbl_1_bss_98;
++    lbl_1_bss_2[0] = 255;
++    lbl_1_bss_8C = NULL;
++    if (minigameCount == 0) return;
+@@ -81,0 +93,4 @@
++    if (lbl_1_bss_8C == NULL) {
++        lbl_1_bss_0 = 0;
++        return;
++    }
+@@ -96 +110,0 @@
+-    lbl_1_bss_84 = lbl_1_bss_98;
+@@ -101,0 +116 @@
++    if (lbl_1_bss_0 <= 0 || lbl_1_bss_8C == NULL) return;
+@@ -165,3 +180,5 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSprite != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
++            HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        }
+@@ -185 +202,4 @@
+-    fn_8002BCDC(0, 0, 284, 256, GX_TF_RGB565, 0, lbl_1_bss_94);
++    if (HuTHPStartCheck() != 0) {
++        fn_8002BCDC((s16)((mp6_widescreen_render_width() - 640) / 2), 0,
++                       284, 256, GX_TF_RGB565, 0, lbl_1_bss_94);
++    }
+@@ -230,0 +251 @@
++    GXEnd();
+@@ -249,0 +271 @@
++    GXEnd();

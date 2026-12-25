@@ -1,0 +1,5 @@
+--- a/include/REL/framework/chara_motion.h
++++ b/include/REL/framework/chara_motion.h
+@@ -19 +19 @@
+-    std::vector<MotionRecord> motions; // Requested resources and returned handles, including failed
++    RelVector<MotionRecord> motions; // Requested resources and returned handles, including failed

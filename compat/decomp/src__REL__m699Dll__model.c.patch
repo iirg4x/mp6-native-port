@@ -1,0 +1,581 @@
+--- a/src/REL/m699Dll/model.c
++++ b/src/REL/m699Dll/model.c
+@@ -57,0 +58,14 @@
++#include <stddef.h>
++
++typedef struct M699CollisionParameters {
++    s32 state;
++    void *identity;
++    void *excludedIdentity;
++    void (*update)(OMOBJ *object);
++    s32 status;
++} M699CollisionParameters;
++
++static s32 M699ModelPlayerCollisionCallback(void *motion, void *event)
++{
++    return fn_1_AA54(motion, event);
++}
+@@ -97 +111 @@
+-    void (*update)();
++    void (*update)(OMOBJ *object);
+@@ -161,3 +175 @@
+-struct M699MotionInitController;
+-
+-void fn_1_114A0(struct M699MotionInitController *controller);
++void fn_1_114A0(OMOBJ *controller);
+@@ -248 +260 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -250 +262 @@
+-    u8 unk_88[0x10]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x98) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -252 +264 @@
+-    u8 unk_9C[0x14]; /* No code names this field. */
++    u8 unk_9C[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0x9C)]; /* No code names this field. */
+@@ -254,0 +267,2 @@
++_Static_assert(offsetof(M699PropState, motion) == M699_WORK_OFFSET(0xB0), "m699 M699PropState native view");
++_Static_assert(sizeof(M699PropState) <= sizeof(M699Record), "m699 M699PropState fits model owner");
+@@ -258 +272 @@
+-    u8 unk_B4[0x1D4]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -261 +275 @@
+-    u8 unk_290[4]; /* No code names this field. */
++    u8 unk_290[M699_WORK_OFFSET(0x294) - M699_WORK_OFFSET(0x290)]; /* No code names this field. */
+@@ -263,0 +278,2 @@
++_Static_assert(offsetof(M699PropWork, startPosition) == M699_WORK_OFFSET(0x294), "m699 M699PropWork native view");
++_Static_assert(sizeof(M699PropWork) <= sizeof(M699Record), "m699 M699PropWork fits model owner");
+@@ -267 +283 @@
+-extern s32 fn_1_4CB0();
++extern s32 fn_1_4CB0(s32 dataNum);
+@@ -285 +301 @@
+-        work = HuMemDirectMallocNum(HEAP_HEAP, 0x39C, 0x10000000);
++        work = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M699Record), 0x10000000);
+@@ -287 +303 @@
+-        memset(work, 0, 0x39C);
++        memset(work, 0, sizeof(M699Record));
+@@ -301,2 +317 @@
+-                fn_1_10B8(param->modelResource);
+-                model = fn_1_4CB0();
++                model = fn_1_4CB0(fn_1_10B8(param->modelResource));
+@@ -367 +382 @@
+-    u8 unk_0[0x288]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x288)]; /* No code names this field. */
+@@ -370,0 +386,2 @@
++_Static_assert(offsetof(M699PropWorkView, id) == M699_WORK_OFFSET(0x28C), "m699 M699PropWorkView native view");
++_Static_assert(sizeof(M699PropWorkView) <= sizeof(M699Record), "m699 M699PropWorkView fits model owner");
+@@ -403 +420 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -409 +426 @@
+-    u8 unk_A0[0x10]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -412 +429 @@
+-    u8 unk_B8[0x6C]; /* No code names this field. */
++    u8 unk_B8[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB8)]; /* No code names this field. */
+@@ -414 +431 @@
+-    u8 unk_128[0x160]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -416 +433 @@
+-    u8 unk_28C[4]; /* No code names this field. */
++    u8 unk_28C[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x28C)]; /* No code names this field. */
+@@ -418 +435 @@
+-    u8 unk_294[0xC]; /* No code names this field. */
++    u8 unk_294[M699_WORK_OFFSET(0x2A0) - M699_WORK_OFFSET(0x294)]; /* No code names this field. */
+@@ -420 +437 @@
+-    u8 unk_2A4[4]; /* No code names this field. */
++    u8 unk_2A4[M699_WORK_OFFSET(0x2A8) - M699_WORK_OFFSET(0x2A4)]; /* No code names this field. */
+@@ -422,0 +440,2 @@
++_Static_assert(offsetof(M699MotionControlWork, sequenceTimer) == M699_WORK_OFFSET(0x2A8), "m699 M699MotionControlWork native view");
++_Static_assert(sizeof(M699MotionControlWork) <= sizeof(M699Record), "m699 M699MotionControlWork fits model owner");
+@@ -465 +484 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -467 +486 @@
+-    u8 unk_88[0xC]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x94) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -469 +488 @@
+-    u8 unk_A0[0x10]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -471 +490 @@
+-    u8 unk_B4[0x70]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -473 +492 @@
+-    u8 unk_128[0x168]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -475,0 +495,2 @@
++_Static_assert(offsetof(M699MotionWork, updateCount) == M699_WORK_OFFSET(0x290), "m699 M699MotionWork native view");
++_Static_assert(sizeof(M699MotionWork) <= sizeof(M699Record), "m699 M699MotionWork fits model owner");
+@@ -553 +574 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -555 +576 @@
+-    u8 unk_88[0x10]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x98) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -557 +578 @@
+-    u8 unk_9C[0x14]; /* No code names this field. */
++    u8 unk_9C[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0x9C)]; /* No code names this field. */
+@@ -560 +581 @@
+-    u8 unk_B8[0x6C]; /* No code names this field. */
++    u8 unk_B8[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB8)]; /* No code names this field. */
+@@ -562 +583 @@
+-    u8 unk_128[0x160]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -566,0 +588,2 @@
++_Static_assert(offsetof(M699MotionUpdateWork, timer) == M699_WORK_OFFSET(0x290), "m699 M699MotionUpdateWork native view");
++_Static_assert(sizeof(M699MotionUpdateWork) <= sizeof(M699Record), "m699 M699MotionUpdateWork fits model owner");
+@@ -569 +592 @@
+-    u8 unk_0[0xB0]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0xB0)]; /* No code names this field. */
+@@ -571 +594 @@
+-    u8 unk_B4[0x1FC]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x2B0) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -573 +596 @@
+-    u8 unk_2B4[0xA8]; /* No code names this field. */
++    u8 unk_2B4[M699_WORK_OFFSET(0x35C) - M699_WORK_OFFSET(0x2B4)]; /* No code names this field. */
+@@ -576,0 +600,2 @@
++_Static_assert(offsetof(M699PropMotionWork, animationFrame) == M699_WORK_OFFSET(0x360), "m699 M699PropMotionWork native view");
++_Static_assert(sizeof(M699PropMotionWork) <= sizeof(M699Record), "m699 M699PropMotionWork fits model owner");
+@@ -674 +699 @@
+-    u8 unk_0[0x28C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x28C)]; /* No code names this field. */
+@@ -676,0 +702,2 @@
++_Static_assert(offsetof(M699MatrixWork, matrixIndex) == M699_WORK_OFFSET(0x28C), "m699 M699MatrixWork native view");
++_Static_assert(sizeof(M699MatrixWork) <= sizeof(M699Record), "m699 M699MatrixWork fits model owner");
+@@ -686 +713 @@
+-    u32 parameters[5];
++    M699CollisionParameters parameters;
+@@ -699 +726 @@
+-    u8 unk_34[0x258]; /* No code names this field. */
++    u8 unk_34[M699_WORK_OFFSET(0x28C) - sizeof(M699SpawnConfig)]; /* No code names this field. */
+@@ -701 +728 @@
+-    u8 unk_290[0x20]; /* No code names this field. */
++    u8 unk_290[M699_WORK_OFFSET(0x2B0) - M699_WORK_OFFSET(0x290)]; /* No code names this field. */
+@@ -703 +730 @@
+-    u8 unk_2B4[0x0C]; /* No code names this field. */
++    u8 unk_2B4[M699_WORK_OFFSET(0x2C0) - M699_WORK_OFFSET(0x2B4)]; /* No code names this field. */
+@@ -705,0 +733,2 @@
++_Static_assert(offsetof(M699SpawnWork, position) == M699_WORK_OFFSET(0x2C0), "m699 M699SpawnWork native view");
++_Static_assert(sizeof(M699SpawnWork) <= sizeof(M699Record), "m699 M699SpawnWork fits model owner");
+@@ -853 +882 @@
+-    u32 parameters[5];
++    M699CollisionParameters parameters;
+@@ -861 +890 @@
+-    u32 parameters[5];
++    M699CollisionParameters parameters;
+@@ -876,0 +906,19 @@
++_Static_assert(offsetof(M699SpawnConfig, parameters) +
++    offsetof(M699CollisionParameters, state) == offsetof(M699CollisionRecord, state),
++    "m699 spawn collision header");
++_Static_assert(offsetof(M699SpawnConfig, spawnPosition) ==
++    offsetof(M699CollisionRecord, shape), "m699 spawn circle position");
++_Static_assert(offsetof(M699SpawnConfig, collision) ==
++    offsetof(M699CollisionRecord, shape) + sizeof(Vec *) + 2 * sizeof(f32),
++    "m699 spawn circle status");
++_Static_assert(offsetof(M699MotionEntryFullTemplate, minimum) ==
++    offsetof(M699CollisionRecord, shape), "m699 full bounds minimum");
++_Static_assert(offsetof(M699MotionEntryFullTemplate, maximum) ==
++    offsetof(M699CollisionRecord, shape) + sizeof(Vec), "m699 full bounds maximum");
++_Static_assert(offsetof(M699MotionEntryShortTemplate, minimum) ==
++    offsetof(M699CollisionRecord, shape), "m699 short bounds minimum");
++_Static_assert(offsetof(M699MotionEntryShortTemplate, maximumY) ==
++    offsetof(M699CollisionRecord, shape) + sizeof(Vec) + sizeof(f32),
++    "m699 short bounds height");
++
++
+@@ -901 +949 @@
+-    memset(entry, 0, 0x2F4);
++    memset(entry, 0, sizeof lbl_1_bss_4C4);
+@@ -967 +1015 @@
+-    u8 unk_18[4]; /* No code names this field. */
++    u8 unk_18[M699_WORK_OFFSET(0x1C) - M699_WORK_OFFSET(0x18)]; /* No code names this field. */
+@@ -969,2 +1017,2 @@
+-    u8 unk_20[4]; /* No code names this field. */
+-    s32 (*updateCallback)(struct M699EventSource *, struct M699SoundEvent *);
++    u8 unk_20[M699_WORK_OFFSET(0x24) - M699_WORK_OFFSET(0x20)]; /* No code names this field. */
++    s32 (*updateCallback)(void *source, void *event);
+@@ -978 +1026 @@
+-    u8 unk_4C[0x30]; /* No code names this field. */
++    u8 unk_4C[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x4C)]; /* No code names this field. */
+@@ -981 +1029 @@
+-    u8 unk_94[0x2A4]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x338) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -986 +1034 @@
+-    u8 unk_348[0x1C]; /* No code names this field. */
++    u8 unk_348[M699_WORK_OFFSET(0x364) - M699_WORK_OFFSET(0x348)]; /* No code names this field. */
+@@ -988 +1036 @@
+-    u8 unk_368[4]; /* No code names this field. */
++    u8 unk_368[M699_WORK_OFFSET(0x36C) - M699_WORK_OFFSET(0x368)]; /* No code names this field. */
+@@ -990 +1038 @@
+-    u8 unk_370[0x1C]; /* No code names this field. */
++    u8 unk_370[M699_WORK_OFFSET(0x38C) - (M699_WORK_OFFSET(0x36C) + sizeof(s32))]; /* No code names this field. */
+@@ -993,7 +1041,2 @@
+-
+-typedef struct M699MotionInitController {
+-    u8 unk_0[0x14]; /* No code names this field. */
+-    void (*updateCallback)(void);
+-    u8 unk_18[0x44]; /* No code names this field. */
+-    M699MotionInitWork *work;
+-} M699MotionInitController;
++_Static_assert(offsetof(M699MotionInitWork, transitionTimer) == M699_WORK_OFFSET(0x38C), "m699 M699MotionInitWork native view");
++_Static_assert(sizeof(M699MotionInitWork) <= sizeof(M699Record), "m699 M699MotionInitWork fits model owner");
+@@ -1005,0 +1049,5 @@
++static s32 M699ModelSoundCollisionCallback(void *source, void *event)
++{
++    return fn_1_120C4(source, event);
++}
++
+@@ -1008 +1056 @@
+-void fn_1_114A0(M699MotionInitController *controller)
++void fn_1_114A0(OMOBJ *controller)
+@@ -1014 +1062 @@
+-    work = controller->work;
++    work = controller->data;
+@@ -1031 +1079 @@
+-    setup->updateCallback = fn_1_120C4;
++    setup->updateCallback = M699ModelSoundCollisionCallback;
+@@ -1040 +1088 @@
+-    controller->updateCallback = (void (*)(void))fn_1_11604;
++    controller->objFunc = fn_1_11604;
+@@ -1045 +1093 @@
+-    u8 unk_4[0x2C]; /* No code names this field. */
++    u8 unk_4[M699_WORK_OFFSET(0x30) - M699_WORK_OFFSET(0x4)]; /* No code names this field. */
+@@ -1047 +1095 @@
+-    u8 unk_3C[0xC]; /* No code names this field. */
++    u8 unk_3C[M699_WORK_OFFSET(0x48) - M699_WORK_OFFSET(0x3C)]; /* No code names this field. */
+@@ -1049 +1097 @@
+-    u8 unk_4C[0x30]; /* No code names this field. */
++    u8 unk_4C[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x4C)]; /* No code names this field. */
+@@ -1052 +1100 @@
+-    u8 unk_94[0x20C]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x2A0) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -1056 +1104 @@
+-    u8 unk_2AC[0xB8]; /* No code names this field. */
++    u8 unk_2AC[M699_WORK_OFFSET(0x364) - M699_WORK_OFFSET(0x2AC)]; /* No code names this field. */
+@@ -1058 +1106 @@
+-    u8 unk_368[4]; /* No code names this field. */
++    u8 unk_368[M699_WORK_OFFSET(0x36C) - M699_WORK_OFFSET(0x368)]; /* No code names this field. */
+@@ -1063 +1111 @@
+-    u8 unk_37C[8]; /* No code names this field. */
++    u8 unk_37C[M699_WORK_OFFSET(0x384) - M699_WORK_OFFSET(0x37C)]; /* No code names this field. */
+@@ -1070,0 +1119,2 @@
++_Static_assert(offsetof(M699MotionPhaseWork, relatedMotion) == M699_WORK_OFFSET(0x398), "m699 M699MotionPhaseWork native view");
++_Static_assert(sizeof(M699MotionPhaseWork) <= sizeof(M699Record), "m699 M699MotionPhaseWork fits model owner");
+@@ -1078 +1128 @@
+-    u8 unk_0[0x1E0]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x1E0)]; /* No code names this field. */
+@@ -1080 +1130 @@
+-    u8 unk_1E4[8]; /* No code names this field. */
++    u8 unk_1E4[M699_WORK_OFFSET(0x1EC) - M699_WORK_OFFSET(0x1E4)]; /* No code names this field. */
+@@ -1082,0 +1133,2 @@
++_Static_assert(offsetof(M699RelatedMotion, segment) == M699_WORK_OFFSET(0x1EC), "m699 M699RelatedMotion native view");
++_Static_assert(sizeof(M699RelatedMotion) <= sizeof(M699Record), "m699 M699RelatedMotion fits model owner");
+@@ -1085 +1137 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -1088 +1140 @@
+-    u8 unk_94[4]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x98) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -1090,0 +1143,2 @@
++_Static_assert(offsetof(M699MotionTarget, angle) == M699_WORK_OFFSET(0x98), "m699 M699MotionTarget native view");
++_Static_assert(sizeof(M699MotionTarget) <= sizeof(M699Record), "m699 M699MotionTarget fits model owner");
+@@ -1098 +1152 @@
+-    u8 unk_0[0x288]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x288)]; /* No code names this field. */
+@@ -1101,0 +1156,2 @@
++_Static_assert(offsetof(M699MotionCandidateWork, state) == M699_WORK_OFFSET(0x28C), "m699 M699MotionCandidateWork native view");
++_Static_assert(sizeof(M699MotionCandidateWork) <= sizeof(M699Record), "m699 M699MotionCandidateWork fits model owner");
+@@ -1318,0 +1375,6 @@
++_Static_assert(offsetof(M699EventSource, object) ==
++    offsetof(M699CollisionRecord, identity), "m699 sound callback owner");
++_Static_assert(offsetof(M699SoundEvent, type) ==
++    offsetof(M699CollisionRecord, state), "m699 sound collision state");
++
++
+@@ -1320 +1382 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -1323 +1385 @@
+-    u8 unk_94[0x2F4]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x388) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -1325,0 +1388,2 @@
++_Static_assert(offsetof(M699SoundWork, soundState) == M699_WORK_OFFSET(0x388), "m699 M699SoundWork native view");
++_Static_assert(sizeof(M699SoundWork) <= sizeof(M699Record), "m699 M699SoundWork fits model owner");
+@@ -1355,0 +1420,2 @@
++    /* Collision dispatch ignores this callback's result. */
++    return 0;
+@@ -1359 +1425 @@
+-    u8 unk_0[0x30]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x30)]; /* No code names this field. */
+@@ -1361 +1427 @@
+-    u8 unk_3C[0x40]; /* No code names this field. */
++    u8 unk_3C[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x3C)]; /* No code names this field. */
+@@ -1367 +1433 @@
+-    u8 unk_A0[0x84]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -1369 +1435 @@
+-    u8 unk_128[0x1B0]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x2D8) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1371 +1437 @@
+-    u8 unk_308[0x30]; /* No code names this field. */
++    u8 unk_308[M699_WORK_OFFSET(0x338) - M699_WORK_OFFSET(0x308)]; /* No code names this field. */
+@@ -1373 +1439 @@
+-    u8 unk_348[0x1C]; /* No code names this field. */
++    u8 unk_348[M699_WORK_OFFSET(0x364) - M699_WORK_OFFSET(0x348)]; /* No code names this field. */
+@@ -1375,0 +1442,2 @@
++_Static_assert(offsetof(M699MotionPlacementWork, modelHidden) == M699_WORK_OFFSET(0x364), "m699 M699MotionPlacementWork native view");
++_Static_assert(sizeof(M699MotionPlacementWork) <= sizeof(M699Record), "m699 M699MotionPlacementWork fits model owner");
+@@ -1451 +1519 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -1455 +1523 @@
+-    u8 unk_A0[0x10]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -1457 +1525 @@
+-    u8 unk_B4[0x70]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -1459 +1527 @@
+-    u8 unk_128[0x168]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1461,0 +1530,2 @@
++_Static_assert(offsetof(M699ObjectMotionUpdateWork, updateCount) == M699_WORK_OFFSET(0x290), "m699 M699ObjectMotionUpdateWork native view");
++_Static_assert(sizeof(M699ObjectMotionUpdateWork) <= sizeof(M699Record), "m699 M699ObjectMotionUpdateWork fits model owner");
+@@ -1614 +1684 @@
+-    void (*update)(struct M699MotionController *controller);
++    void (*update)(OMOBJ *controller);
+@@ -1616 +1686 @@
+-    s32 (*callback)(struct M699MotionCallbackView *motion, struct M699MotionEventView *event);
++    s32 (*callback)(void *motion, void *event);
+@@ -1628 +1698 @@
+-    u8 unk_4C[0x20]; /* No code names this field. */
++    u8 unk_4C[M699_WORK_OFFSET(0x6C) - sizeof(M699MotionControllerInit)]; /* No code names this field. */
+@@ -1632 +1702 @@
+-    u8 unk_78[4]; /* No code names this field. */
++    u8 unk_78[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x78)]; /* No code names this field. */
+@@ -1635 +1705 @@
+-    u8 unk_94[0x1C]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -1638 +1708 @@
+-    u8 unk_B8[0x10]; /* No code names this field. */
++    u8 unk_B8[M699_WORK_OFFSET(0xC8) - M699_WORK_OFFSET(0xB8)]; /* No code names this field. */
+@@ -1642 +1712 @@
+-    u8 unk_D4[0x50]; /* No code names this field. */
++    u8 unk_D4[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xD4)]; /* No code names this field. */
+@@ -1644 +1714 @@
+-    u8 unk_128[0x6C]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x194) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1646 +1716 @@
+-    u8 unk_198[0x30]; /* No code names this field. */
++    u8 unk_198[M699_WORK_OFFSET(0x1C8) - M699_WORK_OFFSET(0x198)]; /* No code names this field. */
+@@ -1649 +1719 @@
+-    u8 unk_1D0[0x1C]; /* No code names this field. */
++    u8 unk_1D0[M699_WORK_OFFSET(0x1EC) - M699_WORK_OFFSET(0x1D0)]; /* No code names this field. */
+@@ -1654,0 +1725,2 @@
++_Static_assert(offsetof(M699InitialMotionWork, timer) == M699_WORK_OFFSET(0x290), "m699 M699InitialMotionWork native view");
++_Static_assert(sizeof(M699InitialMotionWork) <= sizeof(M699Record), "m699 M699InitialMotionWork fits model owner");
+@@ -1662 +1734 @@
+-extern void fn_1_137A4(struct M699MotionController *controller);
++extern void fn_1_137A4(OMOBJ *controller);
+@@ -1713 +1785 @@
+-    controller->callback = fn_1_AA54;
++    controller->callback = M699ModelPlayerCollisionCallback;
+@@ -1728 +1800 @@
+-    u8 unk_0[0x48]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x48)]; /* No code names this field. */
+@@ -1730 +1802 @@
+-    u8 unk_4C[0x30]; /* No code names this field. */
++    u8 unk_4C[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x4C)]; /* No code names this field. */
+@@ -1733 +1805 @@
+-    u8 unk_94[0x2C]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0xC0) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -1735 +1807 @@
+-    u8 unk_C4[0x108]; /* No code names this field. */
++    u8 unk_C4[M699_WORK_OFFSET(0x1CC) - M699_WORK_OFFSET(0xC4)]; /* No code names this field. */
+@@ -1738 +1810 @@
+-    u8 unk_1DC[0xB0]; /* No code names this field. */
++    u8 unk_1DC[M699_WORK_OFFSET(0x28C) - M699_WORK_OFFSET(0x1DC)]; /* No code names this field. */
+@@ -1740 +1812 @@
+-    u8 unk_290[0x10]; /* No code names this field. */
++    u8 unk_290[M699_WORK_OFFSET(0x2A0) - M699_WORK_OFFSET(0x290)]; /* No code names this field. */
+@@ -1743,10 +1815,12 @@
+-
+-extern BOOL fn_1_6990(void *work);
+-
+-extern BOOL fn_1_6B10(void *work);
+-
+-extern BOOL fn_1_6C74(void *work);
+-
+-extern BOOL fn_1_717C(void *work);
+-
+-extern BOOL fn_1_739C(void *work);
++_Static_assert(offsetof(M699StageWork, updateMode) == M699_WORK_OFFSET(0x2A0), "m699 M699StageWork native view");
++_Static_assert(sizeof(M699StageWork) <= sizeof(M699Record), "m699 M699StageWork fits model owner");
++
++extern s32 fn_1_6990(void *work);
++
++extern s32 fn_1_6B10(void *work);
++
++extern s32 fn_1_6C74(void *work);
++
++extern s32 fn_1_717C(void *work);
++
++extern s32 fn_1_739C(void *work);
+@@ -1831 +1905 @@
+-    u8 unk_0[0xB0]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0xB0)]; /* No code names this field. */
+@@ -1836 +1910 @@
+-    u8 unk_C0[0x64]; /* No code names this field. */
++    u8 unk_C0[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xC0)]; /* No code names this field. */
+@@ -1838 +1912 @@
+-    u8 unk_128[0x160]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1840 +1914 @@
+-    u8 unk_28C[4]; /* No code names this field. */
++    u8 unk_28C[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x28C)]; /* No code names this field. */
+@@ -1842 +1916 @@
+-    u8 unk_294[4]; /* No code names this field. */
++    u8 unk_294[M699_WORK_OFFSET(0x298) - M699_WORK_OFFSET(0x294)]; /* No code names this field. */
+@@ -1843,0 +1918,2 @@
++_Static_assert(offsetof(M699RequestedMotionWork, timer) == M699_WORK_OFFSET(0x290), "m699 M699RequestedMotionWork native view");
++_Static_assert(sizeof(M699RequestedMotionWork) <= sizeof(M699Record), "m699 M699RequestedMotionWork fits model owner");
+@@ -1851 +1927 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -1853 +1929 @@
+-    u8 unk_88[0x10]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x98) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -1855 +1931 @@
+-    u8 unk_9C[0x14]; /* No code names this field. */
++    u8 unk_9C[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0x9C)]; /* No code names this field. */
+@@ -1858 +1934 @@
+-    u8 unk_B8[0x6C]; /* No code names this field. */
++    u8 unk_B8[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB8)]; /* No code names this field. */
+@@ -1860 +1936 @@
+-    u8 unk_128[0x160]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1864,0 +1941,2 @@
++_Static_assert(offsetof(M699MotionControllerWork, timer) == M699_WORK_OFFSET(0x290), "m699 M699MotionControllerWork native view");
++_Static_assert(sizeof(M699MotionControllerWork) <= sizeof(M699Record), "m699 M699MotionControllerWork fits model owner");
+@@ -1867 +1945 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -1869 +1947 @@
+-    u8 unk_88[0x0C]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x94) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -1871 +1949 @@
+-    u8 unk_A0[0x10]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -1873 +1951 @@
+-    u8 unk_B4[0x70]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -1875 +1953 @@
+-    u8 unk_128[0x168]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -1878,9 +1956,4 @@
+-
+-typedef struct M699MotionController {
+-    u8 unk_0[0x40]; /* No code names this field. */
+-    s16 *modelId;
+-    u8 unk_44[0x18]; /* No code names this field. */
+-    M699MotionChild *work;
+-} M699MotionController;
+-
+-extern void fn_1_F740(M699MotionChild *work, s16 motionId);
++_Static_assert(offsetof(M699MotionChild, updateCount) == M699_WORK_OFFSET(0x290), "m699 M699MotionChild native view");
++_Static_assert(sizeof(M699MotionChild) <= sizeof(M699Record), "m699 M699MotionChild fits model owner");
++
++extern void fn_1_F740(void *work, s32 motionId);
+@@ -1936 +2009 @@
+-void fn_1_137A4(M699MotionController *controller)
++void fn_1_137A4(OMOBJ *controller)
+@@ -1952 +2025 @@
+-    requestedWork = controller->work;
++    requestedWork = controller->data;
+@@ -1954 +2027 @@
+-    requestModelId = *controller->modelId;
++    requestModelId = controller->mdlId[0];
+@@ -1956 +2029 @@
+-    work = controller->work;
++    work = controller->data;
+@@ -1958 +2031 @@
+-    modelId = *controller->modelId;
++    modelId = controller->mdlId[0];
+@@ -1968 +2041 @@
+-        motionWork = controller->work;
++        motionWork = controller->data;
+@@ -1970 +2043 @@
+-        motionId = *controller->modelId;
++        motionId = controller->mdlId[0];
+@@ -2068 +2141 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -2070 +2143 @@
+-    u8 unk_88[0xC]; /* No code names this field. */
++    u8 unk_88[M699_WORK_OFFSET(0x94) - M699_WORK_OFFSET(0x88)]; /* No code names this field. */
+@@ -2072 +2145 @@
+-    u8 unk_A0[0x10]; /* No code names this field. */
++    u8 unk_A0[M699_WORK_OFFSET(0xB0) - M699_WORK_OFFSET(0xA0)]; /* No code names this field. */
+@@ -2074 +2147 @@
+-    u8 unk_B4[0x70]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x124) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -2076 +2149 @@
+-    u8 unk_128[0x168]; /* No code names this field. */
++    u8 unk_128[M699_WORK_OFFSET(0x290) - M699_WORK_OFFSET(0x128)]; /* No code names this field. */
+@@ -2078,0 +2152,2 @@
++_Static_assert(offsetof(M699MotionBehaviorRenderWork, updateCount) == M699_WORK_OFFSET(0x290), "m699 M699MotionBehaviorRenderWork native view");
++_Static_assert(sizeof(M699MotionBehaviorRenderWork) <= sizeof(M699Record), "m699 M699MotionBehaviorRenderWork fits model owner");
+@@ -2087 +2162 @@
+-    u8 unk_0[0xB0]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0xB0)]; /* No code names this field. */
+@@ -2089 +2164 @@
+-    u8 unk_B4[0x1D4]; /* No code names this field. */
++    u8 unk_B4[M699_WORK_OFFSET(0x288) - M699_WORK_OFFSET(0xB4)]; /* No code names this field. */
+@@ -2093 +2168 @@
+-    u8 unk_294[0xC]; /* No code names this field. */
++    u8 unk_294[M699_WORK_OFFSET(0x2A0) - M699_WORK_OFFSET(0x294)]; /* No code names this field. */
+@@ -2095 +2170 @@
+-    u8 unk_2A4[4]; /* No code names this field. */
++    u8 unk_2A4[M699_WORK_OFFSET(0x2A8) - M699_WORK_OFFSET(0x2A4)]; /* No code names this field. */
+@@ -2097,0 +2173,2 @@
++_Static_assert(offsetof(M699MotionBehaviorWork, sequenceTimer) == M699_WORK_OFFSET(0x2A8), "m699 M699MotionBehaviorWork native view");
++_Static_assert(sizeof(M699MotionBehaviorWork) <= sizeof(M699Record), "m699 M699MotionBehaviorWork fits model owner");
+@@ -2209 +2286 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -2211,0 +2289,2 @@
++_Static_assert(offsetof(M699DirectionWork, position) == M699_WORK_OFFSET(0x7C), "m699 M699DirectionWork native view");
++_Static_assert(sizeof(M699DirectionWork) <= sizeof(M699Record), "m699 M699DirectionWork fits model owner");
+@@ -2253 +2332 @@
+-    u8 unk_0[0x7C]; /* No code names this field. */
++    u8 unk_0[M699_WORK_OFFSET(0x7C)]; /* No code names this field. */
+@@ -2256 +2335 @@
+-    u8 unk_94[0x2DC]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x370) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -2258,0 +2338,2 @@
++_Static_assert(offsetof(M699CameraRecord, result) == M699_WORK_OFFSET(0x370), "m699 M699CameraRecord native view");
++_Static_assert(sizeof(M699CameraRecord) <= sizeof(M699Record), "m699 M699CameraRecord fits model owner");
+@@ -2281 +2362 @@
+-    u8 unk_4[0x2C]; /* No code names this field. */
++    u8 unk_4[M699_WORK_OFFSET(0x30) - M699_WORK_OFFSET(0x4)]; /* No code names this field. */
+@@ -2283 +2364 @@
+-    u8 unk_3C[0x40]; /* No code names this field. */
++    u8 unk_3C[M699_WORK_OFFSET(0x7C) - M699_WORK_OFFSET(0x3C)]; /* No code names this field. */
+@@ -2286 +2367 @@
+-    u8 unk_94[0x2D0]; /* No code names this field. */
++    u8 unk_94[M699_WORK_OFFSET(0x364) - M699_WORK_OFFSET(0x94)]; /* No code names this field. */
+@@ -2288 +2369 @@
+-    u8 unk_368[4]; /* No code names this field. */
++    u8 unk_368[M699_WORK_OFFSET(0x36C) - M699_WORK_OFFSET(0x368)]; /* No code names this field. */
+@@ -2296,2 +2377,2 @@
+-    u8 unk_388[0x10]; /* No code names this field. */
+-    u32 result;
++    u8 unk_388[M699_WORK_OFFSET(0x398) - M699_WORK_OFFSET(0x388)]; /* No code names this field. */
++    void *result;
+@@ -2298,0 +2380,2 @@
++_Static_assert(offsetof(M699CameraAdjustmentState, result) == M699_WORK_OFFSET(0x398), "m699 M699CameraAdjustmentState native view");
++_Static_assert(sizeof(M699CameraAdjustmentState) <= sizeof(M699Record), "m699 M699CameraAdjustmentState fits model owner");
+@@ -2332 +2415 @@
+-                work->result = 0;
++                work->result = NULL;
+@@ -2383 +2466 @@
+-void fn_1_14E58(void *camera, s32 value)
++void fn_1_14E58(void *camera, void *value)

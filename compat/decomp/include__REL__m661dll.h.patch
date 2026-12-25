@@ -1,0 +1,16 @@
+--- a/include/REL/m661dll.h
++++ b/include/REL/m661dll.h
+@@ -2,0 +3,2 @@
++
++#include "game/mg/actman.h"
+@@ -10,0 +13,7 @@
++s16 fn_1_8DD4(void);
++s16 fn_1_8E14(void);
++s32 fn_1_BA38(void);
++s16 fn_1_BAA0(void);
++s32 fn_1_BAE0(void);
++s32 fn_1_BD20(void);
++s32 fn_1_BD48(void);
+@@ -15,0 +25,2 @@
++int fn_1_68A8(COL_NARROW_PARAM *first, COL_NARROW_PARAM *second);
++void fn_1_6928(MGACTOR *actor, intptr_t param);

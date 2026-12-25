@@ -1,0 +1,10 @@
+--- a/src/REL/mgmdecathlondll/players.c
++++ b/src/REL/mgmdecathlondll/players.c
+@@ -2,0 +3 @@
++#include "string.h"
+@@ -126,2 +127,3 @@
+-        object->data = HuMemDirectMallocNum(HEAP_HEAP, 60, 0x10000000);
+-        memset(object->data, 0, 60);
++        object->data = HuMemDirectMallocNum(
++            HEAP_HEAP, sizeof(DecathlonPlayerActorData), 0x10000000);
++        memset(object->data, 0, sizeof(DecathlonPlayerActorData));

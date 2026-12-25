@@ -1,0 +1,4 @@
+--- a/src/REL/mgmbingodll/model.c
++++ b/src/REL/mgmbingodll/model.c
+@@ -5,0 +6 @@
++#include "game/audio.h"

@@ -47,13 +47,17 @@ async function openFixtureSource() {
     return { fixture, source };
 }
 
-test("buildOutputItems: content-only run writes wanted files, then boot.bin, then fst.bin last", async () => {
+test("buildOutputItems: content-only run writes wanted files, then graphics, boot.bin, then fst.bin last", async () => {
     const { source } = await openFixtureSource();
     const items = buildOutputItems(source, null);
-    assertEqual(items.length, source.wantedFiles.length + 2); // + sys/boot.bin + sys/fst.bin
+    assertEqual(items.length, source.wantedFiles.length + 3); // visuals, boot.bin, fst.bin
+    assertEqual(items.at(-3).path, "content/GP6E01/sys/visuals-v1.bin");
+    assertEqual(source.visuals.length, 119528);
+    assertEqual(source.visuals[85207], 37);
+    assertEqual(source.visuals[85208], 73);
     assertEqual(items[items.length - 1].path, "content/GP6E01/sys/fst.bin");
     assertEqual(items[items.length - 2].path, "content/GP6E01/sys/boot.bin");
-    for (const item of items.slice(0, -2)) {
+    for (const item of items.slice(0, -3)) {
         assertEqual(item.path.startsWith("content/GP6E01/files/"), true, item.path);
     }
 });
@@ -126,7 +130,7 @@ test("runPackage: cancelling mid-run stops early and reports CANCELLED", async (
     });
     assertEqual(status.state, STATE.CANCELLED);
     assertEqual(sink.finished, false);
-    assertEqual(sink.written.length < source.wantedFiles.length + 2, true, "expected an early stop");
+    assertEqual(sink.written.length < source.wantedFiles.length + 3, true, "expected an early stop");
 });
 
 test("runPackage: a sink failure is reported as FAILED with the error message, and abort() is called", async () => {

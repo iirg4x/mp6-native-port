@@ -1,0 +1,4 @@
+--- a/include/REL/m634DLL/object_work.h
++++ b/include/REL/m634DLL/object_work.h
+@@ -5,0 +6 @@
++    MP6_REL_ALLOCATORS

@@ -1,0 +1,16 @@
+--- a/src/REL/micquizishidll/cube.c
++++ b/src/REL/micquizishidll/cube.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -173,0 +175 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "dai", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -189 +191 @@
+-    lbl_1_bss_122C->data = HuMemDirectMallocNum(HEAP_HEAP, 0x1C, 0x10000000);
++    lbl_1_bss_122C->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(QuizCharacterMotionView), 0x10000000);
+@@ -192 +194 @@
+-    lbl_1_bss_1228->data = HuMemDirectMallocNum(HEAP_HEAP, 0x1C, 0x10000000);
++    lbl_1_bss_1228->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(QuizCharacterMotionView), 0x10000000);
+@@ -576 +578,2 @@
+-            (s16)(lbl_1_bss_1070[index].positionX + 0x140),
++            /* The clue tiles follow the center of the scene in widescreen. */
++            (s16)(lbl_1_bss_1070[index].positionX + mp6_widescreen_render_width() / 2),

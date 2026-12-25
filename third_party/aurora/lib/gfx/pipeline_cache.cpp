@@ -10,6 +10,7 @@ EM_JS(int, aurora_web_async_shaders, (), { return globalThis.mp6AsyncShaders ? 1
 #endif
 
 #include "clear.hpp"
+#include "upscale.hpp"
 #include "../fs_helper.hpp"
 #include "../gx/pipeline.hpp"
 #include "../gx/shader_info.hpp"
@@ -73,8 +74,11 @@ EM_JS(int, aurora_web_async_shaders, (), { return globalThis.mp6AsyncShaders ? 1
 //    prewarm off for that launch.
 namespace aurora::webgpu {
 // webgpu/gpu_cache.cpp: drops Dawn's blob cache when the adapter/driver
-// changed (its entries can't be used again) or it outgrew its budget.
-void cache_check_identity();
+// changed (its entries can't be used again) or it outgrew its budget; true
+// when it did.
+bool cache_check_identity();
+// Remembers the blob cache's size once a first-launch build has filled it.
+void cache_note_full_build();
 } // namespace aurora::webgpu
 
 namespace aurora::gfx {
@@ -98,6 +102,14 @@ constexpr uint32_t BootScene = 0xFFFFFFFEu;
 constexpr bool ReleaseOtherScenePipelines = true;
 #else
 constexpr bool ReleaseOtherScenePipelines = false;
+#endif
+// Mobile and browser players never populate the desktop fallback set.
+// Avoid reading, decompressing and sorting the entire seed to keep zero
+// entries. Developer builds still allow explicit cross-platform overrides.
+#ifdef AURORA_PLAYER_BUILD
+constexpr bool PrewarmUberSet = !ReleaseOtherScenePipelines;
+#else
+constexpr bool PrewarmUberSet = true;
 #endif
 constexpr uint32_t SceneReleaseIdleFrames = 120;
 // How many pipelines a scene change may leave resident before it releases the
@@ -142,9 +154,11 @@ struct PendingPipeline {
   PipelineRef hash;
   uint32_t firstFrameUsed = UINT32_MAX;
   NewPipelineCallback create;
-  bool prewarm = false; // queued ahead of use (scene set), not by a draw
+  bool prewarm = false; // queued ahead of use, not by a draw
+  bool sharedPrewarm = false; // independent of the scene that asked for it
   bool warmup = false;    // part of the first-launch build (counted in its progress)
   bool transient = false; // first-launch build only: released once built
+  bool ahead = false;     // [MP6] the next scene's set (prewarm_next_pipeline_scene)
 };
 
 struct PipelineCacheWrite {
@@ -169,7 +183,8 @@ static std::mutex g_pipelineMutex;
 // (the browser) build between frames instead (end_pipeline_frame).
 static bool g_hasPipelineThread = false;
 static size_t g_pipelinesPerFrame = 0;
-// The first-launch build is running behind its progress screen.
+// The first-launch build is running (behind its progress screen, or in the
+// background beside the menu and the game).
 static bool g_warmupActive = false;
 #if defined(__EMSCRIPTEN__)
 // Pipelines a frame actually draws with: a few per frame.
@@ -210,6 +225,30 @@ static std::deque<PendingPipeline> g_backgroundPipelineQueue;
 static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
 // Ubershader pipelines: never released, so a fallback draw never waits.
 static absl::flat_hash_set<PipelineRef> g_pinnedPipelines;
+// First-launch build entries nothing else has asked for yet (compile threads),
+// built after g_pipelineQueue and before g_backgroundPipelineQueue, in
+// g_warmupOrder (hashes taken out meanwhile are skipped). A map: a scene's set
+// and its draws look entries up among thousands.
+static absl::flat_hash_map<PipelineRef, PendingPipeline> g_warmupEntries;
+static std::deque<PipelineRef> g_warmupOrder;
+// In flight while a scene or draw asked for it: kept when built, even if the
+// first-launch build queued it as transient.
+static absl::flat_hash_set<PipelineRef> g_keepPipelines;
+// The first-launch build runs beside the menu and the game, not behind its
+// progress screen.
+static bool g_warmupBackground = false;
+#if defined(_WIN32) && defined(AURORA_PLAYER_BUILD)
+constexpr bool PrepareDesktopPipelines = true;
+#else
+constexpr bool PrepareDesktopPipelines = false;
+#endif
+static std::atomic_bool g_warmupMaterial{false};
+static bool g_residentOnly = false;
+// No game scene yet (title, launcher menus): the first-launch build may use
+// every compile thread. Guarded by g_pipelineMutex, like g_warmupBuilding
+// (first-launch entries being built).
+static bool g_warmupMenu = true;
+static size_t g_warmupBuilding = 0;
 // First-launch build progress (aurora_pipeline_warmup_*).
 static std::atomic<uint32_t> g_warmupTotal{0};
 static std::atomic<uint32_t> g_warmupDone{0};
@@ -218,6 +257,10 @@ static size_t g_prewarmOutstanding = 0;
 // Scene prewarm still queued; threadless backends build faster while nonzero.
 static size_t g_scenePrewarmLeft = 0;
 static bool g_prewarmDisabled = false;
+// [MP6] Dawn's blob cache was emptied at this launch (over its size budget,
+// or another GPU/driver): every compiled pipeline is gone, so the first-launch
+// build must fill it again even if it was done for this identity before.
+static bool g_dawnCacheCleared = false;
 
 static sqlite3* g_pipelineCacheDb = nullptr;
 static sqlite3_stmt* g_pipelineCacheUpsertStmt = nullptr;
@@ -458,6 +501,7 @@ static bool register_sdl_vfs() {
   return g_sdlVfsRegisterResult == SQLITE_OK;
 }
 
+#ifndef AURORA_PLAYER_BUILD
 // Stall telemetry (aurora_pipeline_stats_take): a stall is a lookup that had
 // to build its pipeline, or wait for one being built, before it could draw.
 // Window counters reset on each take; builds count every creation on any thread.
@@ -484,13 +528,18 @@ static void stat_record_stall(uint64_t startNs) noexcept {
   while (ns > prev && !g_statStallMaxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
   }
 }
+#endif
 
 template <typename Fn>
 static wgpu::RenderPipeline timed_build(Fn&& fn) {
+#ifndef AURORA_PLAYER_BUILD
   const uint64_t start = stat_now_ns();
+#endif
   wgpu::RenderPipeline pipeline = fn();
+#ifndef AURORA_PLAYER_BUILD
   g_statBuilt.fetch_add(1, std::memory_order_relaxed);
   g_statBuildNs.fetch_add(stat_now_ns() - start, std::memory_order_relaxed);
+#endif
   return pipeline;
 }
 
@@ -528,6 +577,7 @@ static wgpu::RenderPipeline create_custom_pipeline(const CustomPipelineConfig& c
   return desc->create(config.key.data(), config.keySize);
 }
 
+#ifndef AURORA_PLAYER_BUILD
 static std::atomic<uint32_t> queuedPipelines{};
 static std::atomic<uint32_t> createdPipelines{};
 
@@ -535,6 +585,7 @@ void read_pipeline_stats(AuroraStats& stats) noexcept {
   stats.queuedPipelines = queuedPipelines.load(std::memory_order_relaxed);
   stats.createdPipelines = createdPipelines.load(std::memory_order_relaxed);
 }
+#endif
 
 template <typename PipelineConfig>
 static PipelineCacheWrite make_pipeline_cache_write(ShaderType type, PipelineRef hash, const PipelineConfig& config,
@@ -557,7 +608,7 @@ static PipelineCacheWrite make_pipeline_cache_write(ShaderType type, PipelineRef
 // main sample count, so sets recorded at another anti-aliasing setting (the
 // bundled seed, or before the player changed it) still prewarm the right ones.
 static bool is_main_target(const gx::PipelineConfig& config) {
-  return config.msaaSamples == webgpu::g_graphicsConfig.msaaSamples;
+  return !config.shadowMask && config.msaaSamples == webgpu::g_graphicsConfig.msaaSamples;
 }
 static bool is_main_target(const clear::PipelineConfig& config) {
   return config.msaaSamples == webgpu::g_graphicsConfig.msaaSamples;
@@ -566,12 +617,40 @@ template <typename PipelineConfig>
 static bool is_main_target(const PipelineConfig&) {
   return false;
 }
-static void remap_main_target(gx::PipelineConfig& config) { config.msaaSamples = webgpu::g_graphicsConfig.msaaSamples; }
+static void remap_main_target(gx::PipelineConfig& config, uint32_t samples = webgpu::g_graphicsConfig.msaaSamples,
+                              bool material = g_warmupMaterial.load()) {
+  if (config.shadowMask) return;
+  config.msaaSamples = static_cast<decltype(config.msaaSamples)>(samples);
+#ifdef _WIN32
+  // The four variants all describe the ordinary draw on a single-sample target.
+  if (config.msaaSamples != 4) config.sampleMask = 0;
+  // New recordings include the material pass. Replay the same water, TEV
+  // and fixed function state without its extra output on a color-only target.
+  if (PrepareDesktopPipelines && (!material || config.msaaSamples != 1)) {
+    auto& shader = config.shaderConfig;
+    shader.materialMode = 0;
+    shader.materialTag254 = 0;
+    shader.materialUnitStage0 = 0;
+    shader.materialSkipFirst = 0;
+    shader.materialSkipCount = 0;
+  }
+#endif
+}
 static void remap_main_target(clear::PipelineConfig& config) {
   config.msaaSamples = webgpu::g_graphicsConfig.msaaSamples;
 }
 template <typename PipelineConfig>
 static void remap_main_target(PipelineConfig&) {}
+
+// [MP6] Motion vectors (temporal upscalers, motion blur) are part of a
+// main-target pipeline's config. Recordings carry whatever the recording
+// device drew (the seed none, a player both), so main-target rows replay
+// without them, and with them as well while presented frames write them
+// (hidden frames never do).
+static void set_motion_vectors(gx::PipelineConfig& config, bool on) { config.shaderConfig.motionVectors = on ? 1 : 0; }
+static void set_motion_vectors(clear::PipelineConfig& config, bool on) { config.motionVectors = on ? 1 : 0; }
+template <typename PipelineConfig>
+static void set_motion_vectors(PipelineConfig&, bool) {}
 
 static void pipeline_cache_abort();
 static bool write_pipeline_cache_record(const PipelineCacheWrite& write);
@@ -667,7 +746,24 @@ static PendingPipeline* touch_pending_pipeline(PipelineRef hash, PipelinePriorit
 
   auto backgroundIt = find_pending_pipeline(g_backgroundPipelineQueue, hash);
   if (backgroundIt == g_backgroundPipelineQueue.end()) {
-    return nullptr;
+    auto warmupIt = g_warmupEntries.find(hash);
+    if (warmupIt == g_warmupEntries.end()) {
+      g_keepPipelines.insert(hash); // in flight: keep it when it lands
+      return nullptr;
+    }
+    if (priority == PipelinePriority::Background) {
+      return &warmupIt->second;
+    }
+    // Wanted now: ahead of the rest of the first-launch build, and kept.
+    PendingPipeline pending = std::move(warmupIt->second);
+    g_warmupEntries.erase(warmupIt);
+    pending.transient = false;
+    if (priority == PipelinePriority::Blocking) {
+      g_pipelineQueue.emplace_front(std::move(pending));
+      return &g_pipelineQueue.front();
+    }
+    g_pipelineQueue.emplace_back(std::move(pending));
+    return &g_pipelineQueue.back();
   }
   switch (priority) {
   case PipelinePriority::Background:
@@ -696,14 +792,36 @@ static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {
       return pending;
     }
   }
+  if (auto it = g_warmupEntries.find(hash); it != g_warmupEntries.end()) {
+    PendingPipeline pending = std::move(it->second);
+    g_warmupEntries.erase(it);
+    return pending;
+  }
+  g_keepPipelines.insert(hash); // in flight: the caller waits for it
+  return std::nullopt;
+}
+
+// The next first-launch build entry nothing has taken out meanwhile.
+static std::optional<PendingPipeline> pop_warmup_locked() {
+  while (!g_warmupOrder.empty()) {
+    const PipelineRef hash = g_warmupOrder.front();
+    g_warmupOrder.pop_front();
+    if (auto it = g_warmupEntries.find(hash); it != g_warmupEntries.end()) {
+      PendingPipeline pending = std::move(it->second);
+      g_warmupEntries.erase(it);
+      return pending;
+    }
+  }
   return std::nullopt;
 }
 
 static void notify_pipeline_ready(bool queued) {
+#ifndef AURORA_PLAYER_BUILD
   ++createdPipelines;
   if (queued) {
     --queuedPipelines;
   }
+#endif
   g_pipelineReadyCv.notify_all();
 }
 
@@ -713,7 +831,7 @@ static void finish_pipeline_build(PipelineRef hash, uint32_t firstFrameUsed, boo
                                   bool transient = false) {
   {
     std::lock_guard lock{g_pipelineMutex};
-    if (!transient) {
+    if (g_keepPipelines.erase(hash) > 0 || !transient) {
       g_pipelines.try_emplace(hash, CachedPipeline{
                                         .pipeline = std::move(pipeline),
                                         .firstFrameUsed = firstFrameUsed,
@@ -725,7 +843,9 @@ static void finish_pipeline_build(PipelineRef hash, uint32_t firstFrameUsed, boo
       g_warmupDone.fetch_add(1, std::memory_order_relaxed);
     }
     if (prewarm) {
+#ifndef AURORA_PLAYER_BUILD
       g_statPrewarmed.fetch_add(1, std::memory_order_relaxed);
+#endif
       prewarm_finished_locked();
     }
   }
@@ -733,6 +853,51 @@ static void finish_pipeline_build(PipelineRef hash, uint32_t firstFrameUsed, boo
 }
 
 static PipelineRef g_lastPipelineRef = std::numeric_limits<PipelineRef>::max();
+
+#ifndef AURORA_PLAYER_BUILD
+// [MP6] MP6_GPU_DRAW_TIMES=1 (diagnostic): what each GX pipeline is, for the
+// per-draw GPU time report.
+bool draw_times_enabled() noexcept {
+  static const bool on = [] {
+    const char* env = std::getenv("MP6_GPU_DRAW_TIMES");
+    return env != nullptr && env[0] == '1';
+  }();
+  return on;
+}
+static std::mutex g_pipelineNamesMutex;
+static std::unordered_map<PipelineRef, std::string> g_pipelineNames;
+static void note_gx_pipeline(PipelineRef hash, const gx::PipelineConfig& config) {
+  std::lock_guard lock{g_pipelineNamesMutex};
+  if (g_pipelineNames.contains(hash)) return;
+  const auto& sc = config.shaderConfig;
+  uint32_t texMaps = 0, lit = 0;
+  for (uint32_t i = 0; i < sc.tevStageCount && i < sc.tevStages.size(); ++i)
+    texMaps += sc.tevStages[i].texMapId != GX_TEXMAP_NULL ? 1 : 0;
+  for (const auto& cc : sc.colorChannels) lit += cc.lightingEnabled ? 1 : 0;
+  char text[288];
+  std::snprintf(text, sizeof text,
+                "tev %u tex %u ind %u lit %u ppl %u fog %u alphaTest %u:%u/%u:%u op %u blend %u %u>%u dstA %x z %u%u%u col %u alpha %u motion %u mat %u",
+                sc.tevStageCount, texMaps, sc.numIndStages, lit, unsigned(sc.perPixelLighting), unsigned(sc.fogType),
+                unsigned(sc.alphaCompare.comp0), unsigned(sc.alphaCompare.ref0), unsigned(sc.alphaCompare.comp1),
+                unsigned(sc.alphaCompare.ref1), unsigned(sc.alphaCompare.op), unsigned(config.blendMode),
+                unsigned(config.blendFacSrc), unsigned(config.blendFacDst), unsigned(config.dstAlpha),
+                unsigned(config.depthCompare), unsigned(config.depthFunc), unsigned(config.depthUpdate),
+                unsigned(config.colorUpdate), unsigned(config.alphaUpdate), unsigned(sc.motionVectors),
+                unsigned(sc.materialMode));
+  g_pipelineNames.emplace(hash, text);
+}
+std::string gx_pipeline_name(PipelineRef hash) {
+  std::lock_guard lock{g_pipelineNamesMutex};
+  const auto it = g_pipelineNames.find(hash);
+  return it != g_pipelineNames.end() ? it->second : std::string("(not a GX config: ubershader or other)");
+}
+template <typename Config>
+static void note_pipeline_config(PipelineRef hash, ShaderType type, const Config& config) {
+  if constexpr (std::is_same_v<Config, gx::PipelineConfig>) {
+    if (type == ShaderType::GX && draw_times_enabled()) note_gx_pipeline(hash, config);
+  }
+}
+#endif
 
 constexpr size_t GxReadyPipelineMemoSize = 64;
 struct GxReadyPipelineMemoEntry {
@@ -783,16 +948,24 @@ static void publish_shader_info(const PipelineConfig& config, CachedPipeline& ca
 
 static void tag_pipeline_scene(ShaderType type, PipelineRef hash, bool mainTarget);
 
+
+enum class Prewarm { None, Scene, Shared };
+
 template <typename PipelineConfig>
 static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& config,
                                       wgpu::RenderPipeline (*create)(const PipelineConfig&),
                                       PipelinePriority priority = PipelinePriority::Normal,
                                       std::optional<uint32_t> firstFrameUsedOverride = std::nullopt,
-                                      gx::ShaderInfo* shaderInfo = nullptr, bool prewarm = false,
+                                      gx::ShaderInfo* shaderInfo = nullptr, Prewarm prepare = Prewarm::None,
                                       bool* readyOut = nullptr) {
   ZoneScoped;
 
   const PipelineRef hash = xxh3_hash(config, static_cast<HashType>(type));
+#ifndef AURORA_PLAYER_BUILD
+  note_pipeline_config(hash, type, config);
+#endif
+  const bool prewarm = prepare != Prewarm::None;
+  const bool sharedPrewarm = prepare == Prewarm::Shared;
   const bool blocking = priority == PipelinePriority::Blocking;
   // Fallback: like Blocking for ready pipelines, never waits or builds here.
   const bool fallback = priority == PipelinePriority::Fallback;
@@ -812,10 +985,14 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
   constexpr bool webAsync = false;
   constexpr bool webDefer = false;
 #endif
-  if (!blocking && !fallback && hash == g_lastPipelineRef) {
-    return g_lastPipelineRef;
+  // Custom prewarm can come from frame decode while the worker draws.
+  // Only the drawing thread owns the most recent lookup.
+  if (!sharedPrewarm) {
+    if (!blocking && !fallback && hash == g_lastPipelineRef) {
+      return g_lastPipelineRef;
+    }
+    g_lastPipelineRef = hash;
   }
-  g_lastPipelineRef = hash;
   const uint32_t firstFrameUsed = firstFrameUsedOverride.value_or(current_frame());
   constexpr bool isGxPipelineConfig = std::is_same_v<PipelineConfig, gx::PipelineConfig>;
   const bool memoEligible = isGxPipelineConfig && type == ShaderType::GX && (blocking || fallback) &&
@@ -848,7 +1025,9 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
     }
   }
   bool notifyWorker = false;
+#ifndef AURORA_PLAYER_BUILD
   uint64_t stallStart = 0;
+#endif
   const bool persist = priority != PipelinePriority::Background && !prewarm;
   bool pipelineReady = false;
   // Built by this thread, outside the lock: a still-queued entry taken out of
@@ -859,9 +1038,11 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
   {
     std::scoped_lock guard{g_pipelineMutex};
     auto pipelineIt = g_pipelines.find(hash);
+#ifndef AURORA_PLAYER_BUILD
     if (blocking && pipelineIt == g_pipelines.end()) {
       stallStart = stat_now_ns();
     }
+#endif
     if (pipelineIt != g_pipelines.end()) {
       pipelineReady = true;
       pipelineIt->second.lastFrameUsed = current_frame();
@@ -891,6 +1072,12 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
         }
       } else {
         auto* pending = touch_pending_pipeline(hash, priority);
+        if (pending && sharedPrewarm) {
+          // Keep an existing scene or first-launch request across a swap.
+          pending->sharedPrewarm = true;
+          pending->transient = false;
+          pending->ahead = false;
+        }
         if (pending != nullptr && firstFrameUsed < pending->firstFrameUsed) {
           pending->firstFrameUsed = firstFrameUsed;
           if (persist) {
@@ -923,6 +1110,7 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
           // Only a queued miss needs an owning copy. Cache hits do not allocate.
           .create = [config, create] { return create(config); },
           .prewarm = prewarm,
+          .sharedPrewarm = sharedPrewarm,
       };
       switch (priority) {
       case PipelinePriority::Background:
@@ -943,7 +1131,9 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
       if (persist) {
         cacheWrite = make_pipeline_cache_write(type, hash, config, firstFrameUsed);
       }
+#ifndef AURORA_PLAYER_BUILD
       ++queuedPipelines;
+#endif
       notifyWorker = true;
     }
   }
@@ -996,9 +1186,11 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
     }
   }
 
+#ifndef AURORA_PLAYER_BUILD
   if (stallStart != 0) {
     stat_record_stall(stallStart);
   }
+#endif
 
   if (readyOut != nullptr) {
     *readyOut = pipelineReady;
@@ -1088,6 +1280,9 @@ static sqlite3* open_pipeline_cache_seed_db(const std::string& path) {
     sqlite3_close(seedDb);
     return nullptr;
   }
+  // The SDL VFS opens no temporary files: sorts that outgrow the page cache
+  // (collect_uber_configs' GROUP BY over a 1.8 MB seed) must stay in memory.
+  sqlite::exec(seedDb, "PRAGMA temp_store=MEMORY;");
 
   return seedDb;
 }
@@ -1125,8 +1320,11 @@ static void write_meta(const char* key, const std::string& value) {
 static sqlite3* g_seedDb = nullptr;
 static sqlite3_stmt* g_seedSceneStmt = nullptr;
 static std::string g_seedId; // aurora_meta seed_id of the bundled seed
+static std::string g_warmupSeedId;
+#if !defined(AURORA_PLAYER_BUILD) || defined(__EMSCRIPTEN__)
 // "<seed_id>", or why there is none: shown by aurora_pipeline_seed_status().
 static std::string g_seedStatus = "not opened";
+#endif
 
 static void close_seed() {
   if (g_seedSceneStmt != nullptr) {
@@ -1145,18 +1343,28 @@ static void open_seed() {
   g_seedDb = open_pipeline_cache_seed_db(seedPath);
   if (g_seedDb == nullptr) {
     g_seedId.clear();
+    g_warmupSeedId.clear();
+#if !defined(AURORA_PLAYER_BUILD) || defined(__EMSCRIPTEN__)
     g_seedStatus = "missing or unreadable: " + seedPath;
+#endif
     return;
   }
   g_seedId = read_meta(g_seedDb, "seed_id").value_or("unversioned");
+  // Only strict GX additions can share the last completed desktop build.
+  // Crash recovery and reporting still use the exact current seed ID.
+  g_warmupSeedId = PrepareDesktopPipelines ? read_meta(g_seedDb, "warmup_base").value_or(g_seedId) : g_seedId;
+#if !defined(AURORA_PLAYER_BUILD) || defined(__EMSCRIPTEN__)
   g_seedStatus = g_seedId;
+#endif
   if (sqlite3_prepare_v2(g_seedDb,
                          "SELECT c.type, c.hash, c.config_version, c.config_size, c.config, s.main_target, s.first_use "
                          "FROM pipeline_scene_v2 s JOIN pipeline_cache c ON c.type = s.type AND c.hash = s.hash "
                          "WHERE s.scene = ? ORDER BY s.first_use ASC",
                          -1, &g_seedSceneStmt, nullptr) != SQLITE_OK) {
     Log.warn("Bundled pipeline seed '{}' has no scene sets: {}", seedPath, sqlite3_errmsg(g_seedDb));
+#if !defined(AURORA_PLAYER_BUILD) || defined(__EMSCRIPTEN__)
     g_seedStatus = "no scene sets: " + seedPath;
+#endif
     close_seed();
     return;
   }
@@ -1483,6 +1691,35 @@ static void pipeline_cache_writer() {
   }
 }
 
+// Background entries (the ubershader states, seconds each) being built. One
+// compile thread always stays free of them, so a scene's set queued meanwhile
+// starts at once: four threads deep in ubershader states held boot's first
+// frames for the full 1.5 s cap after the first-launch build.
+static size_t g_backgroundBuilding = 0; // guarded by g_pipelineMutex
+
+// Snapshot the attachments before handing the scan to a low-priority worker.
+// Picture settings can change while a previous request is still running.
+struct UberTargets {
+  bool motion;
+  bool material;
+  uint32_t samples = webgpu::g_graphicsConfig.msaaSamples;
+};
+static std::optional<UberTargets> g_uberSetQueued; // guarded by g_pipelineMutex
+static void prewarm_uber_set(UberTargets targets);
+
+// A first-launch build in the background, once a game scene runs: at most
+// this many of its entries build at a time, so the other compile threads stay
+// free for what the scene asks for. MP6_PIPELINE_WARMUP_GAME_THREADS sets it.
+static size_t warmup_game_threads() {
+  static const size_t threads = [] {
+    if (const char* env = std::getenv("MP6_PIPELINE_WARMUP_GAME_THREADS"); env != nullptr && env[0] != '\0') {
+      return static_cast<size_t>(std::clamp(std::atoi(env), 1, 8));
+    }
+    return size_t{2};
+  }();
+  return threads;
+}
+
 // Native compile threads: drain the queues, wanted-now entries first.
 static void pipeline_worker() {
 #ifdef TRACY_ENABLE
@@ -1491,23 +1728,61 @@ static void pipeline_worker() {
   // Below the game and render threads: prewarm must not take their cores.
   SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
 
+  const auto backgroundAllowed = [] {
+    return !g_backgroundPipelineQueue.empty() &&
+           (g_pipelineThreads.size() <= 1 || g_backgroundBuilding + 1 < g_pipelineThreads.size());
+  };
+  const auto warmupAllowed = [] {
+    return !g_warmupEntries.empty() && (g_warmupMenu || g_warmupBuilding < warmup_game_threads());
+  };
   while (true) {
     PendingPipeline pending;
+    bool background = false;
+    bool warmup = false;
     {
       std::unique_lock lock{g_pipelineMutex};
-      g_pipelineQueueCv.wait(lock, [] {
-        return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
+      g_pipelineQueueCv.wait(lock, [&] {
+        return g_uberSetQueued || !g_pipelineQueue.empty() || warmupAllowed() || backgroundAllowed() ||
+               g_pipelineThreadEnd;
       });
       if (g_pipelineThreadEnd) {
         break;
       }
-      auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
-      pending = std::move(source.front());
-      source.pop_front();
+      // A lone worker should start the announced title before the catalog
+      // scan. With several workers, scan while the others restore the title.
+      if (g_uberSetQueued &&
+          (g_pipelineThreads.size() > 1 || (g_pipelineQueue.empty() &&
+           (g_backgroundPipelineQueue.empty() || !g_backgroundPipelineQueue.front().ahead)))) {
+        const auto targets = *g_uberSetQueued;
+        g_uberSetQueued.reset();
+        lock.unlock();
+        prewarm_uber_set(targets);
+        continue;
+      }
+      if (!g_pipelineQueue.empty()) {
+        pending = std::move(g_pipelineQueue.front());
+        g_pipelineQueue.pop_front();
+      } else if (warmupAllowed()) {
+        pending = std::move(*pop_warmup_locked());
+        warmup = true;
+        ++g_warmupBuilding;
+      } else {
+        pending = std::move(g_backgroundPipelineQueue.front());
+        g_backgroundPipelineQueue.pop_front();
+        background = true;
+        ++g_backgroundBuilding;
+      }
     }
     auto result = timed_build(pending.create);
     finish_pipeline_build(pending.hash, pending.firstFrameUsed, pending.prewarm, std::move(result), true,
                           pending.warmup, pending.transient);
+    if (background || warmup) {
+      {
+        std::lock_guard lock{g_pipelineMutex};
+        --(background ? g_backgroundBuilding : g_warmupBuilding);
+      }
+      g_pipelineQueueCv.notify_one();
+    }
   }
 }
 
@@ -1566,7 +1841,9 @@ static void build_pipelines_between_frames() {
           if (pending.prewarm) {
             prewarm_finished_locked();
           }
+#ifndef AURORA_PLAYER_BUILD
           --queuedPipelines;
+#endif
         }
       };
       webgpu::g_asyncPipelineSink = &sink;
@@ -1636,6 +1913,17 @@ PipelineRef find_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& i
                             PipelinePriority::Blocking, std::nullopt, &info);
 }
 
+PipelineRef find_gx_masked_pipeline(const gx::PipelineConfig& config, bool uber) {
+  // The original draw has already packed its uniforms. A background
+  // compile finishing mid-draw must not change their layout.
+  if (uber) {
+    return find_pipeline_impl(ShaderType::GXUber, gx::uber_pipeline_config(config), gx::create_uber_pipeline,
+                              PipelinePriority::Blocking);
+  }
+  return find_pipeline_impl(ShaderType::GX, config, gx::create_pipeline, PipelinePriority::Blocking);
+}
+
+#ifndef AURORA_PLAYER_BUILD
 // MP6_GX_UBER: 1 (default) draws through the ubershader while a draw's
 // specialized pipeline builds; 0 waits for the specialized build as before;
 // 2 draws everything through the ubershader (tests, A/B).
@@ -1655,18 +1943,51 @@ static int gx_uber_mode() {
   }();
   return mode;
 }
+#else
+// Keep the normal per-pixel lighting fallback without polling an override on every draw.
+static int gx_uber_mode() { return 1; }
+#endif
+
+static PipelineRef find_gx_pipeline_variant(const gx::PipelineConfig& config, gx::ShaderInfo& info, bool& uber);
 
 PipelineRef find_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& info, bool& uber) {
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+  // Mobile and web don't prewarm the whole uber set. Retain the fast
+  // settings switch there when no material pass depends on this draw.
+  if (config.shaderConfig.perPixelLighting != 0 && !config.shaderConfig.materialMode &&
+      !config.shaderConfig.waterProfile && gx_uber_mode() == 1) {
+    // [MP6] Turning per-pixel lighting on swaps every lit pipeline at once.
+    // Build each per-pixel one in the background and keep drawing its
+    // per-vertex twin (prewarmed or seeded) until it is ready, so the switch
+    // never stalls a frame -- the settings menu stays responsive.
+    bool ready = false;
+    const auto ref = find_pipeline_impl(ShaderType::GX, config, gx::create_pipeline, PipelinePriority::Fallback,
+                                        std::nullopt, &info, Prewarm::None, &ready);
+    if (ready) {
+      uber = false;
+      return ref;
+    }
+    gx::PipelineConfig perVertex = config;
+    perVertex.shaderConfig.perPixelLighting = 0;
+    info = {};
+    return find_gx_pipeline_variant(perVertex, info, uber);
+  }
+#endif
+  return find_gx_pipeline_variant(config, info, uber);
+}
+
+static PipelineRef find_gx_pipeline_variant(const gx::PipelineConfig& config, gx::ShaderInfo& info, bool& uber) {
   uber = false;
   const int mode = gx_uber_mode();
-  if (mode == 0) {
+  // The generic TEV program has neither the water uniforms nor its varyings.
+  if (mode == 0 || config.shaderConfig.waterProfile) {
     return find_pipeline_impl(ShaderType::GX, config, gx::create_pipeline, PipelinePriority::Blocking, std::nullopt,
                               &info);
   }
   if (mode == 1) {
     bool ready = false;
     const auto ref = find_pipeline_impl(ShaderType::GX, config, gx::create_pipeline, PipelinePriority::Fallback,
-                                        std::nullopt, &info, false, &ready);
+                                        std::nullopt, &info, Prewarm::None, &ready);
     if (ready) {
       return ref;
     }
@@ -1689,7 +2010,9 @@ PipelineRef find_gx_pipeline(const gx::PipelineConfig& config, gx::ShaderInfo& i
     info = gx::build_shader_info(config.shaderConfig);
   }
   uber = true;
+#ifndef AURORA_PLAYER_BUILD
   g_statUberDraws.fetch_add(1, std::memory_order_relaxed);
+#endif
   return find_pipeline_impl(ShaderType::GXUber, uberConfig, gx::create_uber_pipeline, PipelinePriority::Blocking);
 }
 
@@ -1706,7 +2029,7 @@ PipelineTypeId register_pipeline_type(const PipelineTypeDescriptor& desc) {
   return id;
 }
 
-wgpu::RenderPipeline custom_pipeline(PipelineTypeId type, const void* key, size_t keySize) {
+static std::optional<CustomPipelineConfig> custom_config(PipelineTypeId type, const void* key, size_t keySize) {
   const auto desc = custom_type(type);
   if (!desc || keySize > MaxPipelineKeySize) {
     return {};
@@ -1717,7 +2040,13 @@ wgpu::RenderPipeline custom_pipeline(PipelineTypeId type, const void* key, size_
       .keySize = static_cast<uint32_t>(keySize),
   };
   std::memcpy(config.key.data(), key, keySize);
-  const auto ref = find_pipeline_impl(ShaderType::Custom, config, create_custom_pipeline, PipelinePriority::Blocking);
+  return config;
+}
+
+wgpu::RenderPipeline custom_pipeline(PipelineTypeId type, const void* key, size_t keySize) {
+  const auto config = custom_config(type, key, keySize);
+  if (!config) return {};
+  const auto ref = find_pipeline_impl(ShaderType::Custom, *config, create_custom_pipeline, PipelinePriority::Blocking);
   wgpu::RenderPipeline pipeline;
   get_pipeline(ref, pipeline);
   return pipeline;
@@ -1726,6 +2055,8 @@ wgpu::RenderPipeline custom_pipeline(PipelineTypeId type, const void* key, size_
 // ---- Scene sets -----------------------------------------------------------------
 static std::mutex g_sceneMutex;
 static uint32_t g_scene = NoScene;
+// [MP6] The scene whose set prewarm_next_pipeline_scene queued (g_sceneMutex).
+static uint32_t g_nextScene = NoScene;
 static uint32_t g_sceneStartFrame = 0;
 static absl::flat_hash_set<PipelineRef> g_sceneTagged;
 
@@ -1761,26 +2092,44 @@ constexpr int DefaultSceneHoldMs = 3000;
 #else
 constexpr int DefaultSceneHoldMs = 1500;
 #endif
-static int gx_uber_mode();
 
-// Ubershader states built for this device (0 on phones, see
-// collect_uber_configs): without them a draw whose pipeline isn't built yet
-// builds it on the spot.
-static std::atomic<size_t> g_uberStateCount{0};
+// The ubershader states were chosen (prewarm_uber_set), and whether with their
+// motion vector variants. Startup's choice runs on a compile thread (its
+// SQLite scan cost 60-90 ms before the first frame on PC), so a scene change
+// may run the motion re-run beside it: g_uberMutex takes them in turn.
+static std::atomic_bool g_uberStatesChosen{false};
+static std::atomic_bool g_uberMotion{false};
+static std::mutex g_uberMutex;
+
+static void request_uber_set(UberTargets targets) {
+  // On desktop the selection is known immediately. Rechecking the same
+  // profile when Play is pressed must not start a second scan or wait for
+  // this one. A worker finishing an older scan must not overwrite it.
+  if (PrepareDesktopPipelines) {
+    g_uberMotion = targets.motion;
+    g_uberStatesChosen = true;
+  }
+  {
+    std::lock_guard lock{g_pipelineMutex};
+    g_uberSetQueued = targets;
+  }
+  g_pipelineQueueCv.notify_one();
+}
 
 // Compile threads hold only for the pipelines a scene draws in its first
-// frames (by recorded first use); the rest keep building in the background,
-// ahead of their first use. Threadless backends wait for the whole set.
+// frames (by recorded first use) that nothing can stand in for: no ubershader
+// state built for them (phones build none). The rest keep building in the
+// background, ahead of their first use. Threadless backends wait for the
+// whole set.
 constexpr uint32_t SceneFirstFrames = 30;
 
-// MP6_PIPELINE_SCENE_HOLD_MS caps the swap-screen hold. Where compile threads
-// build the set during the load and the ubershader covers whatever isn't built
-// yet, nothing needs holding, so it defaults to 0 there (no hold). Phones have
-// compile threads but no ubershader states: the board's first frames stalled
-// on 7-13 pipelines (31-47 ms of the S22+ game thread), so they hold for the
-// first-frames subset. Threadless backends (the web) build a scene's set only
-// between frames, so without the hold its first frames would build most of it
-// on the spot, in view.
+// MP6_PIPELINE_SCENE_HOLD_MS caps the swap-screen hold. The game links a
+// scene and draws it the next tick, so the load gives the compile threads no
+// time: without the hold, a first-frame draw with no stand-in builds its
+// pipeline on the spot (the S22+ board start: 7-13 pipelines, 31-47 ms of the
+// game thread; PC w05 with motion vectors: 226 ms). Threadless backends (the
+// web) build a scene's set only between frames, so without the hold its first
+// frames would build most of it on the spot, in view.
 static std::chrono::milliseconds scene_hold_cap() {
   static const int envMs = [] {
     if (const char* env = std::getenv("MP6_PIPELINE_SCENE_HOLD_MS"); env != nullptr && env[0] != 0) {
@@ -1788,11 +2137,7 @@ static std::chrono::milliseconds scene_hold_cap() {
     }
     return -1;
   }();
-  if (envMs >= 0) {
-    return std::chrono::milliseconds(envMs);
-  }
-  const bool uberCovers = gx_uber_mode() != 0 && g_uberStateCount.load(std::memory_order_relaxed) != 0;
-  return std::chrono::milliseconds(g_hasPipelineThread && uberCovers ? 0 : DefaultSceneHoldMs);
+  return std::chrono::milliseconds(envMs >= 0 ? envMs : DefaultSceneHoldMs);
 }
 
 // MP6_PIPELINE_SCENE_PREWARM=0 stops building a scene's recorded set ahead of
@@ -1804,6 +2149,15 @@ static bool scene_prewarm_enabled() {
   }();
   return enabled;
 }
+
+void prewarm_custom_pipeline(PipelineTypeId type, const void* key, size_t keySize) {
+  if (!g_hasPipelineThread || g_prewarmDisabled || !scene_prewarm_enabled()) return;
+  if (const auto config = custom_config(type, key, keySize)) {
+    find_pipeline_impl(ShaderType::Custom, *config, create_custom_pipeline, PipelinePriority::Background,
+                       UINT32_MAX, nullptr, Prewarm::Shared);
+  }
+}
+
 static std::vector<PipelineRef> g_sceneCritical; // guarded by g_pipelineMutex
 static std::atomic_bool g_sceneCriticalPending{false};
 
@@ -1831,56 +2185,132 @@ static PipelineRef queue_warmup(ShaderType type, const PipelineConfig& config,
     }
     return hash;
   }
-  auto& queue = g_hasPipelineThread || g_warmupThreaded ? g_pipelineQueue : g_backgroundPipelineQueue;
-  queue.emplace_back(PendingPipeline{
+  PendingPipeline pending{
       .hash = hash,
       .create = [config, create] { return create(config); },
       .prewarm = true, // a crash while building counts against prewarm (the sentinel)
       .warmup = true,
       .transient = transient,
-  });
+  };
+  if (g_hasPipelineThread || g_warmupThreaded) {
+    g_warmupEntries.emplace(hash, std::move(pending));
+    g_warmupOrder.push_back(hash);
+  } else {
+    g_backgroundPipelineQueue.emplace_back(std::move(pending));
+  }
   g_pendingPipelines.insert(hash);
   prewarm_started_locked();
+#ifndef AURORA_PLAYER_BUILD
   ++queuedPipelines;
+#endif
   g_warmupTotal.fetch_add(1, std::memory_order_relaxed);
   return hash;
 }
 
-// warmupTransient: null queues scene prewarm; otherwise a first-launch build
-// entry, released once built when it points to true.
+// [MP6] One pipeline of the scene the game will start next
+// (aurora_prewarm_pipeline_scene), queued as droppable background prewarm.
+// Queued here rather than through find_pipeline_impl, whose last-lookup memo
+// belongs to the drawing thread: the current scene is still drawing.
 template <typename PipelineConfig>
-static std::optional<PipelineRef> prewarm_scene_row(ShaderType type, uint32_t configVersion,
-                                                    const std::vector<uint8_t>& blob, bool mainTarget,
-                                                    wgpu::RenderPipeline (*create)(const PipelineConfig&),
-                                                    const bool* warmupTransient = nullptr) {
+static PipelineRef queue_ahead(ShaderType type, const PipelineConfig& config,
+                               wgpu::RenderPipeline (*create)(const PipelineConfig&),
+                               std::vector<PendingPipeline>& ahead) {
+  const PipelineRef hash = xxh3_hash(config, static_cast<HashType>(type));
+  std::lock_guard lock{g_pipelineMutex};
+  if (g_pipelines.contains(hash) || !g_pendingPipelines.insert(hash).second) {
+    return hash; // resident, queued or in flight already
+  }
+  ahead.push_back(PendingPipeline{
+      .hash = hash,
+      .firstFrameUsed = current_frame(), // as find_pipeline_impl queues scene prewarm
+      .create = [config, create] { return create(config); },
+      .prewarm = true, // dropped once its scene starts (or another is announced) if still queued
+      .ahead = true,
+  });
+  prewarm_started_locked();
+#ifndef AURORA_PLAYER_BUILD
+  ++queuedPipelines;
+#endif
+  return hash;
+}
+
+// A GX draw whose pipeline isn't built can draw through its built
+// ubershader state instead (find_gx_pipeline_variant).
+template <typename PipelineConfig>
+static bool has_stand_in(ShaderType type, const PipelineConfig& config) {
+  if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+    if (type == ShaderType::GX && !config.shaderConfig.waterProfile && gx_uber_mode() == 1) {
+      const auto uber = xxh3_hash(gx::uber_pipeline_config(config), static_cast<HashType>(ShaderType::GXUber));
+      std::lock_guard lock{g_pipelineMutex};
+      return g_pipelines.contains(uber);
+    }
+  }
+  return false;
+}
+
+// warmupTransient: null queues scene prewarm; otherwise a first-launch build
+// entry, released once built when it points to true. Returns how many
+// pipelines the row queued (0: unusable here). hold collects those a draw
+// would have to wait for: no ubershader state built to stand in.
+template <typename PipelineConfig>
+static size_t prewarm_scene_row(ShaderType type, uint32_t configVersion, const std::vector<uint8_t>& blob,
+                                bool mainTarget, wgpu::RenderPipeline (*create)(const PipelineConfig&),
+                                const bool* warmupTransient = nullptr, std::vector<PipelineRef>* hold = nullptr,
+                                std::vector<PendingPipeline>* ahead = nullptr) {
   if (blob.size() != sizeof(PipelineConfig)) {
-    return std::nullopt;
+    return 0;
   }
   PipelineConfig config;
   std::memcpy(&config, blob.data(), sizeof(config));
   if (config.version != configVersion) {
-    return std::nullopt;
+    return 0;
   }
   if constexpr (std::is_same_v<PipelineConfig, CustomPipelineConfig>) {
     const auto desc = custom_type(config.type);
     if (!desc || desc->version != config.typeVersion) {
-      return std::nullopt; // that type isn't registered (yet), or changed
+      return 0; // that type isn't registered (yet), or changed
     }
     if (desc->replay != nullptr && !desc->replay(config.key.data(), config.keySize)) {
-      return std::nullopt;
+      return 0;
     }
   }
   if (mainTarget) {
     remap_main_target(config);
   }
-  if (warmupTransient != nullptr) {
-    return queue_warmup(type, config, create, *warmupTransient);
+  if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+    // [MP6] Warm the lighting variant draws will ask for now.
+    gx::apply_lighting_variant(config.shaderConfig);
   }
-  // Compile threads: ahead of other prewarm, behind nothing a draw waits for
-  // (draws build their own). Threadless: asynchronous, between frames.
-  return find_pipeline_impl(type, config, create,
-                            g_hasPipelineThread ? PipelinePriority::Normal : PipelinePriority::Background,
-                            std::nullopt, nullptr, true);
+  // Main target: with motion vectors first while presented frames write them.
+  const bool motion = mainTarget && upscale::motion_expected();
+  size_t queued = 0;
+  for (const bool withMotion : {true, false}) {
+    if (mainTarget) {
+      if (withMotion && !motion) {
+        continue;
+      }
+      set_motion_vectors(config, withMotion);
+    } else if (withMotion) {
+      continue; // as recorded
+    }
+    PipelineRef ref;
+    if (ahead != nullptr) {
+      ref = queue_ahead(type, config, create, *ahead);
+    } else if (warmupTransient != nullptr) {
+      ref = queue_warmup(type, config, create, *warmupTransient);
+    } else {
+      // Compile threads: ahead of other prewarm, behind nothing a draw waits
+      // for (draws build their own). Threadless: asynchronous, between frames.
+      ref = find_pipeline_impl(type, config, create,
+                               g_hasPipelineThread ? PipelinePriority::Normal : PipelinePriority::Background,
+                               std::nullopt, nullptr, Prewarm::Scene);
+    }
+    if (hold != nullptr && !has_stand_in(type, config)) {
+      hold->push_back(ref);
+    }
+    ++queued;
+  }
+  return queued;
 }
 
 struct SceneRow {
@@ -1935,54 +2365,183 @@ static std::vector<SceneRow> load_scene_rows(uint32_t scene) {
   return rows;
 }
 
-static std::optional<PipelineRef> prewarm_row(const SceneRow& row, const bool* warmupTransient = nullptr) {
+static size_t prewarm_row(const SceneRow& row, const bool* warmupTransient = nullptr,
+                          std::vector<PipelineRef>* hold = nullptr, std::vector<PendingPipeline>* ahead = nullptr) {
   switch (row.type) {
   case ShaderType::GX:
     return prewarm_scene_row<gx::PipelineConfig>(row.type, gx::GXPipelineConfigVersion, row.config, row.mainTarget,
-                                                 gx::create_pipeline, warmupTransient);
+                                                 gx::create_pipeline, warmupTransient, hold, ahead);
   case ShaderType::GXUber:
     return prewarm_scene_row<gx::PipelineConfig>(row.type, gx::GXPipelineConfigVersion, row.config, row.mainTarget,
-                                                 gx::create_uber_pipeline, warmupTransient);
+                                                 gx::create_uber_pipeline, warmupTransient, hold, ahead);
   case ShaderType::Clear:
     return prewarm_scene_row<clear::PipelineConfig>(row.type, clear::ClearPipelineConfigVersion, row.config,
-                                                    row.mainTarget, clear::create_pipeline, warmupTransient);
+                                                    row.mainTarget, clear::create_pipeline, warmupTransient, hold,
+                                                    ahead);
 #ifdef AURORA_ENABLE_RMLUI
   case ShaderType::Rml:
     return prewarm_scene_row<rmlui::PipelineConfig>(row.type, rmlui::RmlPipelineConfigVersion, row.config,
-                                                    row.mainTarget, rmlui::create_pipeline, warmupTransient);
+                                                    row.mainTarget, rmlui::create_pipeline, warmupTransient, hold,
+                                                    ahead);
 #endif
   case ShaderType::Custom:
     return prewarm_scene_row<CustomPipelineConfig>(row.type, CustomPipelineConfigVersion, row.config, row.mainTarget,
-                                                   create_custom_pipeline, warmupTransient);
+                                                   create_custom_pipeline, warmupTransient, hold, ahead);
   default:
-    return std::nullopt;
+    return 0;
+  }
+}
+
+// Only the attachment layout distinguishes material ubershaders. Their
+// uniforms cover all the material tags and combiner modes. Water has its
+// own varyings, so keep the actual specialized programs resident instead.
+template <typename Emit>
+static void main_target_variants(gx::PipelineConfig& config, bool motion, bool material, Emit emit) {
+  const bool synthesize = material && !config.shadowMask && config.msaaSamples == 1 &&
+                          !config.shaderConfig.materialMode;
+  for (bool vectors : {false, true}) {
+    if (vectors && !motion) break;
+    set_motion_vectors(config, vectors);
+    emit(config);
+    if (synthesize) {
+      config.shaderConfig.materialMode = 1;
+      emit(config);
+      config.shaderConfig.materialMode = 0;
+    }
+  }
+}
+
+// Each scene can share a handful of attachment-compatible fallback PSOs
+// across hundreds of recorded draws. Promote those first, even if the
+// catalog worker is still running or the scene was entered without notice.
+// Water has extra varyings and always needs the actual specialized PSO.
+static void restore_scene_layouts(const std::vector<SceneRow>& rows, std::vector<PipelineRef>* critical) {
+  const UberTargets targets{upscale::motion_expected(), g_warmupMaterial.load()};
+  absl::flat_hash_set<PipelineRef> seen;
+  for (const auto& row : rows) {
+    const bool early = row.firstUse < SceneFirstFrames;
+    if (!early && !critical) {
+      break; // the announced scene's opening, in first-use order
+    }
+    if (row.type != ShaderType::GX || row.config.size() != sizeof(gx::PipelineConfig)) {
+      continue;
+    }
+    gx::PipelineConfig config;
+    std::memcpy(&config, row.config.data(), sizeof(config));
+    if (config.version != gx::GXPipelineConfigVersion) {
+      continue;
+    }
+    const auto restore = [&](const gx::PipelineConfig& variant) {
+      const bool water = variant.shaderConfig.waterProfile != 0;
+      const auto type = water ? ShaderType::GX : ShaderType::GXUber;
+      auto layout = water ? variant : gx::uber_pipeline_config(variant);
+      if (water) {
+        gx::apply_lighting_variant(layout.shaderConfig);
+      }
+      const auto hash = xxh3_hash(layout, static_cast<HashType>(type));
+      if (!seen.insert(hash).second) {
+        return;
+      }
+      {
+        std::lock_guard lock{g_pipelineMutex};
+        if (g_pipelines.contains(hash)) {
+          return;
+        }
+      }
+      find_pipeline_impl(type, layout, water ? gx::create_pipeline : gx::create_uber_pipeline,
+                         PipelinePriority::Normal, UINT32_MAX, nullptr, Prewarm::Shared);
+      if (early && critical) {
+        critical->push_back(hash);
+      }
+    };
+    if (row.mainTarget) {
+      remap_main_target(config, targets.samples, targets.material);
+      main_target_variants(config, targets.motion, targets.material, restore);
+    } else {
+      restore(config);
+    }
+  }
+}
+
+// The launcher selects the attachment layout after the boot scene has
+// bound its original clears. Replay the handful of opening draws for the
+// selected targets. No other scenes need to finish for boot to proceed.
+static void restore_boot_pipelines() {
+  const auto rows = load_scene_rows(BootScene);
+  std::vector<PipelineRef> critical;
+  for (const auto& row : rows) {
+    if (row.type == ShaderType::Clear) {
+      prewarm_row(row, nullptr, row.firstUse < SceneFirstFrames ? &critical : nullptr);
+    }
+  }
+  if (gx_uber_mode() == 1) {
+    restore_scene_layouts(rows, &critical);
+  }
+  if (!critical.empty() && scene_hold_cap().count() > 0) {
+    std::scoped_lock lock{g_sceneMutex, g_pipelineMutex};
+    if (g_scene == BootScene) {
+      g_sceneCritical.insert(g_sceneCritical.end(), critical.begin(), critical.end());
+      g_sceneCriticalPending = true;
+    }
   }
 }
 
 void set_pipeline_scene(uint32_t scene) {
+#ifndef AURORA_PLAYER_BUILD
+  const auto sceneStart = std::chrono::steady_clock::now();
+#endif
+  // [MP6] A scene in between (the instructions screen before the minigame it
+  // announced) keeps the announced scene's prewarm building.
+  bool keepAhead = false;
   {
     std::lock_guard lock{g_sceneMutex};
     if (scene == g_scene) {
       return;
     }
     g_scene = scene;
+    keepAhead = g_nextScene != NoScene && g_nextScene != scene;
+    if (!keepAhead) {
+      g_nextScene = NoScene;
+    }
     g_sceneStartFrame = current_frame();
     g_sceneTagged.clear();
+  }
+  // Motion vectors turned on since the ubershader states were chosen (the
+  // settings apply after initialization): add their motion variants.
+  if (g_uberStatesChosen && upscale::motion_expected() && !g_uberMotion) {
+    const UberTargets targets{true, g_warmupMaterial.load()};
+    if (PrepareDesktopPipelines && g_hasPipelineThread && sqlite3_threadsafe() == 1) {
+      request_uber_set(targets);
+    } else {
+      prewarm_uber_set(targets);
+      g_uberMotion = true;
+    }
   }
 
   // Prewarm still queued for the previous scene is no longer wanted first.
   size_t dropped = 0;
   {
     std::scoped_lock guard{g_pipelineMutex};
+    g_warmupMenu = scene == BootScene;
+    std::vector<PipelineRef> requeued;
     for (auto* queue : {&g_pipelineQueue, &g_backgroundPipelineQueue}) {
       for (auto it = queue->begin(); it != queue->end();) {
-        if (it->prewarm) {
+        if (it->prewarm && it->warmup && g_hasPipelineThread) {
+          // Part of a first-launch build still running: back to it, next.
+          requeued.push_back(it->hash);
+          g_warmupEntries.emplace(it->hash, std::move(*it));
+          it = queue->erase(it);
+        } else if (it->sharedPrewarm || (it->ahead && keepAhead)) {
+          ++it;
+        } else if (it->prewarm) {
           g_pendingPipelines.erase(it->hash);
           prewarm_finished_locked();
           if (it->warmup) {
             g_warmupDone.fetch_add(1, std::memory_order_relaxed);
           }
+#ifndef AURORA_PLAYER_BUILD
           --queuedPipelines;
+#endif
           ++dropped;
           it = queue->erase(it);
         } else {
@@ -1990,6 +2549,7 @@ void set_pipeline_scene(uint32_t scene) {
         }
       }
     }
+    g_warmupOrder.insert(g_warmupOrder.begin(), requeued.begin(), requeued.end());
   }
 
   std::vector<SceneRow> rows;
@@ -1999,6 +2559,9 @@ void set_pipeline_scene(uint32_t scene) {
       rows.resize(MaxScenePrewarm);
     }
   }
+#ifndef AURORA_PLAYER_BUILD
+  const auto rowsLoaded = std::chrono::steady_clock::now();
+#endif
 
   size_t queuedBefore;
   {
@@ -2007,13 +2570,18 @@ void set_pipeline_scene(uint32_t scene) {
   }
   size_t accepted = 0;
   std::vector<PipelineRef> critical;
+  const bool layouts = PrepareDesktopPipelines && g_hasPipelineThread && g_uberStatesChosen &&
+                       !g_warmupActive && gx_uber_mode() == 1;
+  if (layouts) {
+    restore_scene_layouts(rows, &critical);
+  }
   for (const auto& row : rows) {
-    const auto queued = prewarm_row(row);
-    if (queued) {
+    // Covered GX draws can start as soon as the matching layouts above
+    // are ready. The normal scene queue still creates every specialization.
+    const bool firstFrames = !g_hasPipelineThread ||
+                             (row.firstUse < SceneFirstFrames && !(layouts && row.type == ShaderType::GX));
+    if (prewarm_row(row, nullptr, firstFrames ? &critical : nullptr) != 0) {
       ++accepted;
-      if (!g_hasPipelineThread || row.firstUse < SceneFirstFrames) {
-        critical.push_back(*queued);
-      }
     }
   }
   {
@@ -2060,8 +2628,98 @@ void set_pipeline_scene(uint32_t scene) {
   if (g_hasPipelineThread) {
     g_pipelineQueueCv.notify_all();
   }
-  Log.info("Pipeline scene {:#x}: {} recorded, {} usable, {} queued to build, {} prewarm dropped, {} released{}",
-           scene, rows.size(), accepted, toBuild, dropped, released, g_prewarmDisabled ? " (prewarm off)" : "");
+#ifndef AURORA_PLAYER_BUILD
+  const double tookMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sceneStart).count();
+  const double rowsMs = std::chrono::duration<double, std::milli>(rowsLoaded - sceneStart).count();
+  Log.info("Pipeline scene {:#x}: {} recorded, {} usable, {} queued to build, {} prewarm dropped, {} released{} "
+           "({:.1f} ms, {:.1f} reading the set)",
+           scene, rows.size(), accepted, toBuild, dropped, released, g_prewarmDisabled ? " (prewarm off)" : "", tookMs,
+           rowsMs);
+#endif
+}
+
+// [MP6] MP6_PIPELINE_PREWARM_NEXT=0: don't build the next scene's set ahead.
+static bool prewarm_next_enabled() {
+  static const bool enabled = [] {
+    const char* env = std::getenv("MP6_PIPELINE_PREWARM_NEXT");
+    return env == nullptr || env[0] != '0';
+  }();
+  return enabled;
+}
+
+// [MP6] The game knows the scene it starts next seconds before it links it:
+// the party setup's board while its departure plays, the instructions
+// screen's minigame. A scene's set queued only when it links left its first
+// frames waiting for their pipelines on the black swap frame (PC, w01 with
+// phone settings: 260 pipelines, an 86 ms hold) and built the rest while it
+// played. Its set is queued now instead, at the front of the background queue
+// (behind the current scene's own builds, ahead of other background prewarm),
+// in first-use order. Compile threads keep one thread free of background
+// work, so this takes one of a phone's two. Whatever is still queued at the
+// next scene change is dropped there like any other prewarm, and that scene
+// queues its own set as before. Threadless backends (the web) build their
+// prewarm between frames with a pipeline budget; they don't take this.
+void prewarm_next_pipeline_scene(uint32_t scene) {
+#ifdef __EMSCRIPTEN__
+  (void)scene;
+#else
+  if (!g_hasPipelineThread || g_prewarmDisabled || !scene_prewarm_enabled() || !prewarm_next_enabled()) {
+    return;
+  }
+  bool opening;
+  {
+    std::lock_guard lock{g_sceneMutex};
+    if (scene == g_scene || scene == g_nextScene) {
+      return;
+    }
+    opening = PrepareDesktopPipelines && g_scene == BootScene;
+    g_nextScene = scene;
+  }
+#ifndef AURORA_PLAYER_BUILD
+  const auto start = std::chrono::steady_clock::now();
+#endif
+  {
+    // Another scene announced before: what it still has queued isn't wanted.
+    std::lock_guard lock{g_pipelineMutex};
+    for (auto it = g_backgroundPipelineQueue.begin(); it != g_backgroundPipelineQueue.end();) {
+      if (it->ahead) {
+        g_pendingPipelines.erase(it->hash);
+        prewarm_finished_locked();
+#ifndef AURORA_PLAYER_BUILD
+        --queuedPipelines;
+#endif
+        it = g_backgroundPipelineQueue.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  auto rows = load_scene_rows(scene);
+  if (rows.size() > MaxScenePrewarm) {
+    rows.resize(MaxScenePrewarm);
+  }
+  std::vector<PendingPipeline> ahead;
+  if (opening && gx_uber_mode() == 1) {
+    restore_scene_layouts(rows, nullptr);
+  }
+  for (const auto& row : rows) {
+    prewarm_row(row, nullptr, nullptr, &ahead);
+  }
+  const size_t queued = ahead.size();
+  {
+    std::lock_guard lock{g_pipelineMutex};
+    g_backgroundPipelineQueue.insert(g_backgroundPipelineQueue.begin(), std::make_move_iterator(ahead.begin()),
+                                     std::make_move_iterator(ahead.end()));
+  }
+  if (queued != 0) {
+    g_pipelineQueueCv.notify_all();
+  }
+#ifndef AURORA_PLAYER_BUILD
+  Log.info("Pipeline scene {:#x} ahead: {} recorded, {} queued to build ({:.1f} ms)", scene, rows.size(), queued,
+           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+#endif
+#endif
 }
 
 // The ubershader states the recorded GX pipelines need (main-target ones at
@@ -2070,9 +2728,16 @@ void set_pipeline_scene(uint32_t scene) {
 // ~1.5 s on D3D12/DXC, ~4-5 s on the S22+'s Vulkan driver, against 20-60 ms
 // for a specialized pipeline), so they build in the background at the lowest
 // priority, on desktop only unless MP6_GX_UBER_STATES asks.
-static std::vector<gx::PipelineConfig> collect_uber_configs() {
+static std::vector<gx::PipelineConfig> collect_uber_configs(UberTargets targets,
+                                                          std::vector<gx::PipelineConfig>* water) {
   absl::flat_hash_map<PipelineRef, std::pair<gx::PipelineConfig, uint64_t>> states;
   uint64_t weight = 0;
+  const auto add = [&](const gx::PipelineConfig& config, uint64_t count) {
+    const auto uber = gx::uber_pipeline_config(config);
+    states.try_emplace(xxh3_hash(uber, static_cast<HashType>(ShaderType::GXUber)), uber, 0).first->second.second +=
+        count;
+    weight += count;
+  };
   const auto collect = [&](sqlite3* db) {
     if (db == nullptr) {
       return;
@@ -2086,7 +2751,8 @@ static std::vector<gx::PipelineConfig> collect_uber_configs() {
       return;
     }
     std::vector<uint8_t> blob;
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int step;
+    while ((step = sqlite3_step(stmt)) == SQLITE_ROW) {
       if (static_cast<uint32_t>(sqlite3_column_int(stmt, 0)) != gx::GXPipelineConfigVersion ||
           sqlite3_column_int(stmt, 1) != static_cast<int>(sizeof(gx::PipelineConfig)) ||
           !decode_config_blob(static_cast<const uint8_t*>(sqlite3_column_blob(stmt, 2)), sqlite3_column_bytes(stmt, 2),
@@ -2095,14 +2761,28 @@ static std::vector<gx::PipelineConfig> collect_uber_configs() {
       }
       gx::PipelineConfig config;
       std::memcpy(&config, blob.data(), sizeof(config));
-      if (sqlite3_column_int(stmt, 3) != 0) {
-        remap_main_target(config);
-      }
-      const auto uber = gx::uber_pipeline_config(config);
       const auto count = static_cast<uint64_t>(sqlite3_column_int64(stmt, 4));
-      states.try_emplace(xxh3_hash(uber, static_cast<HashType>(ShaderType::GXUber)), uber, 0).first->second.second +=
-          count;
-      weight += count;
+      const auto record = [&](const gx::PipelineConfig& variant) {
+        if (PrepareDesktopPipelines && variant.shaderConfig.waterProfile) {
+          if (water) {
+            water->push_back(variant);
+            gx::apply_lighting_variant(water->back().shaderConfig);
+          }
+        } else {
+          add(variant, count);
+        }
+      };
+      if (sqlite3_column_int(stmt, 3) != 0) {
+        // As prewarm_scene_row replays it: without motion vectors, and with
+        // them too while presented frames write them.
+        remap_main_target(config, targets.samples, targets.material);
+        main_target_variants(config, targets.motion, targets.material, record);
+      } else {
+        record(config);
+      }
+    }
+    if (step != SQLITE_DONE) {
+      Log.warn("Reading the ubershader states stopped early: {}", sqlite3_errmsg(db));
     }
     sqlite3_finalize(stmt);
   };
@@ -2116,16 +2796,12 @@ static std::vector<gx::PipelineConfig> collect_uber_configs() {
     sorted.push_back(state);
   }
   std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-  size_t keep = sorted.size();
+  size_t keep = ReleaseOtherScenePipelines ? 0 : sorted.size();
+#ifndef AURORA_PLAYER_BUILD
   if (const char* env = std::getenv("MP6_GX_UBER_STATES"); env != nullptr && env[0] != '\0') {
-    keep = std::min(keep, static_cast<size_t>(std::max(0, std::atoi(env))));
-  } else if constexpr (ReleaseOtherScenePipelines) {
-    // Phones and browsers: after the first-launch build a missing pipeline
-    // builds from the backend cache in a few ms, while each state's compile
-    // took ~4.5 s of a big core on the S22+ and halved the board's tick rate
-    // for minutes. Opt in with MP6_GX_UBER_STATES.
-    keep = 0;
+    keep = std::min(sorted.size(), static_cast<size_t>(std::max(0, std::atoi(env))));
   }
+#endif
   uint64_t covered = 0;
   std::vector<gx::PipelineConfig> configs;
   for (size_t i = 0; i < keep; ++i) {
@@ -2138,22 +2814,44 @@ static std::vector<gx::PipelineConfig> collect_uber_configs() {
   return configs;
 }
 
-static void prewarm_uber_set() {
-  if (gx_uber_mode() == 0 || g_prewarmDisabled) {
+static void prewarm_uber_set(UberTargets targets) {
+  if (!PrewarmUberSet || gx_uber_mode() == 0 || g_prewarmDisabled) {
     return;
   }
-  const auto configs = collect_uber_configs();
-  g_uberStateCount.store(configs.size(), std::memory_order_relaxed);
+  std::lock_guard uberLock{g_uberMutex};
+  std::vector<gx::PipelineConfig> water;
+  // With scene prewarm, each scene promotes its own water during loading.
+  // Reopening the title should not rebuild every other board's water.
+  const bool allWater = PrepareDesktopPipelines && !scene_prewarm_enabled();
+  const auto configs = collect_uber_configs(targets, allWater ? &water : nullptr);
+  for (const auto& config : water) {
+    find_pipeline_impl(ShaderType::GX, config, gx::create_pipeline, PipelinePriority::Background,
+                       UINT32_MAX, nullptr, Prewarm::Shared);
+  }
   {
+    // Behind everything else (scene prewarm, the first-launch build). Queued
+    // here rather than through find_pipeline_impl, whose last-lookup memo
+    // belongs to the drawing thread.
     std::lock_guard lock{g_pipelineMutex};
     for (const auto& config : configs) {
-      g_pinnedPipelines.insert(xxh3_hash(config, static_cast<HashType>(ShaderType::GXUber)));
+      const PipelineRef hash = xxh3_hash(config, static_cast<HashType>(ShaderType::GXUber));
+      g_pinnedPipelines.insert(hash);
+      if (g_pipelines.contains(hash) || !g_pendingPipelines.insert(hash).second) {
+        continue;
+      }
+      g_backgroundPipelineQueue.emplace_back(PendingPipeline{
+          .hash = hash,
+          .firstFrameUsed = current_frame(),
+          .create = [config] { return gx::create_uber_pipeline(config); },
+      });
+#ifndef AURORA_PLAYER_BUILD
+      ++queuedPipelines;
+#endif
     }
   }
-  // Behind everything else (scene prewarm, the first-launch build).
-  for (const auto& config : configs) {
-    find_pipeline_impl(ShaderType::GXUber, config, gx::create_uber_pipeline, PipelinePriority::Background,
-                       std::nullopt, nullptr, false);
+  if (!PrepareDesktopPipelines) {
+    g_uberMotion = targets.motion;
+    g_uberStatesChosen = true;
   }
   if (g_hasPipelineThread) {
     g_pipelineQueueCv.notify_all();
@@ -2163,15 +2861,22 @@ static void prewarm_uber_set() {
 // ---- First-launch build -------------------------------------------------------
 // The first launch on a GPU/driver, and the first after the bundled seed or the
 // ubershader changes, builds every pipeline any scene is known to use (the
-// seed's sets and this device's, at its sample count) behind one progress
-// screen the Port draws
-// (aurora_pipeline_warmup_draw). The backend's shader cache (Dawn's blob cache
-// natively, the browser's own on the web) then holds them all, so a scene's
-// set builds from it in 1-3 ms a pipeline while the scene loads, and nothing
-// compiles from scratch in the middle of play. Only the boot scene's set stays
-// resident; the rest are released as they finish.
+// seed's sets and this device's, at its sample count), either behind one
+// progress screen the Port draws (aurora_pipeline_warmup_draw) or in the
+// background beside the menu and the game (compile threads only), behind
+// anything a scene or draw asks for. The backend's shader cache (Dawn's blob
+// cache natively, the browser's own on the web) then holds them all, so a
+// scene's set builds from it in 1-3 ms a pipeline while the scene loads, and
+// nothing compiles from scratch in the middle of play. Only the boot scene's
+// set stays resident; the rest are released as they finish.
 static std::string g_warmupIdentity;
+#ifndef AURORA_PLAYER_BUILD
 static uint64_t g_warmupStartNs = 0;
+#endif
+
+wgpu::TextureFormat warmup_motion_format() noexcept {
+  return upscale::motion_expected() ? upscale::MotionFormat : wgpu::TextureFormat::Undefined;
+}
 
 static std::string warmup_identity() {
   const auto text = [](wgpu::StringView view) {
@@ -2179,10 +2884,17 @@ static std::string warmup_identity() {
   };
   const auto& adapter = webgpu::g_adapterInfo;
   const auto uber = gx::build_uber_shader_source(0);
-  return fmt::format("{}|{:x}:{:x}|{}|{}|{}|{}|uber {:x}|gx {}|seed {}|msaa {}", static_cast<int>(adapter.backendType),
-                     adapter.vendorID, adapter.deviceID, text(adapter.vendor), text(adapter.architecture),
-                     text(adapter.device), text(adapter.description), xxh3_hash_s(uber.data(), uber.size(), 0),
-                     gx::GXPipelineConfigVersion, g_seedId, webgpu::g_graphicsConfig.msaaSamples);
+  // Motion vectors double the main-target set (prewarm_scene_row): turning a
+  // temporal upscaler or motion blur on or off builds again on next launch.
+  auto key = fmt::format("{}|{:x}:{:x}|{}|{}|{}|{}|uber {:x}|gx {}|seed {}|msaa {}|motion {}",
+                     static_cast<int>(adapter.backendType), adapter.vendorID, adapter.deviceID, text(adapter.vendor),
+                     text(adapter.architecture), text(adapter.device), text(adapter.description),
+                     xxh3_hash_s(uber.data(), uber.size(), 0), gx::GXPipelineConfigVersion, g_warmupSeedId,
+                     webgpu::g_graphicsConfig.msaaSamples, upscale::motion_expected() ? 1 : 0);
+  if (PrepareDesktopPipelines) {
+    key += fmt::format("|pixel {}|material {}", gx::per_pixel_lighting() ? 1 : 0, g_warmupMaterial ? 1 : 0);
+  }
+  return key;
 }
 
 static size_t warmup_thread_count() {
@@ -2200,25 +2912,52 @@ static size_t warmup_thread_count() {
 #endif
 }
 
-// Normal priority, unlike the background compile threads: nothing else runs.
+// Extra threads still running; the build is finished only once they are out,
+// so finishing it never waits on a join.
+static std::atomic<size_t> g_warmupThreadsLive{0};
+
+// Extra threads for the first-launch build. Behind its progress screen they
+// run at normal priority (nothing else runs); in the background they run below
+// the game and render threads and stop once a game scene starts, leaving the
+// rest to the compile threads (warmup_game_threads).
 static void warmup_worker() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Pipeline warmup thread");
 #endif
+  if (g_warmupBackground) {
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+  }
   while (true) {
     PendingPipeline pending;
+    bool warmup = false;
     {
       std::lock_guard lock{g_pipelineMutex};
-      if (g_pipelineThreadEnd || g_pipelineQueue.empty()) {
-        return;
+      if (g_pipelineThreadEnd) {
+        break;
       }
-      pending = std::move(g_pipelineQueue.front());
-      g_pipelineQueue.pop_front();
+      if (!g_pipelineQueue.empty()) {
+        pending = std::move(g_pipelineQueue.front());
+        g_pipelineQueue.pop_front();
+      } else if (g_warmupMenu && !g_warmupEntries.empty()) {
+        pending = std::move(*pop_warmup_locked());
+        warmup = true;
+        ++g_warmupBuilding;
+      } else {
+        break;
+      }
     }
     auto result = timed_build(pending.create);
     finish_pipeline_build(pending.hash, pending.firstFrameUsed, pending.prewarm, std::move(result), true,
                           pending.warmup, pending.transient);
+    if (warmup) {
+      {
+        std::lock_guard lock{g_pipelineMutex};
+        --g_warmupBuilding;
+      }
+      g_pipelineQueueCv.notify_one();
+    }
   }
+  g_warmupThreadsLive.fetch_sub(1, std::memory_order_release);
 }
 
 static std::vector<uint32_t> recorded_scenes() {
@@ -2245,59 +2984,130 @@ static std::vector<uint32_t> recorded_scenes() {
   return scenes;
 }
 
+// A completed desktop profile already has driver binaries. Queue only the
+// opening draws here. A compile worker restores the rest in the background.
+// This path never creates a progress fence or rewrites the completion mark.
+static bool restore_cached_pipelines(int background, const uint32_t* firstScenes, uint32_t firstSceneCount) {
+  if (!PrepareDesktopPipelines || !g_residentOnly || !background || !g_hasPipelineThread ||
+      !g_pipelineCacheDb || !local_db_readable() || sqlite3_threadsafe() != 1) {
+    return false;
+  }
+  restore_boot_pipelines();
+  if (firstSceneCount) {
+    prewarm_next_pipeline_scene(firstScenes[0]);
+  }
+  request_uber_set({upscale::motion_expected(), g_warmupMaterial.load()});
+  return true;
+}
+
 } // namespace aurora::gfx
+
+void aurora_pipeline_warmup_material_target(int enabled) {
+  using namespace aurora::gfx;
+  if (PrepareDesktopPipelines) {
+    g_warmupMaterial = enabled && aurora::webgpu::g_graphicsConfig.msaaSamples == 1;
+  }
+}
 
 int aurora_pipeline_warmup_needed(void) {
   using namespace aurora::gfx;
+  g_residentOnly = false;
   if (g_prewarmDisabled || g_pipelineCacheDb == nullptr || !local_db_readable()) {
-    return 0; // nowhere to remember it was done, or prewarm crashed before
+    // A read-only install can still prepare the seed fallbacks in memory.
+    g_residentOnly = PrepareDesktopPipelines && !g_prewarmDisabled && !g_uberStatesChosen && g_seedDb != nullptr;
+    return g_residentOnly;
   }
-  g_warmupIdentity = warmup_identity();
+  const auto profile = warmup_identity();
+  if (PrepareDesktopPipelines && g_uberStatesChosen && profile == g_warmupIdentity && !g_dawnCacheCleared) {
+    return 0; // same process, same menu settings
+  }
+  g_warmupIdentity = profile;
   const auto stored = read_meta(g_pipelineCacheDb, "warmup");
-  if (stored == g_warmupIdentity) {
-    return 0;
+  if (stored == g_warmupIdentity && !g_dawnCacheCleared) {
+    // Driver blobs persist, but the fallback pipeline objects do not.
+    g_residentOnly = PrepareDesktopPipelines;
+    return g_residentOnly;
   }
-  Log.info("First-launch pipeline build needed ({})", stored ? "GPU, driver, seed or shaders changed" : "first run");
+  Log.info("First-launch pipeline build needed ({})",
+           stored == g_warmupIdentity ? "the compiled shader cache was cleared"
+           : stored                   ? "GPU, driver, seed or shaders changed"
+                                      : "first run");
   return 1;
 }
 
-void aurora_pipeline_warmup_begin(void) {
+void aurora_pipeline_warmup_begin(int background, const uint32_t* firstScenes, uint32_t firstSceneCount) {
   using namespace aurora::gfx;
   if (g_warmupActive) {
+    return;
+  }
+  if (restore_cached_pipelines(background, firstScenes, firstSceneCount)) {
     return;
   }
   if (g_warmupIdentity.empty()) {
     g_warmupIdentity = warmup_identity();
   }
   g_warmupActive = true;
+  g_warmupBackground = background != 0;
+#ifndef AURORA_PLAYER_BUILD
   g_warmupStartNs = stat_now_ns();
+#endif
   g_warmupTotal = 0;
   g_warmupDone = 0;
   const size_t threads = warmup_thread_count();
   g_warmupThreaded = threads > 0;
 
-  // The boot scene's set first, then every other scene's. Not the ubershader
-  // states: they cost 25-100 times a specialized pipeline to compile and keep
-  // building in the background afterwards.
+  // A cold desktop build needs its fallbacks live before the first draw.
+  // Count them in the same progress and completion fence as specializations.
+  if (PrepareDesktopPipelines) {
+    const bool motion = upscale::motion_expected();
+    std::vector<aurora::gx::PipelineConfig> water;
+    const auto configs = collect_uber_configs({motion, g_warmupMaterial.load()}, &water);
+    for (const auto& config : water) {
+      queue_warmup(ShaderType::GX, config, aurora::gx::create_pipeline, false);
+    }
+    for (const auto& config : configs) {
+      queue_warmup(ShaderType::GXUber, config, aurora::gx::create_uber_pipeline, false);
+    }
+    g_uberMotion = motion;
+    g_uberStatesChosen = true;
+  }
+
+  // A warm driver cache needs no second walk through every scene.
+  const auto recorded = g_residentOnly ? std::vector<uint32_t>{} : recorded_scenes();
+  std::vector<uint32_t> scenes;
+  for (uint32_t i = 0; i < firstSceneCount; ++i) {
+    if (std::find(recorded.begin(), recorded.end(), firstScenes[i]) != recorded.end() &&
+        std::find(scenes.begin(), scenes.end(), firstScenes[i]) == scenes.end()) {
+      scenes.push_back(firstScenes[i]);
+    }
+  }
+  for (const uint32_t scene : recorded) {
+    if (std::find(scenes.begin(), scenes.end(), scene) == scenes.end()) {
+      scenes.push_back(scene);
+    }
+  }
   const bool keep = false;
   const bool release = true;
-  for (const auto& row : load_scene_rows(BootScene)) {
-    prewarm_row(row, &keep);
+  if (!g_residentOnly) {
+    for (const auto& row : load_scene_rows(BootScene)) {
+      prewarm_row(row, &keep);
+    }
   }
-  const auto scenes = recorded_scenes();
   for (const uint32_t scene : scenes) {
     for (const auto& row : load_scene_rows(scene)) {
       prewarm_row(row, &release);
     }
   }
   for (size_t i = g_pipelineThreads.size(); i < threads; ++i) {
+    g_warmupThreadsLive.fetch_add(1, std::memory_order_relaxed);
     g_warmupThreads.emplace_back(warmup_worker);
   }
   if (g_hasPipelineThread) {
     g_pipelineQueueCv.notify_all();
   }
-  Log.info("First-launch pipeline build: {} pipelines from {} scenes, {} thread(s)", g_warmupTotal.load(),
-           scenes.size() + 1, std::max(threads, g_pipelineThreads.size()));
+  Log.info("First-launch pipeline build: {} pipelines from {} scenes, {} thread(s){}", g_warmupTotal.load(),
+           scenes.size() + 1, std::max(threads, g_pipelineThreads.size()),
+           g_warmupBackground ? " in the background" : "");
 }
 
 int aurora_pipeline_warmup_poll(uint32_t* done, uint32_t* total) {
@@ -2313,7 +3123,7 @@ int aurora_pipeline_warmup_poll(uint32_t* done, uint32_t* total) {
   if (!g_warmupActive) {
     return 0;
   }
-  if (built < all) {
+  if (built < all || g_warmupThreadsLive.load(std::memory_order_acquire) > 0) {
     return 1;
   }
   for (auto& thread : g_warmupThreads) {
@@ -2325,12 +3135,21 @@ int aurora_pipeline_warmup_poll(uint32_t* done, uint32_t* total) {
   if (local_db_readable()) {
     write_meta("warmup", g_warmupIdentity);
   }
-  Log.info("First-launch pipeline build: {} pipelines in {:.0f} ms", all,
-           static_cast<double>(stat_now_ns() - g_warmupStartNs) / 1e6);
+#ifndef __EMSCRIPTEN__
+  g_dawnCacheCleared = false;
+  aurora::webgpu::cache_note_full_build();
+#endif
+#ifndef AURORA_PLAYER_BUILD
+  Log.info("First-launch pipeline build: {} pipelines in {:.0f} ms{}", all,
+           static_cast<double>(stat_now_ns() - g_warmupStartNs) / 1e6,
+           g_warmupBackground ? " in the background" : "");
+#endif
+  g_warmupBackground = false;
   return 0;
 }
 
 void aurora_pipeline_warmup_draw(uint32_t done, uint32_t total) {
+  using namespace aurora::gfx;
   ImDrawList* list = ImGui::GetForegroundDrawList();
   ImFont* font = ImGui::GetFont();
   const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -2354,7 +3173,9 @@ void aurora_pipeline_warmup_draw(uint32_t done, uint32_t total) {
   char line[64];
   std::snprintf(line, sizeof(line), "%u / %u", done, total);
   centered(line, center.y + size * 0.8f, 0.55f, IM_COL32(200, 200, 200, 255));
-  centered("Only after an update or a graphics driver change", center.y + size * 1.6f, 0.45f,
+  centered(g_residentOnly ? "Restoring cached shaders" :
+           PrepareDesktopPipelines ? "Building shaders for your graphics settings" :
+           "Only after an update or a graphics driver change", center.y + size * 1.6f, 0.45f,
            IM_COL32(150, 150, 150, 255));
 }
 
@@ -2372,11 +3193,12 @@ void initialize_pipeline_cache() {
   {
     std::lock_guard lock{g_sceneMutex};
     g_scene = NoScene;
+    g_nextScene = NoScene;
     g_sceneTagged.clear();
   }
 
 #ifndef __EMSCRIPTEN__
-  webgpu::cache_check_identity(); // the browser keeps its own shader cache
+  g_dawnCacheCleared = webgpu::cache_check_identity(); // the browser keeps its own shader cache
 #endif
 
   const size_t threads = pipeline_thread_count();
@@ -2398,7 +3220,17 @@ void initialize_pipeline_cache() {
 
   // Title and launcher menus: everything before the game names its first scene.
   set_pipeline_scene(BootScene);
-  prewarm_uber_set();
+  if (!PrewarmUberSet || PrepareDesktopPipelines) {
+    // Windows waits for the launcher to apply the actual AA and RT targets.
+    return;
+  }
+  // The ubershader states on a compile thread, off the first frame's path,
+  // when SQLite lets it read beside this thread.
+  if (g_hasPipelineThread && sqlite3_threadsafe() == 1) {
+    request_uber_set({upscale::motion_expected(), g_warmupMaterial.load()});
+  } else {
+    prewarm_uber_set({upscale::motion_expected(), g_warmupMaterial.load()});
+  }
 }
 
 static void stop_pipeline_cache_writer() {
@@ -2440,6 +3272,10 @@ void shutdown_pipeline_cache() {
   g_warmupThreads.clear();
   g_warmupThreaded = false;
   g_warmupActive = false;
+  g_warmupBackground = false;
+  g_warmupIdentity.clear();
+  g_warmupMaterial = false;
+  g_residentOnly = false;
   g_hasPipelineThread = false;
 
   stop_pipeline_cache_writer();
@@ -2456,23 +3292,75 @@ void shutdown_pipeline_cache() {
   g_pipelines.clear();
   g_pipelineQueue.clear();
   g_backgroundPipelineQueue.clear();
+  g_warmupEntries.clear();
+  g_warmupOrder.clear();
+  g_keepPipelines.clear();
+  g_warmupBuilding = 0;
+  g_warmupMenu = true;
+  g_uberSetQueued.reset();
   g_pendingPipelines.clear();
   g_pinnedPipelines.clear();
   g_sceneCritical.clear();
   g_sceneCriticalPending = false;
+  g_uberStatesChosen = false;
+  g_uberMotion = false;
   {
     std::lock_guard lock{g_sceneMutex};
     g_scene = NoScene;
+    g_nextScene = NoScene;
     g_sceneTagged.clear();
   }
 
+#ifndef AURORA_PLAYER_BUILD
   queuedPipelines = 0;
   createdPipelines = 0;
+#endif
 }
 
 static size_t scene_critical_ready_locked() {
   return static_cast<size_t>(std::count_if(g_sceneCritical.begin(), g_sceneCritical.end(),
                                            [](PipelineRef hash) { return g_pipelines.contains(hash); }));
+}
+
+// MP6_PIPELINE_HOLD_HELP=0: the scene hold only waits for the compile threads.
+// By default the held thread builds the set's entries no compile thread has
+// started (first-use order) instead of sitting idle on the black transition
+// frame: the compile threads run at low priority (on phones, two of them,
+// often on the small cores). The same pipelines are built either way.
+static bool hold_help_enabled() {
+  static const bool enabled = [] {
+    const char* env = std::getenv("MP6_PIPELINE_HOLD_HELP");
+    return env == nullptr || env[0] != '0';
+  }();
+  return enabled;
+}
+
+// The next first-frames entry still waiting in a queue (g_pipelineMutex held).
+// It stays in g_pendingPipelines: the caller builds it now.
+static std::optional<PendingPipeline> take_queued_critical_locked(size_t& next) {
+  for (; next < g_sceneCritical.size(); ++next) {
+    const PipelineRef hash = g_sceneCritical[next];
+    if (g_pipelines.contains(hash)) {
+      continue;
+    }
+    for (auto* queue : {&g_pipelineQueue, &g_backgroundPipelineQueue}) {
+      auto it = find_pending_pipeline(*queue, hash);
+      if (it != queue->end()) {
+        PendingPipeline pending = std::move(*it);
+        queue->erase(it);
+        ++next;
+        return pending;
+      }
+    }
+    if (auto it = g_warmupEntries.find(hash); it != g_warmupEntries.end()) {
+      PendingPipeline pending = std::move(it->second);
+      g_warmupEntries.erase(it);
+      pending.transient = false; // this scene draws it: keep it
+      ++next;
+      return pending;
+    }
+  }
+  return std::nullopt;
 }
 
 // First frame after a module swap: hold it on the black transition until the
@@ -2482,9 +3370,27 @@ static void wait_for_scene_critical() {
   std::unique_lock lock{g_pipelineMutex};
   const size_t total = g_sceneCritical.size();
   bool done = false;
+  if (g_hasPipelineThread && hold_help_enabled()) {
+    // Build the set's entries no compile thread has started yet here, in
+    // first-use order, beside the compile threads, until the cap.
+    size_t next = 0;
+    while (std::chrono::steady_clock::now() - start < scene_hold_cap()) {
+      std::optional<PendingPipeline> taken = take_queued_critical_locked(next);
+      if (!taken) {
+        break;
+      }
+      lock.unlock();
+      auto pipeline = timed_build(taken->create);
+      finish_pipeline_build(taken->hash, taken->firstFrameUsed, taken->prewarm, std::move(pipeline), true,
+                            taken->warmup, taken->transient);
+      lock.lock();
+    }
+  }
   if (g_hasPipelineThread) {
     // Compile threads are already working through the queue.
-    done = g_pipelineReadyCv.wait_for(lock, scene_hold_cap(), [total] {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    const auto left = std::max(std::chrono::milliseconds{0}, scene_hold_cap() - elapsed);
+    done = g_pipelineReadyCv.wait_for(lock, left, [total] {
       return g_pipelineThreadEnd || scene_critical_ready_locked() == total;
     });
   }
@@ -2510,15 +3416,20 @@ static void wait_for_scene_critical() {
     }
   }
 #endif
+#ifndef AURORA_PLAYER_BUILD
   const size_t built = scene_critical_ready_locked();
+#endif
   g_sceneCritical.clear();
   g_sceneCriticalPending = false;
   lock.unlock();
+#ifndef AURORA_PLAYER_BUILD
   const auto waited =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   Log.info("Pipeline scene first frames: {}/{} ready after {} ms{}", built, total, waited, done ? "" : " (time cap)");
+#endif
 }
 
+#ifndef AURORA_PLAYER_BUILD
 // MP6_UBER_VERIFY=1 (test lever): alternate whole frames between specialized
 // pipelines (built on the spot) and the ubershader, so two presents of the
 // same replayed command stream can be compared pixel for pixel.
@@ -2532,11 +3443,17 @@ static void uber_verify_frame() {
     g_uberOverride.store((frame++ & 1u) != 0 ? 2 : 0, std::memory_order_relaxed);
   }
 }
+#endif
 
 void begin_pipeline_frame() {
+#ifndef AURORA_PLAYER_BUILD
   uber_verify_frame();
+#endif
   if (g_sceneCriticalPending.load(std::memory_order_acquire)) {
     wait_for_scene_critical();
+  }
+  if (g_warmupBackground) {
+    aurora_pipeline_warmup_poll(nullptr, nullptr); // remembers it once it is done
   }
   if (!g_hasPipelineThread) {
     g_pipelinesPerFrame = 0;
@@ -2558,7 +3475,9 @@ bool get_pipeline(PipelineRef ref, wgpu::RenderPipeline& pipeline) {
   std::lock_guard guard{g_pipelineMutex};
   const auto it = g_pipelines.find(ref);
   if (it == g_pipelines.end()) {
+#ifndef AURORA_PLAYER_BUILD
     g_statSkippedDraws.fetch_add(1, std::memory_order_relaxed);
+#endif
     return false;
   }
   pipeline = it->second.pipeline;
@@ -2567,6 +3486,7 @@ bool get_pipeline(PipelineRef ref, wgpu::RenderPipeline& pipeline) {
 
 } // namespace aurora::gfx
 
+#ifndef AURORA_PLAYER_BUILD
 void aurora_pipeline_stats_take(AuroraPipelineStats* out) {
   using namespace aurora::gfx;
   if (out == nullptr) {
@@ -2584,11 +3504,18 @@ void aurora_pipeline_stats_take(AuroraPipelineStats* out) {
   std::lock_guard guard{g_pipelineMutex};
   out->resident = static_cast<uint32_t>(g_pipelines.size());
 }
+#endif
 
 void aurora_set_pipeline_scene(uint32_t scene) { aurora::gfx::set_pipeline_scene(scene); }
 
-void aurora_gx_set_uber_mode(int mode) { aurora::gfx::g_uberOverride.store(mode, std::memory_order_relaxed); }
+void aurora_prewarm_pipeline_scene(uint32_t scene) { aurora::gfx::prewarm_next_pipeline_scene(scene); }
 
+#ifndef AURORA_PLAYER_BUILD
+void aurora_gx_set_uber_mode(int mode) { aurora::gfx::g_uberOverride.store(mode, std::memory_order_relaxed); }
+#endif
+
+#if !defined(AURORA_PLAYER_BUILD) || defined(__EMSCRIPTEN__)
 const char* aurora_pipeline_seed_status() { return aurora::gfx::g_seedStatus.c_str(); }
 
 int aurora_pipeline_seed_ok() { return aurora::gfx::g_seedSceneStmt != nullptr ? 1 : 0; }
+#endif

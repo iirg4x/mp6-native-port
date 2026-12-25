@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_modes
+from tools import apply_patches, build, native_overlays
 from tests.test_native_modes import (
     execute_preview_control, execute_preview_draw, execute_reset_owners,
     function_body,
@@ -28,11 +28,11 @@ class NativeTournament(unittest.TestCase):
         cls.decomp = Path(apply_patches.require_pinned_decomp())
 
     def test_explicit_inventory_and_complete_storage_owners(self):
-        self.assertEqual(native_modes.MODULES[MODULE], UNITS)
-        selected = [(path, flags) for path, flags in native_modes.sources(self.decomp)
+        self.assertEqual(native_overlays.modes.MODULES[MODULE], UNITS)
+        selected = [(path, flags) for path, flags in native_overlays.modes.sources(self.decomp)
                     if Path(path).parent.name == MODULE]
         self.assertEqual([Path(path).stem for path, _ in selected], list(UNITS))
-        flags = native_modes.namespace_flags(self.decomp, MODULE)
+        flags = native_overlays.modes.namespace_flags(self.decomp, MODULE)
         self.assertIn("-D_prolog=mgmtournament_prolog", flags)
         self.assertIn("-D_dtors=mgmtournament_dtors", flags)
         for unit in OWNERS:
@@ -54,7 +54,7 @@ class NativeTournament(unittest.TestCase):
         execute_preview_draw(self, patched(self.decomp, "preview"))
 
     def test_preview_fallback_and_centered_capture_execute(self):
-        execute_preview_control(self, patched(self.decomp, "preview"))
+        execute_preview_control(self, patched(self.decomp, "preview"), framebuffer=True)
 
     def test_native_text_pointers_and_preview_cycle_bounds(self):
         preview = patched(self.decomp, "preview")

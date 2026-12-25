@@ -1,0 +1,52 @@
+--- a/src/REL/m634DLL/sound_sequence.cpp
++++ b/src/REL/m634DLL/sound_sequence.cpp
+@@ -125,2 +125,4 @@
+-extern "C" {
+-Data888Storage lbl_1_data_888 = { 980.665f, { 0 } };
++static constexpr f32 defaultGravity = 980.665f;
++
++extern "C" {
++Data888Storage lbl_1_data_888 = { defaultGravity, { 0 } };
+@@ -137 +139 @@
+-    hookData->work = this;
++    hookData->work = static_cast<ParticleModel634 *>(this);
+@@ -271 +273 @@
+-    hookData->work = this;
++    hookData->work = static_cast<ParticleModel634 *>(this);
+@@ -304,0 +307 @@
++        return;
+@@ -308,14 +310,0 @@
+-
+-struct ParticleHookInterface : Node {
+-    virtual ~ParticleHookInterface();
+-    virtual void update();
+-    virtual void mode(s32);
+-    virtual void updateEntry(HU3D_PARTICLE_DATA *);
+-    virtual void forward(HU3D_MODEL *, HU3D_PARTICLE *, Mtx);
+-
+-    // Returns the object attached to the particle group.
+-    static ParticleHookInterface *get_owner(HU3D_PARTICLE *particle)
+-    {
+-        return static_cast<ParticleHookInterface *>(particle->work);
+-    }
+-};
+@@ -326 +315,3 @@
+-    ParticleHookInterface::get_owner(particle)->forward(value, particle, flags);
++    if (auto *owner = static_cast<ParticleModel634 *>(particle->work)) {
++        owner->forward(value, particle, flags);
++    }
+@@ -414 +405 @@
+-    this->hookData->work = this;
++    this->hookData->work = static_cast<ParticleModel634 *>(this);
+@@ -452,0 +444 @@
++        return;
+@@ -465 +457,3 @@
+-    ParticleHookInterface::get_owner(particle)->forward(value, particle, flags);
++    if (auto *owner = static_cast<ParticleModel634 *>(particle->work)) {
++        owner->forward(value, particle, flags);
++    }
+@@ -563,2 +557,2 @@
+-float lbl_1_bss_78 = (1.0 / 60.0) * ((1.0 / 60.0) * lbl_1_data_888.value);
+-}
++float lbl_1_bss_78 = (1.0 / 60.0) * ((1.0 / 60.0) * defaultGravity);
++}

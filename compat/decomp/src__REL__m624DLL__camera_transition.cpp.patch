@@ -1,0 +1,5 @@
+--- a/src/REL/m624DLL/camera_transition.cpp
++++ b/src/REL/m624DLL/camera_transition.cpp
+@@ -42 +42 @@
+-static long shakeFrames = secondsToFrames(2L);
++static long shakeFrames = (60 * 2L); /* PC: secondsToFrames folded (constant init) */

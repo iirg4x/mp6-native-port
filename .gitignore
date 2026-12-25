@@ -33,7 +33,6 @@ saves/
 # Python
 __pycache__/
 *.pyc
-.gen_shims_tmp/
 
 # Editor/IDE
 .vs/
@@ -78,3 +77,7 @@ packaging/android/app/src/main/jniLibs/
 /toolchain/
 setup/**/__pycache__/
 
+
+# Per-run caches the game writes into its working directory
+mp6_decode_ahead.idx
+mp6_disc_prefetch.txt

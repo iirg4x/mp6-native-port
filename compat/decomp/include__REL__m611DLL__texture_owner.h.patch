@@ -1,0 +1,7 @@
+--- a/include/REL/m611DLL/texture_owner.h
++++ b/include/REL/m611DLL/texture_owner.h
+@@ -15,0 +16 @@
++    MP6_REL_ALLOCATORS
+@@ -18 +19 @@
+-    std::vector<s8> textureStorage;
++    RelVector<s8> textureStorage;

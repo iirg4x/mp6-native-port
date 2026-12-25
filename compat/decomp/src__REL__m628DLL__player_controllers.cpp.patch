@@ -1,0 +1,8 @@
+--- a/src/REL/m628DLL/player_controllers.cpp
++++ b/src/REL/m628DLL/player_controllers.cpp
+@@ -82 +82 @@
+-    absoluteMovementDenominator = __fabsf(movementDenominator);
++    absoluteMovementDenominator = fabsf(movementDenominator);
+@@ -87 +87 @@
+-    absoluteBoundaryDenominator = __fabsf(boundaryDenominator);
++    absoluteBoundaryDenominator = fabsf(boundaryDenominator);

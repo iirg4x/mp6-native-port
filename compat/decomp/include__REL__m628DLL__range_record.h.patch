@@ -1,0 +1,7 @@
+--- a/include/REL/m628DLL/range_record.h
++++ b/include/REL/m628DLL/range_record.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS
+@@ -64 +65 @@
+-extern std::vector<RangeRecordBase *> lbl_1_bss_34;
++extern RelVector<RangeRecordBase *> &lbl_1_bss_34;

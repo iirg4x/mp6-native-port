@@ -1,0 +1,6 @@
+--- a/src/REL/m623DLL/particle_update.cpp
++++ b/src/REL/m623DLL/particle_update.cpp
+@@ -60 +60,2 @@
+-    FireParticle *effect = static_cast<FireParticle *>(particles->work);
++    // Particle stores its base-subobject pointer in work.
++    FireParticle *effect = static_cast<FireParticle *>(static_cast<Particle *>(particles->work));

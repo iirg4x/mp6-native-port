@@ -43,7 +43,7 @@ def run(module):
     env = dict(os.environ, MP6_LAUNCHER='0', MP6_BOOT_TO='selmenu', MP6_AUTO_START_TICKS='60,150',
                MP6_TEST_LOAD_DLL=module, MP6_TEST_LOAD_DLL_HOLD='1', MP6_TICK_HZ='0', MP6_BACKGROUND_QA='1',
                MP6_HEAP_CHECK='1', MP6_CRASH_VEH='1', SDL_AUDIODRIVER='dummy')
-    script = f'timeout:{TICKS};waitev:ovl.start/{module};' + 'press:a;wait:30;' * 1500
+    script = f'timeout:{TICKS};waitev:ovl.start/{module};period:30;pressuntil:a/ovl.start'
     out = subprocess.run([str(EXE), str(TICKS), '--input-script', script], cwd=EXE.parent, env=env,
                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3600)
     log = out.stdout + out.stderr

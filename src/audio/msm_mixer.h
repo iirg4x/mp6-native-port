@@ -24,7 +24,7 @@ extern "C" {
 /* Matches every stream defined in the real sound/MP6_Str.pdt (all 110
  * tracks report frq==32000 in their own pack header). Individual streams
  * whose OWN pack->frq differs are still decoded at their real native rate
- * and resampled (simple linear interpolation) to this fixed mix rate
+ * and resampled (nearest sample) to this fixed mix rate
  * inside msm_bridge.c -- this constant is just the single shared OUTPUT
  * format both backends above open their device/WAV file at. */
 #define MP6_MSM_OUT_RATE 32000
@@ -38,6 +38,8 @@ extern "C" {
  * Serialized with control-plane calls by the mixer mutex. Completed PCM is
  * retired in-place; the game thread reclaims it outside the mixer mutex. */
 void mp6_msm_render(int16_t *outInterleaved, uint32_t frames);
+/* The player's Music (streams) and Sound Effects volumes, 0..1 each. */
+void mp6_msm_set_user_gains(float music, float sfx);
 /* Game/control thread only. No-op unless the callback retired a sample. */
 void mp6_msm_collect_finished(void);
 

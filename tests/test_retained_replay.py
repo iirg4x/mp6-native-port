@@ -64,8 +64,10 @@ class RetainedReplay(unittest.TestCase):
 
     def test_frame_interp_keeps_ao_replays_on_the_fifo_path(self):
         source = (ROOT / "src/gx/frame_interp.c").read_text(encoding="utf-8")
-        self.assertIn("if ((s_replayAoCount == 0 || mp6_ao_replay_reuses_tick()) && fi_retained()) {",
-                      source)
+        self.assertIn('if (s_replayAoCount == 0 && fi_retained()) {', source)
+        self.assertIn('if (cur->aoCount == 0 && fi_retained())', source)
+        self.assertNotIn('mp6_ao_apply_retained', source)
+        self.assertNotIn('mp6_ao_replay_reuses_tick', source)
         self.assertIn("#ifdef MP6_AURORA_RETAINED_REPLAY", source)
         build = (ROOT / "tools/build.py").read_text(encoding="utf-8")
         self.assertIn("-DMP6_AURORA_RETAINED_REPLAY=1", build)

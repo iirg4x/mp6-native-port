@@ -1,0 +1,13 @@
+--- a/include/REL/m677DLL/screen_capture_projection.h
++++ b/include/REL/m677DLL/screen_capture_projection.h
+@@ -2 +2 @@
+-// A separate 4x4 Z24X8 texture filled with 0xFF supplies depth for the fan.
++// The dark fan also resets depth within the projection ring.
+@@ -23 +23 @@
+-    void drawDepthTextureFan();
++    void drawDepthFan();
+@@ -28 +28 @@
+-    std::auto_ptr<CaptureTextureTarget> targetSmall;
++    OwnedModel depthHook;
+@@ -30 +29,0 @@
+-    f32 perspective;

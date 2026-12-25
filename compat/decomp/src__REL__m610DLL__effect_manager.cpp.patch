@@ -1,0 +1,17 @@
+--- a/src/REL/m610DLL/effect_manager.cpp
++++ b/src/REL/m610DLL/effect_manager.cpp
+@@ -73 +73 @@
+-void fn_1_F390(std::vector<OwnedModel *> *handles);
++void fn_1_F390(RelVector<OwnedModel *> *handles);
+@@ -127 +127 @@
+-        new TriangleCollision(collisionTree.get()), new PlayerInfo(playerIndex), fn_1_EDCC());
++        new TriangleCollision(collisionTree.get()), new PiecePlayerInfo(playerIndex), fn_1_EDCC());
+@@ -288,4 +288,4 @@
+-void fn_1_F390(std::vector<OwnedModel *> *handles)
+-{
+-    std::vector<OwnedModel *>::iterator first = handles->begin();
+-    std::vector<OwnedModel *>::iterator last = handles->end();
++void fn_1_F390(RelVector<OwnedModel *> *handles)
++{
++    RelVector<OwnedModel *>::iterator first = handles->begin();
++    RelVector<OwnedModel *>::iterator last = handles->end();

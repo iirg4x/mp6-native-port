@@ -53,6 +53,13 @@ using TextureProvider = std::function<std::optional<RuntimeTexture>(std::string_
 void register_texture_provider(std::string scheme, TextureProvider provider);
 void unregister_texture_provider(std::string_view scheme) noexcept;
 
+// [MP6] Decode image files (absolute paths) on worker threads ahead of the
+// textures that load them, from any thread and before the UI exists: a
+// texture loaded from one of these sources takes the finished image instead
+// of decoding it on the spot. discard drops the ones nothing asked for.
+void predecode_images(std::span<const std::string> sources);
+void discard_predecoded_images() noexcept;
+
 } // namespace aurora::rmlui
 
 #endif

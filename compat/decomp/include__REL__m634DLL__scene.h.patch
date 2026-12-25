@@ -1,0 +1,21 @@
+--- a/include/REL/m634DLL/scene.h
++++ b/include/REL/m634DLL/scene.h
+@@ -24,9 +24,9 @@
+-    std::vector<SequenceOwner *> firstPieces;
+-    std::vector<SequenceOwner *> secondPieces;
+-    std::vector<Vector3> firstPositions;
+-    std::vector<Vector3> secondPositions;
+-    std::vector<Vector3> firstHomes;
+-    std::vector<Vector3> secondHomes;
+-    std::vector<ActPlayer *> players;
+-    std::vector<Vector3> points;
+-    std::vector<int> records[6];
++    RelVector<SequenceOwner *> firstPieces;
++    RelVector<SequenceOwner *> secondPieces;
++    RelVector<Vector3> firstPositions;
++    RelVector<Vector3> secondPositions;
++    RelVector<Vector3> firstHomes;
++    RelVector<Vector3> secondHomes;
++    RelVector<ActPlayer *> players;
++    RelVector<Vector3> points;
++    RelVector<int> records[6];

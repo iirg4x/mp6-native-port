@@ -1,0 +1,15 @@
+--- a/src/REL/m655DLL/goal.cpp
++++ b/src/REL/m655DLL/goal.cpp
+@@ -15 +15 @@
+-Goal::Goal() : std::vector<int>(NUMBER_OF_STATE), effectObject(DATANUM(0x720000, 1)), light(1) {
++Goal::Goal() : RelVector<int>(NUMBER_OF_STATE), effectObject(DATANUM(0x720000, 1)), light(1) {
+@@ -38,3 +38,3 @@
+-    static Vec positions[3] = {{cmToWorld(-250.0f), height, cmToWorld(1600.0f)},
+-                               {cmToWorld(0.0f), height, cmToWorld(1600.0f)},
+-                               {cmToWorld(250.0f), height, cmToWorld(1600.0f)}};
++    static const Vec positions[3] = {{-250.0f, -100.0f, 1600.0f}, /* PC: const, constant init (height) */
++                               {0.0f, -100.0f, 1600.0f},
++                               {250.0f, -100.0f, 1600.0f}};
+@@ -65 +65 @@
+-    position = &positions[(*this)[0]];
++    position = const_cast<Vec *>(&positions[(*this)[0]]);

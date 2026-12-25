@@ -1,0 +1,9 @@
+--- a/include/REL/m673DLL/collision_body.h
++++ b/include/REL/m673DLL/collision_body.h
+@@ -31,0 +32 @@
++    MP6_REL_ALLOCATORS
+@@ -94,3 +95 @@
+-    virtual ~CollisionBody()
+-    {
+-    }
++    virtual ~CollisionBody();

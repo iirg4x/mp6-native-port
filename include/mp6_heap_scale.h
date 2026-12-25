@@ -1,47 +1,19 @@
-/* MP6 native port -- Enhancements "Expanded heaps": the HuMem capacity
- * ladder and the arena reservation that has to contain it.
+/* Expanded heaps: the HuMem capacity ladder and the arena that must hold it.
  *
- * WHAT "RETAIL" MEANS IN THIS FILE, STATED FIRST BECAUSE IT IS EASY TO GET
- * WRONG. The GameCube's own table (src/game/malloc.c, decomp, read-only) is
- * `{ 0x220000, 0xC0000, 0xB00000, 0x500000, 0 }` -- 19.9 MB sized against
- * the console's 24 MB of physical RAM. This port has never shipped those
- * numbers and cannot: src/hsf/hsf_load_native.c builds a FRESH,
- * natively-laid-out copy of every model array/struct instead of fixing up
- * pointers inside the already-loaded file buffer, so bytes-per-model is
- * genuinely higher here (see malloc_direct.c's own header for the full
- * argument). The port's shipping baseline is
- * `{ 0x220000*2, 0xC0000, 0xB00000*8, 0x500000, 0 }` -- 98 MB -- and THAT
- * is what the constants below call retail: the capacities this port
- * produces with the enhancement off. Scale 1 reproduces that table
- * byte-for-byte, which is the property tools/heap_scale_selftest.c and
- * tools/test_heap_scale_contract.py exist to hold still.
+ * "Retail" here is the port's own baseline, not the GameCube's 19.9 MB table:
+ * the native HSF loader builds fresh copies of every model, so the port ships
+ * { 0x220000*2, 0xC0000, 0xB00000*8, 0x500000, 0 } (98 MB). Scale 1 reproduces
+ * it exactly (tools/heap_scale_selftest.c, tools/test_heap_scale_contract.py).
  *
- * WHY THE ARENA IS IN THIS HEADER. The four fixed HuMem heaps are OSAlloc'd
- * out of the single OS-level heap that game/init.c's InitMem creates over
- * src/os/arena.c's reservation. Scaling the capacities without scaling
- * that reservation does not produce a bigger heap; it produces
- * `HuMem> Failed OSAlloc` at boot and an uninitialized HeapTbl. So the two
- * numbers are one decision, and they are derived here from one formula:
- *
+ * The fixed heaps are OSAlloc'd from the arena (src/os/arena.c), so scaling
+ * them alone just fails at boot. One formula decides both:
  *     arena(scale) = MP6_HEAP_RETAIL_FIXED_TOTAL * scale + headroom
+ * where headroom is what the 256 MB arena had left after the fixed heaps
+ * (158 MB: OS-level workloads, framebuffers, the HEAP_SPACE remainder), held
+ * constant. Scale 1 gives exactly 256 MB.
  *
- * where `headroom` is defined as exactly what the 256 MB retail arena had
- * left over after the four fixed heaps (158 MB: the game's own OS-level
- * workloads, the two framebuffers InitMem carves off arenaLo, and the
- * HEAP_SPACE remainder heap HuMemInitAll builds from whatever is left).
- * Holding the headroom CONSTANT rather than multiplying it is deliberate --
- * HEAP_SPACE's size is a consequence of the arena, not a configured
- * capacity, and the enhancement is "expanded HuMem heaps", not "quadruple
- * every allocator in the process". At scale 1 the formula returns exactly
- * 256 MB, so the reservation, the [BOOT] banner, and every savestate's
- * recorded arena size are unchanged with the enhancement off.
- *
- * EVERYTHING BELOW THE MACROS IS PURE. No decomp headers, no globals, no
- * I/O -- so tools/heap_scale_selftest.c can drive the exact arithmetic the
- * runtime uses with nothing else linked in. The stateful half (reading the
- * seam, latching the answer for the life of the process) is
- * src/os/heap_scale.c.
- */
+ * Everything below the macros is pure (no decomp headers, globals or I/O) for
+ * the selftest; the latched state is in src/os/heap_scale.c. */
 #ifndef MP6_HEAP_SCALE_H
 #define MP6_HEAP_SCALE_H
 
@@ -90,14 +62,10 @@ extern "C" {
 #define MP6_HEAP_SCALE_RETAIL   1u
 #define MP6_HEAP_SCALE_EXPANDED 4u
 
-/* The largest arena this port can request, and the base it is reserved at
- * (the preferred game entry of the host reservation ladder, host_win32.c/
- * host_android.c). Windows claims the maximum address-space envelope before
- * graphics initialization. Named because src/host/coro_arena.c has to
- * place the coroutine stack pool ABOVE the arena's largest possible extent:
- * the pool used to be first-fitted after the arena, which made its base a
- * function of this setting, and a moving pool base makes every coroutine
- * stack in a savestate unrestorable. See that file's MP6_CORO_POOL_BASE. */
+/* The largest arena and its base (the first candidate of the host
+ * reservation ladder; Windows reserves the maximum before graphics start).
+ * coro_arena.c places the coroutine pool above it so the pool base never
+ * moves with this setting. */
 #define MP6_ARENA_LOW_BASE 0x80000000u
 #define MP6_ARENA_EXPANDED_BYTES \
     (MP6_HEAP_RETAIL_FIXED_TOTAL * MP6_HEAP_SCALE_EXPANDED + MP6_ARENA_HEADROOM_BYTES)

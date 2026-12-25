@@ -1,0 +1,4 @@
+--- a/include/REL/m655DLL/player_state.h
++++ b/include/REL/m655DLL/player_state.h
+@@ -22,0 +23 @@
++    MP6_REL_ALLOCATORS

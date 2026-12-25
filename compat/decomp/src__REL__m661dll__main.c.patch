@@ -1,0 +1,160 @@
+--- a/src/REL/m661dll/main.c
++++ b/src/REL/m661dll/main.c
+@@ -5,0 +6,1 @@
++#include <stdio.h>
+@@ -44,4 +44,0 @@
+-
+-#include "include/game/mg/actman.h"
+-
+-#include "include/game/gamemes.h"
+@@ -77,1 +74,1 @@
+-void fn_1_118(void);
++void fn_1_118(s16 sequenceMode, s16 frameNo);
+@@ -89,1 +86,1 @@
+-    (MGSEQ_FUNC)fn_1_118,
++    fn_1_118,
+@@ -377,1 +373,0 @@
+-extern int printf();
+@@ -408,1 +404,1 @@
+-void fn_1_118(void)
++void fn_1_118(s16 sequenceMode, s16 frameNo)
+@@ -415,1 +411,1 @@
+-    memset(&lbl_1_bss_2FE4, 0, 8);
++    memset(&lbl_1_bss_2FE4, 0, sizeof(lbl_1_bss_2FE4));
+@@ -419,2 +415,2 @@
+-    memset(&lbl_1_bss_196C, 0, 0x298);
+-    memset(&lbl_1_bss_1960, 0, 0xC);
++    memset(&lbl_1_bss_196C, 0, sizeof(lbl_1_bss_196C));
++    memset(&lbl_1_bss_1960, 0, sizeof(lbl_1_bss_1960));
+@@ -423,1 +419,1 @@
+-    memset(lbl_1_bss_0, 0, 0x10);
++    memset(lbl_1_bss_0, 0, sizeof(lbl_1_bss_0));
+@@ -1004,123 +999,0 @@
+-void fn_1_30C4(s16 player, s16 minimum, s16 maximum)
+-{
+-    s16 index;
+-
+-    if (lbl_802BFFEC[player] > 0x32) {
+-        if (lbl_802C0008[player] & 0x400) {
+-            lbl_1_bss_196C.debugSelection++;
+-        }
+-        if (lbl_802C0008[player] & 0x800) {
+-            lbl_1_bss_196C.debugSelection--;
+-        }
+-    }
+-    if (lbl_1_bss_196C.debugSelection < minimum) {
+-        lbl_1_bss_196C.debugSelection = maximum;
+-    }
+-    if (lbl_1_bss_196C.debugSelection > maximum) {
+-        lbl_1_bss_196C.debugSelection = minimum;
+-    }
+-    fn_1_335C(player, lbl_1_bss_196C.debugSelection);
+-
+-    if ((lbl_802C0008[player] & 0x400) && (lbl_802C0008[player] & 0x800)) {
+-        for (index = minimum; index <= maximum; index++) {
+-            if (index >= 0 && index <= 1) {
+-                printf("OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f\n", index,
+-                       lbl_1_bss_1C04[index].startPosition.x,
+-                       lbl_1_bss_1C04[index].startPosition.y,
+-                       lbl_1_bss_1C04[index].startPosition.z,
+-                       lbl_1_bss_1C04[index].endPosition.y);
+-            } else {
+-                printf("{{%.1ff,%.1ff,%.1ff},{0.0f,%.1ff,0.0f}},\n", index,
+-                       lbl_1_bss_1E3C[index].position.x,
+-                       lbl_1_bss_1E3C[index].position.y, lbl_1_bss_1E3C[index].position.z,
+-                       lbl_1_bss_1E3C[index].rotation.y);
+-            }
+-        }
+-    }
+-}
+-
+-void fn_1_335C(s16 player, s16 selection)
+-{
+-    if (selection >= 0 && selection <= 1) {
+-        if ((lbl_802C0000[player] & 0x400) != 0) {
+-            if (lbl_802BFFFC[player] > 10) {
+-                lbl_1_bss_1C04[selection].startPosition.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[player] < -10) {
+-                lbl_1_bss_1C04[selection].startPosition.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] > 10) {
+-                lbl_1_bss_1C04[selection].startPosition.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] < -10) {
+-                lbl_1_bss_1C04[selection].startPosition.z += 5.0f;
+-            }
+-        } else if ((lbl_802C0008[player] & 0x400) != 0) {
+-            if (lbl_802BFFFC[player] > 10) {
+-                lbl_1_bss_1C04[selection].startPosition.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[player] < -10) {
+-                lbl_1_bss_1C04[selection].startPosition.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] > 10) {
+-                lbl_1_bss_1C04[selection].startPosition.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] < -10) {
+-                lbl_1_bss_1C04[selection].startPosition.z += 5.0f;
+-            }
+-        }
+-        if ((lbl_802C0008[player] & 0x100) != 0) {
+-            lbl_1_bss_1C04[selection].endPosition.y += 90.0f;
+-        }
+-        if ((lbl_802C0008[player] & 0x200) != 0) {
+-            lbl_1_bss_1C04[selection].endPosition.y -= 90.0f;
+-        }
+-        print8(0x19, 0x9C, 1.5f, "OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f", selection,
+-               lbl_1_bss_1C04[selection].startPosition.x,
+-               lbl_1_bss_1C04[selection].startPosition.y,
+-               lbl_1_bss_1C04[selection].startPosition.z,
+-               lbl_1_bss_1C04[selection].endPosition.y);
+-        return;
+-    }
+-
+-    {
+-        if ((lbl_802C0000[player] & 0x400) != 0) {
+-            if (lbl_802BFFFC[player] > 10) {
+-                lbl_1_bss_1E3C[selection].position.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[player] < -10) {
+-                lbl_1_bss_1E3C[selection].position.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] > 10) {
+-                lbl_1_bss_1E3C[selection].position.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] < -10) {
+-                lbl_1_bss_1E3C[selection].position.z += 5.0f;
+-            }
+-        } else if ((lbl_802C0008[player] & 0x400) != 0) {
+-            if (lbl_802BFFFC[player] > 10) {
+-                lbl_1_bss_1E3C[selection].position.x += 5.0f;
+-            }
+-            if (lbl_802BFFFC[player] < -10) {
+-                lbl_1_bss_1E3C[selection].position.x -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] > 10) {
+-                lbl_1_bss_1E3C[selection].position.z -= 5.0f;
+-            }
+-            if (lbl_802BFFF8[player] < -10) {
+-                lbl_1_bss_1E3C[selection].position.z += 5.0f;
+-            }
+-        }
+-        if ((lbl_802C0008[player] & 0x100) != 0) {
+-            lbl_1_bss_1E3C[selection].rotation.y += 90.0f;
+-        }
+-        if ((lbl_802C0008[player] & 0x200) != 0) {
+-            lbl_1_bss_1E3C[selection].rotation.y -= 90.0f;
+-        }
+-        print8(0x19, 0x9C, 1.5f, "    OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f", selection,
+-               lbl_1_bss_1E3C[selection].position.x,
+-               lbl_1_bss_1E3C[selection].position.y,
+-               lbl_1_bss_1E3C[selection].position.z,
+-               lbl_1_bss_1E3C[selection].rotation.y);
+-    }
+-}
+@@ -1151,1 +1023,0 @@
+-        printf("ModelIntoLLight False model:%d light:%d\n", modelIndex, lightId);
+@@ -1430,1 +1302,1 @@
+-s32 fn_1_5954(void);
++s16 fn_1_5954(void);

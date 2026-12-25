@@ -1,0 +1,5 @@
+--- a/src/REL/m672DLL/collision_object.cpp
++++ b/src/REL/m672DLL/collision_object.cpp
+@@ -11 +11 @@
+-std::vector<CollisionShape *> collisionShapes;
++MP6_REL_OBJECT(RelVector<CollisionShape *>, collisionShapes);

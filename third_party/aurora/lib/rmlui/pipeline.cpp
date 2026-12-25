@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include <aurora/draw_count.hpp>
 
 #include "../gfx/render_worker.hpp"
 #include "../internal.hpp"
@@ -1090,9 +1091,9 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass, RmlPassBi
       pass.SetVertexBuffer(0, gfx::g_vertexBuffer, data.vertexRange.offset, data.vertexRange.size);
       pass.SetIndexBuffer(gfx::g_indexBuffer, wgpu::IndexFormat::Uint32, data.indexRange.offset, data.indexRange.size);
     }
-    pass.DrawIndexed(data.indexCount);
+    aurora::gfx::draw_indexed(pass, data.indexCount);
   } else {
-    pass.Draw(data.vertexCount);
+    aurora::gfx::draw(pass, data.vertexCount);
   }
 }
 

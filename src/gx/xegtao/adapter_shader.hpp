@@ -10,6 +10,7 @@ struct AdapterParams {
     depth: vec4f, // upstream depth unpack mul, add, MP6 maximum darkening, unused
     viewport: vec4f,
     scissor: vec4f,
+    origin: vec4f, // the AO image's top-left in target pixels (xy)
 };
 @group(0) @binding(0) var<uniform> p: AdapterParams;
 @group(0) @binding(1) var cleanDepth: texture_2d<f32>;
@@ -39,10 +40,13 @@ fn artistic_obscurance(obscurance: f32) -> f32 {
 }
 
 @fragment fn fs_canonical_depth(@builtin(position) pixel: vec4f) -> @location(0) f32 {
-    let z = textureLoad(cleanDepth, vec2i(pixel.xy), 0).r;
+    // The AO image covers only the camera's area. Past the target's edge it
+    // repeats the edge texel, as the clamp sampler did on a full-target image.
+    let at = min(vec2i(pixel.xy) + vec2i(p.origin.xy), vec2i(textureDimensions(cleanDepth)) - 1);
+    let z = textureLoad(cleanDepth, at, 0).r;
     // The existing preparation already handled reversed Z, GX depth range,
     // MSAA sample zero and exact decal coverage. Zero is its clear sentinel.
-    if (!(z > 0.0) || !receiver(pixel.xy)) { return 1.0; }
+    if (!(z > 0.0) || !receiver(vec2f(at) + 0.5)) { return 1.0; }
     return clamp(p.depth.y - p.depth.x / z, 0.0, 1.0);
 }
 

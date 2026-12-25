@@ -322,6 +322,11 @@ void mp6_host_mutex_unlock(Mp6Mutex *m)
     pthread_mutex_unlock((pthread_mutex_t *)m->opaque);
 }
 
+void mp6_host_thread_name(const char *name)
+{
+    (void)name;
+}
+
 int mp6_host_thread_start(void (*fn)(void *), void *arg)
 {
     (void)fn;
@@ -338,6 +343,9 @@ int mp6_host_sem_init(Mp6Sem *s)
 
 void mp6_host_sem_post(Mp6Sem *s) { (void)s; }
 void mp6_host_sem_wait(Mp6Sem *s) { (void)s; }
+int mp6_host_sem_wait_until_ns(Mp6Sem *s, uint64_t deadlineNs) { (void)s; (void)deadlineNs; return 0; }
+void mp6_host_thread_frame_priority(void) {}
+int64_t mp6_host_display_vsync_ns(void) { return 0; }
 int mp6_host_cpu_count(void) { return 1; }
 
 /* Read-only content files: the page's provider for the disc it serves

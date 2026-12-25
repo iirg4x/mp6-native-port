@@ -1,0 +1,27 @@
+--- a/src/REL/m699Dll/collision.c
++++ b/src/REL/m699Dll/collision.c
+@@ -15,0 +16,4 @@
++typedef struct M699PointerSlots {
++    void *values[40];
++} M699PointerSlots;
++
+@@ -23 +27 @@
+-    data = HuMemDirectMallocNum(HEAP_HEAP, 0xA0, 0x10000000);
++    data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M699PointerSlots), 0x10000000);
+@@ -25 +29 @@
+-    memset(data, 0, 0xA0);
++    memset(data, 0, sizeof(M699PointerSlots));
+@@ -37,4 +40,0 @@
+-
+-typedef struct M699PointerSlots {
+-    void *values[40];
+-} M699PointerSlots;
+@@ -176 +176 @@
+-                firstHeader->update((s32)firstHeader->identity);
++                firstHeader->update(firstHeader->identity);
+@@ -389 +389 @@
+-extern void fn_1_539C(Point3d *start, Point3d *end, f32 t, Point3d *out);
++extern void fn_1_539C(Point3d *start, Point3d *end, Point3d *out, f32 t);
+@@ -400 +400 @@
+-    fn_1_539C(&work->shape.actor.savedPosition, work->shape.actor.position, fraction, &position);
++    fn_1_539C(&work->shape.actor.savedPosition, work->shape.actor.position, &position, fraction);

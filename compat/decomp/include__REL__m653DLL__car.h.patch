@@ -1,0 +1,18 @@
+--- a/include/REL/m653DLL/car.h
++++ b/include/REL/m653DLL/car.h
+@@ -29,0 +30,7 @@
++/* PC: the framework's PlayerInfo has no class allocators; the car's own slot adds them so it is
++ * allocated and deleted on the REL heap. Same layout and behaviour. */
++struct CarPlayerInfo : PlayerInfo {
++    MP6_REL_ALLOCATORS
++    CarPlayerInfo(int playerNo) : PlayerInfo(playerNo) {}
++};
++
+@@ -37 +44 @@
+-    Car(OwnedModel *primary, OwnedModel *resource, void *asset, PlayerInfo *setting, ExhaustSmoke *smoke);
++    Car(OwnedModel *primary, OwnedModel *resource, void *asset, CarPlayerInfo *setting, ExhaustSmoke *smoke);
+@@ -53,2 +60,2 @@
+-    std::auto_ptr<void> asset;
+-    std::auto_ptr<PlayerInfo> setting;
++    void *asset; /* PC: was auto_ptr<void> (always null); libc++'s has no pointer constructor. */
++    std::auto_ptr<CarPlayerInfo> setting;

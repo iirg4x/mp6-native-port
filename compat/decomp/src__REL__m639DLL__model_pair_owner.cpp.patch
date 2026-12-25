@@ -1,0 +1,11 @@
+--- a/src/REL/m639DLL/model_pair_owner.cpp
++++ b/src/REL/m639DLL/model_pair_owner.cpp
+@@ -41,0 +42 @@
++    MP6_REL_ALLOCATORS
+@@ -70,3 +71,3 @@
+-void fn_1_DECC(std::vector<Sphere> *spheres)
+-{
+-    std::vector<GameObject *> selected;
++void fn_1_DECC(RelVector<Sphere> *spheres)
++{
++    RelVector<GameObject *> selected;

@@ -1,0 +1,17 @@
+--- a/src/REL/m663dll/game.c
++++ b/src/REL/m663dll/game.c
+@@ -103,0 +104,2 @@
++#include "REL/m663dll.h"
++#include <stdio.h>
+@@ -885,3 +887,1 @@
+-extern int printf();
+-
+-s32 fn_1_94E0(COL_NARROW_PARAM *first, COL_NARROW_PARAM *request)
++int fn_1_94E0(COL_NARROW_PARAM *first, COL_NARROW_PARAM *request)
+@@ -894,1 +893,0 @@
+-        printf("kiteruyo\n");
+@@ -907,1 +906,1 @@
+-void fn_1_959C(MGACTOR *slot, int mode)
++void fn_1_959C(MGACTOR *slot, intptr_t mode)
+@@ -909,0 +909,1 @@
++    (void)mode;

@@ -11,7 +11,9 @@
  * consumed through its C FFI (include/nod.h), prebuilt DLL on Windows,
  * cargo-built staticlib on Android (tools/fetch_nod.py).
  */
+#include "mp6_build.h"
 #include "content_import.h"
+#include "mp6_disc_art.h"
 #include "content_fst_validate.h"
 #include "content_path_safe.h" /* SECURITY: FST-name traversal gate (see below) */
 #include "mp6_utf8_file.h"
@@ -144,6 +146,7 @@ bool path_has_prefix(const char *path, const char *prefix)
 
 bool wanted_file(const char *rel)
 {
+    if (mp6_content_metadata(rel)) return false;
     if (strcmp(rel, "opening.bnr") == 0) return true;
     if (strcmp(rel, "sound/MP6_SND.msm") == 0) return true;
     if (strcmp(rel, "sound/MP6_Str.pdt") == 0) return true;
@@ -243,8 +246,6 @@ bool remove_tree(const std::string &path)
     if (!operational_path_supported(path)) return false;
     if (!path_exists(path, &type)) return true;
     if (!path_safe_to_remove(path)) {
-        fprintf(stderr, "[CONTENT] refusing to recursively remove symlink/reparse path: %s\n",
-                path.c_str());
         return false;
     }
     if (type == SDL_PATHTYPE_DIRECTORY) {
@@ -320,10 +321,8 @@ int recover_disc_root(const std::string &dest)
 
     if (destValid) {
         if (path_exists(previous) && !remove_tree(previous)) {
-            fprintf(stderr, "[CONTENT] warning: could not remove stale backup %s\n", previous.c_str());
         }
         if (path_exists(incoming) && !remove_tree(incoming)) {
-            fprintf(stderr, "[CONTENT] warning: could not remove stale incoming tree %s\n", incoming.c_str());
         }
         remove_tree(quarantine);
         return 1;
@@ -332,15 +331,12 @@ int recover_disc_root(const std::string &dest)
     if (destExists) {
         if (previousValid && replace_via_quarantine(previous, dest, quarantine)) {
             remove_tree(incoming);
-            printf("[CONTENT] recovered previous content tree after interrupted publish: %s\n", dest.c_str());
             return 1;
         }
         if (incomingValid && !previousValid &&
             replace_via_quarantine(incoming, dest, quarantine)) {
             (void)remove_path_checked(dest + "/" + kCompleteMarker);
             remove_tree(previous);
-            printf("[CONTENT] recovered completed content tree over an invalid destination: %s\n",
-                   dest.c_str());
             return 1;
         }
         /* Never discard a backup unless a complete destination is active.
@@ -364,14 +360,12 @@ int recover_disc_root(const std::string &dest)
 
     if (previousValid && rename_path_checked(previous, dest)) {
         remove_tree(incoming);
-        printf("[CONTENT] recovered previous content tree after interrupted publish: %s\n", dest.c_str());
         return 1;
     }
     if (incomingValid) {
         if (rename_path_checked(incoming, dest)) {
             (void)remove_path_checked(dest + "/" + kCompleteMarker);
             remove_tree(previous);
-            printf("[CONTENT] completed an interrupted content publish: %s\n", dest.c_str());
             return 1;
         }
         return 0;
@@ -413,14 +407,9 @@ void cleanup_failed_incoming(const std::string &incoming, const std::string &des
     std::string quarantine = dest + kRecoverySuffix;
     if (valid_disc_root(incoming) && !valid_disc_root(dest) &&
         !valid_disc_root(previous) && !valid_disc_root(quarantine)) {
-        fprintf(stderr,
-                "[CONTENT] preserving the only validated content tree after a failed publish: %s\n",
-                incoming.c_str());
         return;
     }
     if (!remove_tree(incoming)) {
-        fprintf(stderr, "[CONTENT] warning: could not clean failed incoming tree %s\n",
-                incoming.c_str());
     }
 }
 
@@ -501,6 +490,16 @@ bool write_dest_blob(const std::string &destPath, const void *data, size_t size)
     return true;
 }
 
+void write_visuals(const std::string &incoming, const std::vector<uint8_t> &visuals)
+{
+    if (g_state.load() != MP6_IMPORT_RUNNING || g_cancel.load()) return;
+    set_current_file(MP6_DISC_ART_FILE);
+    if (write_dest_blob(incoming + "/" MP6_DISC_ART_FILE, visuals.data(), visuals.size())) {
+        g_bytesDone.fetch_add(visuals.size());
+        g_filesDone.fetch_add(1);
+    }
+}
+
 bool publish_incoming(const std::string &incoming, const std::string &dest)
 {
     std::string previous = dest + kPreviousSuffix;
@@ -526,15 +525,12 @@ bool publish_incoming(const std::string &incoming, const std::string &dest)
         char renameError[256];
         snprintf(renameError, sizeof(renameError), "%s", SDL_GetError());
         if (hadDest && !rename_path_checked(previous, dest)) {
-            fprintf(stderr, "[CONTENT] FATAL: publish rollback failed: %s\n", SDL_GetError());
         }
         fail("could not publish imported content: %s", renameError);
         return false;
     }
     (void)remove_path_checked(dest + "/" + kCompleteMarker);
     if (hadDest && !remove_tree(previous)) {
-        fprintf(stderr, "[CONTENT] warning: new content is active but old backup cleanup failed: %s\n",
-                previous.c_str());
     }
     return true;
 }
@@ -620,6 +616,8 @@ struct FstWalk {
      * validator's own `depth == 0` rejection. */
     std::vector<std::pair<uint32_t, std::string>> dirs;
     std::vector<FstFile> files;
+    uint32_t bootIndex = 0;
+    uint32_t bootSize = 0;
     unsigned int found = 0;
     bool ok = true;
     char error[256] {};
@@ -654,14 +652,12 @@ uint32_t fst_callback(uint32_t index, enum NodNodeKind kind, const char *name,
          * qualifier, would steer the path prefix (and every child written
          * under it) outside the extraction root -- prune the whole subtree. */
         if (!mp6_content_path_is_safe_rel(rel.c_str())) {
-            printf("[CONTENT] skipping unsafe disc directory entry: %s\n", rel.c_str());
-            fflush(stdout);
             return size; /* child-end index: skip the subtree */
         }
-        /* Prune subtrees we do not use (dll/, ...) so a full
+        /* Prune subtrees we do not use so a full
          * FST walk stays cheap; wanted_file() remains the single filter
          * authority for files. */
-        bool interesting = wanted_file(rel.c_str()) || path_has_prefix("data", rel.c_str()) ||
+        bool interesting = rel == "dll" || wanted_file(rel.c_str()) || path_has_prefix("data", rel.c_str()) ||
                            path_has_prefix("mess", rel.c_str()) || path_has_prefix("mic", rel.c_str()) ||
                            path_has_prefix("sound", rel.c_str()) || path_has_prefix("movie", rel.c_str());
         if (!interesting) {
@@ -670,12 +666,16 @@ uint32_t fst_callback(uint32_t index, enum NodNodeKind kind, const char *name,
         walk->dirs.push_back({ size, rel });
         return index + 1;
     }
+    /* Remember only the source position. No executable is imported. */
+    if (rel == "dll/bootDll.rel") {
+        walk->bootIndex = index;
+        walk->bootSize = size;
+        return index + 1;
+    }
     if (wanted_file(rel.c_str())) {
         /* SECURITY: reject a traversal/absolute/drive-qualified FST file
          * name before it becomes a write destination (dest/files/<rel>). */
         if (!mp6_content_path_is_safe_rel(rel.c_str())) {
-            printf("[CONTENT] skipping unsafe disc file entry: %s\n", rel.c_str());
-            fflush(stdout);
             return index + 1;
         }
         walk->files.push_back({ index, size, rel });
@@ -700,11 +700,37 @@ uint32_t fst_callback(uint32_t index, enum NodNodeKind kind, const char *name,
     }
 }
 
+/* A file can have the right game ID, size and file table but an empty
+ * system area. Check plain images before the disc reader asks for its
+ * metadata. Container formats have their own headers and go through nod. */
+bool plain_image_complete(SdlIoOwner &source)
+{
+    unsigned char boot[MP6_CONTENT_BOOT_BYTES] = {};
+    int64_t got = stream_read_at(&source, 0, boot, sizeof(boot));
+    if (got < 6 || memcmp(boot, "GP6E01", 6) != 0) return true;
+    if (got != (int64_t)sizeof(boot)) return false;
+
+    uint32_t offset = mp6_content_fst_be32(boot + 0x420);
+    uint32_t fst = mp6_content_fst_be32(boot + 0x424);
+    unsigned char header[0x100];
+    int64_t length = stream_len(&source);
+    if (offset < sizeof(boot) || offset >= fst ||
+        (length >= 0 && fst > (uint64_t)length) ||
+        stream_read_at(&source, offset, header, sizeof(header)) != (int64_t)sizeof(header)) {
+        return false;
+    }
+    return mp6_disc_art_check_header(header, sizeof(header), fst - offset) != 0;
+}
+
 void import_image_worker(std::string source, std::string dest, SDL_IOStream *io)
 {
     std::string incoming;
     try {
     SdlIoOwner sourceIo(io);
+    if (!plain_image_complete(sourceIo)) {
+        fail("The disc image is incomplete. Select a complete USA disc image.%s", "");
+        return;
+    }
     NodDiscStream shim {};
     /* nod's FfiDiscStream calls close on both successful-handle teardown and
      * parse failure.  Point it at the idempotent owner itself: whichever side
@@ -776,6 +802,32 @@ void import_image_worker(std::string source, std::string dest, SDL_IOStream *io)
         return;
     }
 
+    /* Read the visual ranges before touching an existing import. */
+    std::vector<uint8_t> visuals(MP6_DISC_ART_BYTES);
+    {
+        NodHandle *boot = nullptr;
+        if (!walk.bootIndex || !walk.bootSize || walk.bootSize > 1024 * 1024 ||
+            nod_partition_open_file(part, walk.bootIndex, &boot) != NOD_RESULT_OK || !boot) {
+            fail("could not locate the graphics on this disc%s", "");
+            return;
+        }
+        NodOwner owner(boot);
+        std::vector<uint8_t> bytes(walk.bootSize);
+        for (size_t pos = 0; pos < bytes.size();) {
+            int64_t n = nod_read(boot, bytes.data() + pos, bytes.size() - pos);
+            if (n <= 0 || (size_t)n > bytes.size() - pos) {
+                fail("could not read the disc graphics%s", "");
+                return;
+            }
+            pos += (size_t)n;
+        }
+        if (!mp6_disc_art_pack(visuals.data(), meta.raw_dol.data, meta.raw_dol.size,
+                               bytes.data(), bytes.size())) {
+            fail("the selected disc has incomplete graphics%s", "");
+            return;
+        }
+    }
+
     uint64_t total = 0;
     for (const FstFile &f : walk.files) {
         if ((uint64_t)f.size > MP6_CONTENT_WANTED_MAX_BYTES - total) {
@@ -784,9 +836,9 @@ void import_image_worker(std::string source, std::string dest, SDL_IOStream *io)
         }
         total += f.size;
     }
-    total += meta.raw_boot.size + meta.raw_fst.size;
+    total += meta.raw_boot.size + meta.raw_fst.size + visuals.size();
     g_bytesTotal.store(total);
-    g_filesTotal.store((int)walk.files.size() + 2 /* boot.bin + fst.bin */);
+    g_filesTotal.store((int)walk.files.size() + 3);
 
     if (!prepare_incoming(dest, incoming)) {
         return;
@@ -812,6 +864,7 @@ void import_image_worker(std::string source, std::string dest, SDL_IOStream *io)
     }
 
     /* sys/ last, fst.bin very last (the torn-import contract). */
+    write_visuals(incoming, visuals);
     if (g_state.load() == MP6_IMPORT_RUNNING && !g_cancel.load()) {
         set_current_file("sys/boot.bin");
         if (write_dest_blob(incoming + "/sys/boot.bin", meta.raw_boot.data, meta.raw_boot.size)) {
@@ -938,6 +991,11 @@ void import_folder_worker(std::string picked, std::string dest)
         return;
     }
 
+    std::vector<uint8_t> visuals(MP6_DISC_ART_BYTES);
+    if (!mp6_disc_art_read(src.c_str(), visuals.data())) {
+        fail("select the full disc folder with sys/main.dol and files/dll/bootDll.rel%s", "");
+        return;
+    }
     std::vector<FolderFile> files;
     if (!folder_fst_manifest(src, files)) return;
     if (files.empty()) {
@@ -963,9 +1021,9 @@ void import_folder_worker(std::string picked, std::string dest)
         }
         wantedBytes += f.size;
     }
-    uint64_t total = (uint64_t)fstInfo.size + (haveBoot ? (uint64_t)bootInfo.size : 0) + wantedBytes;
+    uint64_t total = (uint64_t)fstInfo.size + (haveBoot ? (uint64_t)bootInfo.size : 0) + wantedBytes + visuals.size();
     g_bytesTotal.store(total);
-    g_filesTotal.store((int)files.size() + 1 + (haveBoot ? 1 : 0));
+    g_filesTotal.store((int)files.size() + 3);
 
     if (!prepare_incoming(dest, incoming)) return;
 
@@ -996,6 +1054,7 @@ void import_folder_worker(std::string picked, std::string dest)
         g_filesDone.fetch_add(1);
     }
 
+    write_visuals(incoming, visuals);
     if (g_state.load() == MP6_IMPORT_RUNNING && !g_cancel.load()) {
         bool ok = true;
         if (haveBoot) {
@@ -1070,15 +1129,11 @@ extern "C" int mp6_import_start_image(const char *source, const char *destDiscRo
         return 0; /* state=FAILED is the report channel, matching the poll contract */
     }
 
-    printf("[CONTENT] import (disc image) starting: %s -> %s\n", source, destDiscRoot);
-    fflush(stdout);
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_thread = std::thread(import_image_worker, std::string(source), std::string(destDiscRoot), io);
     } catch (...) {
         SDL_CloseIO(io);
-        fprintf(stderr, "[CONTENT] could not start the content import worker\n");
-        fflush(stderr);
         g_state.store(MP6_IMPORT_IDLE);
         return -1;
     }
@@ -1091,14 +1146,10 @@ extern "C" int mp6_import_start_folder(const char *sourceRoot, const char *destD
     if (sourceRoot == nullptr || sourceRoot[0] == '\0' ||
         !mp6_utf8_path_supported(sourceRoot) ||
         !transaction_paths_supported(destDiscRoot) || !begin_import()) return -1;
-    printf("[CONTENT] import (extracted folder) starting: %s -> %s\n", sourceRoot, destDiscRoot);
-    fflush(stdout);
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_thread = std::thread(import_folder_worker, std::string(sourceRoot), std::string(destDiscRoot));
     } catch (...) {
-        fprintf(stderr, "[CONTENT] could not start the content import worker\n");
-        fflush(stderr);
         g_state.store(MP6_IMPORT_IDLE);
         return -1;
     }

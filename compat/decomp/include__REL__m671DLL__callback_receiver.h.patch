@@ -1,0 +1,4 @@
+--- a/include/REL/m671DLL/callback_receiver.h
++++ b/include/REL/m671DLL/callback_receiver.h
+@@ -17,0 +18 @@
++    MP6_REL_ALLOCATORS

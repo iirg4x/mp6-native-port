@@ -1,0 +1,17 @@
+--- a/src/REL/framework/chara_motion.cpp
++++ b/src/REL/framework/chara_motion.cpp
+@@ -52,1 +52,1 @@
+-void applyMotionCleanup(MotionRecord *first, MotionRecord *last, Function cleanup);
++void applyMotionCleanup(RelVector<MotionRecord>::iterator first, RelVector<MotionRecord>::iterator last, Function cleanup);
+@@ -175,3 +175,3 @@
+-    MotionRecord *record = character->motions.begin();
+-    MotionRecord *last = character->motions.end();
+-    record = std::find_if(record, last, std::bind2nd(std::ptr_fun(motionRecordMatches), dataNum));
++    auto record = character->motions.begin();
++    auto last = character->motions.end();
++    record = std::find_if(record, last, [dataNum](const MotionRecord &entry) { return motionRecordMatches(entry, dataNum); });
+@@ -180,1 +179,0 @@
+-        std::printf("****** Requested %s is not registered.\n", characterMotionNames[(u16)dataNum]);
+@@ -190,1 +189,1 @@
+-void applyMotionCleanup(MotionRecord *first, MotionRecord *last, Function cleanup)
++void applyMotionCleanup(RelVector<MotionRecord>::iterator first, RelVector<MotionRecord>::iterator last, Function cleanup)

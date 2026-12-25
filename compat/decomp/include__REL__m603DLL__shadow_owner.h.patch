@@ -1,0 +1,7 @@
+--- a/include/REL/m603DLL/shadow_owner.h
++++ b/include/REL/m603DLL/shadow_owner.h
+@@ -12,0 +13,2 @@
++    MP6_REL_ALLOCATORS
++public:
+@@ -18,0 +21 @@
++    s16 wideCopies[2]; /* PC: widescreen side copies of the town */

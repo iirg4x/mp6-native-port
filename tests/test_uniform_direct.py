@@ -28,10 +28,15 @@ class UniformDirect(unittest.TestCase):
             ('  auto buf = gfx::begin_uniform(info.uniformSize);\n'
              '  if (!buf) {\n    g_gxState.stateDirty = false;\n    return {};\n  }',
              '  static ByteBuffer buf;\n  buf.clear();\n  buf.reserve_extra(info.uniformSize);'),
+            ('fifo::water_phase(value, buf.offset())', 'fifo::water_phase(value, buf.size())'),
             ('  return buf.finish();', '  return gfx::push_uniform(buf.data(), buf.size());'),
+            ('  buf.shadow(fifo::uniform_shadow(info.uniformSize));\n', ''),
             ('  const auto appendMtx = [&buf](u32 slot, bool normal) {\n'
              '    if (fifo::g_retainRecording) fifo::retained_note_matrix(buf.offset(), slot, normal);\n',
              '  const auto appendMtx = [](u32 slot, bool normal) {\n'),
+            ('  const auto appendTexMtx = [&buf](u32 slot) {\n'
+             '    if (fifo::g_retainRecording) fifo::retained_note_texture_matrix(buf.offset(), slot);\n',
+             '  const auto appendTexMtx = [](u32 slot) {\n'),
         ):
             self.assertEqual(reference.count(new), 1)
             reference = reference.replace(new, old)

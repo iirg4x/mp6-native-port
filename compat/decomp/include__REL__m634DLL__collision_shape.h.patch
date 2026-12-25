@@ -1,0 +1,11 @@
+--- a/include/REL/m634DLL/collision_shape.h
++++ b/include/REL/m634DLL/collision_shape.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS
+@@ -53,0 +55 @@
++    MP6_REL_ALLOCATORS
+@@ -67,0 +70 @@
++    MP6_REL_ALLOCATORS
+@@ -91 +94 @@
+-extern std::vector<CollisionShape *> lbl_1_bss_34;
++extern RelVector<CollisionShape *> &lbl_1_bss_34;

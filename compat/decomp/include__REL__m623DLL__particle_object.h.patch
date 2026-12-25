@@ -1,0 +1,4 @@
+--- a/include/REL/m623DLL/particle_object.h
++++ b/include/REL/m623DLL/particle_object.h
+@@ -6,0 +7 @@
++    MP6_REL_ALLOCATORS

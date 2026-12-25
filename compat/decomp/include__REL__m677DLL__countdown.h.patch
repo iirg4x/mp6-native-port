@@ -1,0 +1,5 @@
+--- a/include/REL/m677DLL/countdown.h
++++ b/include/REL/m677DLL/countdown.h
+@@ -7 +7 @@
+-inline bool updateCountdown(int &countdown)
++inline bool advanceFrameCountdown(int &countdown)

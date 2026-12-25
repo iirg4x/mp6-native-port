@@ -1,0 +1,23 @@
+--- a/src/REL/m634DLL/scene_object.cpp
++++ b/src/REL/m634DLL/scene_object.cpp
+@@ -261 +261 @@
+-    std::vector<GameObject *> firstList;
++    RelVector<GameObject *> firstList;
+@@ -263 +263 @@
+-    std::vector<GameObject *> secondList;
++    RelVector<GameObject *> secondList;
+@@ -283 +283 @@
+-    std::vector<GameObject *> firstList;
++    RelVector<GameObject *> firstList;
+@@ -285 +285 @@
+-    std::vector<GameObject *> secondList;
++    RelVector<GameObject *> secondList;
+@@ -307,4 +307,4 @@
+-int lbl_1_bss_50 = secondsToFrames(2L);
+-int lbl_1_bss_54 = (int)secondsToFrames(3.5);
+-int lbl_1_bss_58 = (int)secondsToFrames(3.5);
+-}
++int lbl_1_bss_50 = 60 * 2;
++int lbl_1_bss_54 = (int)(60 * 3.5);
++int lbl_1_bss_58 = (int)(60 * 3.5);
++}

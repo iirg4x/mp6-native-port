@@ -1,0 +1,32 @@
+--- a/src/REL/m632dll/sequence.c
++++ b/src/REL/m632dll/sequence.c
+@@ -91 +91 @@
+-    player = (MGPLAYER *) obj->work[0];
++    player = lbl_1_bss_0.players[obj->work[0]];
+@@ -103 +103 @@
+-        fn_8005DFC0(lbl_1_bss_0.players[index]->charNo, 0);
++        fn_8005DFC0(player->charNo, 0);
+@@ -123 +123 @@
+-    player = (MGPLAYER *) obj->work[0];
++    player = lbl_1_bss_0.players[obj->work[0]];
+@@ -165,0 +166 @@
++        lbl_1_bss_0.activeMask = 0;
+@@ -178,2 +179,5 @@
+-                soloObj->work[0] = (u32) player;
+-                soloObj->work[1] = 0;
++                if (soloObj) {
++                    soloObj->work[0] = index;
++                    soloObj->work[1] = 0;
++                    lbl_1_bss_0.activeMask |= 1;
++                }
+@@ -183,2 +187,6 @@
+-                otherObj->work[0] = (u32) player;
+-                otherObj->work[1] = counter + 1;
++                if (otherObj) {
++                    /* Keep a player slot and a separate intro animation slot. */
++                    otherObj->work[0] = index;
++                    otherObj->work[1] = counter + 1;
++                    lbl_1_bss_0.activeMask |= 1 << (counter + 1);
++                }
+@@ -190 +197,0 @@
+-        lbl_1_bss_0.activeMask = 15;

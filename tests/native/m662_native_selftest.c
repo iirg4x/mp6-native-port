@@ -8,13 +8,14 @@
 
 #include "mp6_m662_native.h"
 #include "game/object.h"
+#include "game/gamework.h"
 #include "game/printfunc.h"
 
 #define DATA_m662 0
 #define DATANUM(data, number) (number)
 
 /* The selected functions use these scene globals directly. */
-u16 lbl_1_bss_C60;
+s16 lbl_1_bss_C60;
 s16 lbl_1_bss_C58[4];
 HUPROCESS *lbl_1_bss_C50[2];
 M662CameraState lbl_1_bss_B08;
@@ -36,10 +37,10 @@ char lbl_1_data_4E8[4][32];
 
 HU3D_MODEL hu3d_storage[HU3D_MODEL_MAX];
 HU3D_MODEL *Hu3DData = hu3d_storage;
-HuVecF Center, CRot;
-float CZoom;
+HuVecF Center, lbl_80266A40;
+float lbl_802C028C;
 int fontcolor;
-s16 GwMgNightF;
+s16 lbl_802C0278;
 
 typedef struct MotionIds { u32 resourceIds[6]; } MotionIds;
 typedef struct M662CameraIds { s16 cameraMasks[4]; } M662CameraIds;
@@ -66,7 +67,7 @@ void fn_1_1DFC(void) { setup_light_calls += 1; }
 void fn_1_223C(void) { setup_shadow_calls += 1; }
 int fn_1_8B34(void) { setup_model_calls += 1; return 0; }
 void fn_1_4D04(void) { setup_audio_calls += 1; }
-u32 MgSeqModeNext(void) { setup_next_calls += 1; return 0; }
+u32 fn_80071A9C(void) { setup_next_calls += 1; return 0; }
 void Hu3DBGColorSet(u8 r, u8 g, u8 b) {
     assert(r == 0 && g == 0 && b == 0);
 }
@@ -137,7 +138,7 @@ static HU3D_PARTICLE particle_storage;
 static _Alignas(16) unsigned char particle_raw[
     GUARD_BYTES + PARTICLE_LIVE_COUNT * sizeof(HU3D_PARTICLE_DATA) + GUARD_BYTES];
 static _Alignas(16) unsigned char parameter_raw[
-    GUARD_BYTES + PARTICLE_MAX_COUNT * sizeof(M662ParticleParameters) + GUARD_BYTES];
+    GUARD_BYTES + PARTICLE_MAX_COUNT * sizeof(ParticleParameters) + GUARD_BYTES];
 static int particle_hook_calls;
 static int particle_layer_calls;
 static int particle_camera_calls;
@@ -166,7 +167,7 @@ ANIMDATA *HuSprAnimRead(void *data) {
 }
 void *HuMemDirectMallocNum(HEAPID heap, s32 size, u32 num) {
     assert(heap == HEAP_HEAP && num == HU_MEMNUM_OVL);
-    assert(size == PARTICLE_MAX_COUNT * (s32)sizeof(M662ParticleParameters));
+    assert(size == PARTICLE_MAX_COUNT * (s32)sizeof(ParticleParameters));
     fill_guard(parameter_raw, sizeof(parameter_raw));
     parameter_alloc_calls += 1;
     return parameter_raw + GUARD_BYTES;
@@ -180,7 +181,7 @@ HU3D_MODELID Hu3DParticleCreate(ANIMDATA *animation, s16 maxCount) {
     Hu3DData[PARTICLE_MODEL].hookData = &particle_storage;
     return PARTICLE_MODEL;
 }
-void Hu3DParticleHookSet(HU3D_MODELID modelId, HU3D_PARTICLE_HOOK hook) {
+void fn_800326D0(HU3D_MODELID modelId, HU3D_PARTICLE_HOOK hook) {
     assert(modelId == PARTICLE_MODEL && hook == fn_1_4470);
     particle_hook_calls += 1;
 }
@@ -192,7 +193,7 @@ void Hu3DModelCameraSet(HU3D_MODELID modelId, u16 cameraBit) {
     assert(modelId == PARTICLE_MODEL && cameraBit == 1);
     particle_camera_calls += 1;
 }
-void Hu3DParticleBlendModeSet(HU3D_MODELID modelId, u8 blendMode) {
+void fn_8003269C(HU3D_MODELID modelId, u8 blendMode) {
     assert(modelId == PARTICLE_MODEL && blendMode == 1);
     particle_blend_calls += 1;
 }
@@ -252,8 +253,8 @@ int main(void) {
     unsigned char linear_saved[sizeof(lbl_1_data_32C)];
     unsigned char asset_saved[sizeof(lbl_1_data_448)];
     unsigned char names_saved[sizeof(lbl_1_data_4E8)];
-    M662ParticleParameters parameters;
-    M662ParticleParameters *parameter_table;
+    ParticleParameters parameters;
+    ParticleParameters *parameter_table;
     HU3D_PARTICLE_DATA *entry;
     Vec position, velocity;
     f32 scalar = 0.0f;
@@ -267,7 +268,7 @@ int main(void) {
     _Static_assert(offsetof(M662Sequence, timerObject) == 104, "timer pointer ABI");
     _Static_assert(sizeof(M662Puzzle) == 88, "native puzzle ABI");
     _Static_assert(offsetof(M662Puzzle, objName) == 16, "object pointer ABI");
-    _Static_assert(sizeof(M662ParticleParameters) == 60, "particle parameter ABI");
+    _Static_assert(sizeof(ParticleParameters) == 60, "particle parameter ABI");
     _Static_assert(sizeof(HU3D_PARTICLE_DATA) == 72, "particle data ABI");
     check_abi_types();
 
@@ -336,31 +337,31 @@ int main(void) {
     memset(&lbl_1_bss_210, 0xA5, sizeof(lbl_1_bss_210));
     memset(&lbl_1_bss_D0, 0xA5, sizeof(lbl_1_bss_D0));
     memset(&lbl_1_bss_0, 0xA5, sizeof(lbl_1_bss_0));
-    GwMgNightF = -7;
+    lbl_802C0278 = -7;
     fn_1_130(0, 0);
     assert(setup_camera_calls == 1 && setup_light_calls == 1);
     assert(setup_shadow_calls == 1 && setup_model_calls == 1);
     assert(setup_audio_calls == 1 && setup_next_calls == 1);
-    assert(lbl_1_bss_210.nightMode == -7);
+    assert(lbl_1_bss_210.unk70 == -7);
     assert_zero(&lbl_1_bss_B08.cameras[1], sizeof(lbl_1_bss_B08.cameras[1]) * 3 +
-                sizeof(lbl_1_bss_B08.unknownTail));
+                sizeof(lbl_1_bss_B08.unk140));
     assert_zero(&lbl_1_bss_A74, sizeof(lbl_1_bss_A74));
     assert_zero(&lbl_1_bss_4B4, sizeof(lbl_1_bss_4B4));
     assert_zero(&lbl_1_bss_3F4, sizeof(lbl_1_bss_3F4));
     assert_zero(&lbl_1_bss_2F4, sizeof(lbl_1_bss_2F4));
-    assert_zero(&lbl_1_bss_210, offsetof(M662Sequence, nightMode));
+    assert_zero(&lbl_1_bss_210, offsetof(M662Sequence, unk70));
     assert_zero((unsigned char *)&lbl_1_bss_210 +
-                    offsetof(M662Sequence, nightMode) + sizeof(lbl_1_bss_210.nightMode),
-                sizeof(lbl_1_bss_210) - offsetof(M662Sequence, nightMode) -
-                    sizeof(lbl_1_bss_210.nightMode));
+                    offsetof(M662Sequence, unk70) + sizeof(lbl_1_bss_210.unk70),
+                sizeof(lbl_1_bss_210) - offsetof(M662Sequence, unk70) -
+                    sizeof(lbl_1_bss_210.unk70));
     assert_zero(&lbl_1_bss_D0, sizeof(lbl_1_bss_D0));
     assert_zero(&lbl_1_bss_0, sizeof(lbl_1_bss_0));
 
     /* Valid camera presets flow through the shared camera-mask mapper. */
     memset(&lbl_1_bss_B08, 0, sizeof(lbl_1_bss_B08));
     fn_1_1918_real(2);
-    assert(lbl_1_bss_B08.cameras[2].cameraIndex == 2);
-    assert(fabsf(lbl_1_bss_B08.cameras[2].position.y - 208.0f) < .001f);
+    assert(lbl_1_bss_B08.cameras[2].unk00 == 2);
+    assert(fabsf(lbl_1_bss_B08.cameras[2].unk1C[1] - 208.0f) < .001f);
     assert(fabsf(lbl_1_bss_B08.cameras[2].fieldOfView - 45.0f) < .001f);
     assert(camera_create_mask == 4 && camera_mapper_calls == 1);
     assert(fabsf(camera_viewport[2] - 640.0f) < .001f &&
@@ -387,10 +388,10 @@ int main(void) {
     assert(parameter_alloc_calls == 1 && particle_hook_calls == 1);
     assert(particle_layer_calls == 1 && particle_camera_calls == 1);
     assert(particle_blend_calls == 1);
-    assert(lbl_1_bss_A74.maximumCount[0] == PARTICLE_MAX_COUNT);
+    assert(lbl_1_bss_A74.unk02[0] == PARTICLE_MAX_COUNT);
     assert(lbl_1_bss_A74.modelId[0] == PARTICLE_MODEL);
-    assert(lbl_1_bss_A74.allocation[0] == parameter_raw + GUARD_BYTES);
-    parameter_table = (M662ParticleParameters *)lbl_1_bss_A74.allocation[0];
+    assert((void *)lbl_1_bss_A74.allocation[0] == parameter_raw + GUARD_BYTES);
+    parameter_table = lbl_1_bss_A74.allocation[0];
     entry = particle_storage.data;
     for (int i = 0; i < PARTICLE_LIVE_COUNT; ++i)
         assert(entry[i].time == 0 && entry[i].scale == 0.0f);
@@ -398,25 +399,23 @@ int main(void) {
     assert_guard(particle_raw, sizeof(particle_raw));
 
     memset(&parameters, 0, sizeof(parameters));
-    parameters.initialColor = (GXColor){ 10, 20, 30, 40 };
-    parameters.finalColor[0] = 50;
-    parameters.finalColor[1] = 60;
-    parameters.finalColor[2] = 70;
+    parameters.startColor = (GXColor){ 10, 20, 30, 40 };
+    parameters.targetColor = (GXColor){ 50, 60, 70, 0 };
     parameters.velocityScale[0] = 2.0f;
     parameters.velocityScale[1] = 3.0f;
     parameters.velocityScale[2] = 4.0f;
-    parameters.gravity = 1.0f;
-    parameters.rotationStep = 0.5f;
-    parameters.scaleStep = 0.25f;
-    parameters.scaleStepMultiplier = 1.5f;
-    parameters.alphaStep = 0.0f;
+    parameters.verticalAcceleration = 1.0f;
+    parameters.rotationIncrement = 0.5f;
+    parameters.scaleIncrement = 0.25f;
+    parameters.scaleIncrementMultiplier = 1.5f;
+    parameters.alphaIncrement = 0.0f;
     parameters.colorBlendStep = 0.1f;
     position = (Vec){ 4.0f, 5.0f, 6.0f };
     velocity = (Vec){ 1.0f, 2.0f, 3.0f };
     assert(fn_1_4270(0, 7, position, velocity, 1.0f, 20, &parameters) == 0);
-    assert(parameter_table[0].resetValues[0] == 0.0f &&
-           parameter_table[0].resetValues[1] == 0.0f &&
-           parameter_table[0].resetValues[2] == 0.0f);
+    assert(parameter_table[0].playerMovementOffset.x == 0.0f &&
+           parameter_table[0].playerMovementOffset.y == 0.0f &&
+           parameter_table[0].playerMovementOffset.z == 0.0f);
     assert(entry[0].parManId == 7 && entry[0].time == 20);
     assert(entry[0].pos.x == 4.0f && entry[0].pos.y == 5.0f && entry[0].pos.z == 6.0f);
     for (int i = 0; i < PARTICLE_LIVE_COUNT; ++i) entry[i].time = 1;
@@ -427,7 +426,7 @@ int main(void) {
     entry[0].scale = 1.0f;
     entry[0].vel = (HuVecF){ 1.0f, 2.0f, 3.0f };
     entry[0].pos = (HuVecF){ 4.0f, 5.0f, 6.0f };
-    entry[0].color = parameters.initialColor;
+    entry[0].color = parameters.startColor;
     cache_store_address = NULL; cache_store_bytes = 0;
     fn_1_4470(&hu3d_storage[PARTICLE_MODEL], &particle_storage, matrix);
     assert(entry[0].time == 1);

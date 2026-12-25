@@ -1,0 +1,6 @@
+--- a/src/REL/m681DLL/monitor.cpp
++++ b/src/REL/m681DLL/monitor.cpp
+@@ -68 +68,2 @@
+-    std::vector<signed char> buffer;
++    MP6_REL_ALLOCATORS
++    RelVector<signed char> buffer;

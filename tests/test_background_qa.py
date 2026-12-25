@@ -29,7 +29,7 @@ class BackgroundQA(unittest.TestCase):
             self.assertEqual(env['SDL_AUDIODRIVER'], 'dummy')
 
     def test_all_active_graphical_runners_require_isolation(self):
-        for name in ('run_board_qa.py','run_title_qa.py','run_mdmini_qa.py','run_widescreen_scenes.py'):
+        for name in ('run_title_qa.py','run_mdmini_qa.py','run_widescreen_scenes.py'):
             source = (ROOT/'tests/integration'/name).read_text()
             self.assertIn('isolate_background(env, ', source)
             self.assertIn('creationflags=background_process_flags()', source)

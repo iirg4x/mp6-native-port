@@ -1,0 +1,6 @@
+--- a/src/REL/m605DLL/entry.cpp
++++ b/src/REL/m605DLL/entry.cpp
+@@ -3 +3,2 @@
+-extern "C" const s32 heapSize = 0x40000;
++/* Keep the heap bound in the overlay namespace. */
++extern const s32 heapSize = 0x40000;

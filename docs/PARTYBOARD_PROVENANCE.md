@@ -1,19 +1,8 @@
-# PARTYBOARD PROVENANCE NOTICE (L4 ripped-UI lane)
+# Partyboard launcher attribution and provenance
 
-*This notice is a hard requirement of the L4 lane and must travel with the
-code it describes.*
-
-## What happened
-
-At **explicit, repeated user direction** (the L4 lane brief, quoting the
-user verbatim: "I WANT THE IMPLEMENTATION RIPPED FROM THE REPO … RIP IT,
-STITCH IT, ADAPT IT TO MP6"), the launcher/settings UI implementation of
-the **partyboard** project (the Mario Party 4 PC port) was **copied
-directly into this repository** and adapted to MP6. The project's prior
-clean-room rule (L1–L3: partyboard read as a spec only, all code
-re-expressed independently) was **revoked by the user for this lane**.
-The L1–L3 ImGui reimplementation (`src/gx/launcher_menu.cpp`) was
-deleted in the same change (git history retains it).
+The launcher and settings interface includes code adapted from Partyboard.
+This notice records the source revision, the original credits and the changes
+made for this port. Keep it with the adapted code.
 
 ## Source
 
@@ -60,21 +49,22 @@ RIPPED-provenance header + the original Credits line):
 | 3 | `event.hpp` / `event.cpp` | mechanical only |
 | 4 | `component.hpp` / `component.cpp` | mechanical only |
 | 5 | `document.hpp` / `document.cpp` | mechanical only |
-| 6 | `button.hpp` / `button.cpp` | mechanical only |
-| 7 | `select_button.hpp` / `select_button.cpp` | mechanical only |
-| 8 | `bool_button.hpp` / `bool_button.cpp` | mechanical only |
-| 9 | `number_button.hpp` / `number_button.cpp` | mechanical only |
-| 10 | `string_button.hpp` / `string_button.cpp` | mechanical only |
-| 11 | `pane.hpp` / `pane.cpp` | mechanical only |
+| 6 | `button.hpp` / `button.cpp` | adapted for action rows and modal buttons |
+| 7 | `select_button.hpp` / `select_button.cpp` | rewritten for inline choices and native focus |
+| 8 | `bool_button.hpp` / `bool_button.cpp` | rewritten as a typed switch |
+| 9 | `number_button.hpp` / `number_button.cpp` | adapted for inline slider steps and reset |
+| 11 | `pane.hpp` / `pane.cpp` | rewritten as one focusable chapter list with value-only details |
 | 12 | `tab_bar.hpp` / `tab_bar.cpp` | mechanical only |
 | 13 | `window.hpp` / `window.cpp` | light (document-source hrefs routed through our res-base resolver; magic_enum include dropped) |
 | 14 | `modal.hpp` / `modal.cpp` | mechanical only |
 | 15 | `input.hpp` / `input.cpp` | mechanical only (their aurora PAD-extension API exists in our aurora pin) |
 | 16 | `overlay.hpp` / `overlay.cpp` | light (our flat config for FPS chip keys; magic_enum replaced by a local name table; achievements include dropped) |
-| 17 | `menu_bar.hpp` / `menu_bar.cpp` | medium (Achievements tab + first-run preset gate dropped; Quit wired to our loop flag; compiled but not routed at runtime — no in-game menu surface yet) |
-| 18 | `graphics_tuner.hpp` / `graphics_tuner.cpp` | medium (their two MP4 graphics settings stubbed out — component compiled per the full-framework directive, unrouted at runtime) |
 | 19 | `prelaunch.hpp` / `prelaunch.cpp` | heavy (disc-image concept → our content-root concept; their globals → our loop flags; hero → runtime-decoded MP6 wordmark; single-OK restart-modal branch; see file headers) |
-| 20 | `settings.hpp` / `settings.cpp` | heavy (their window/row-builder skeleton kept; tab CONTENT replaced with our settings model: VIDEO/AUDIO/GAME/ABOUT over `mp6_config.json`) |
+| 20 | `settings.hpp` / `settings.cpp`, `settings_window.cpp`, `settings_preload.cpp` | heavy adaptation with a port-specific chapter catalog, window lifecycle and startup resources |
+
+Copied at first and removed again on 2026-11-10 because nothing used them:
+`string_button.*` (10), `menu_bar.*` (17), `graphics_tuner.*` (18) and the
+`popup.rcss` / `tuner.rcss` stylesheets.
 
 NOT copied: `compat.cpp` (their C bridge; ours is `launcher_core.cpp`),
 `achievements.*`, `controller_config.*`, `preset.*` (systems our port
@@ -88,24 +78,23 @@ HSF wordmark decode) carried forward from the deleted launcher_menu.cpp.
 
 ### Stylesheets: `res/rml/<name>` → `res/rml/<name>` (copied VERBATIM)
 
-`window.rcss`, `tabbing.rcss`, `prelaunch.rcss`, `overlay.rcss`,
-`popup.rcss`, `tuner.rcss` — each with a provenance header comment
+`window.rcss`, `tabbing.rcss`, `prelaunch.rcss`, `overlay.rcss` — each
+with a provenance header comment
 prepended; `prelaunch.rcss` additionally carries a clearly-marked
 `[MP6] ADDITIVE BLOCK` at the end (originally two rules for our
 watermark/hero fallback elements, joined by a third — a mobile-breakpoint
 override for `.watermark` — in the A5 lane; see this file's closing
 section). No other rule was altered.
 
-### Fonts: `res/<name>` → `res/fonts/<name>` (copied VERBATIM, per the user's blanket order)
+### Fonts: `res/<name>` → `res/fonts/<name>`
 
-Exactly the five faces partyboard's `ui.cpp` loads:
+The five faces partyboard's `ui.cpp` loads (three have since been removed):
 
 | File | Family | License status |
 |---|---|---|
-| `AlegreyaSC-Regular.ttf` | Alegreya SC | SIL OFL 1.1 (Google Fonts family) — redistributable |
-| `AlegreyaSC-Bold.ttf` | Alegreya SC | SIL OFL 1.1 — redistributable |
+| ~~`AlegreyaSC-Regular.ttf`~~ / ~~`AlegreyaSC-Bold.ttf`~~ (REMOVED) | Alegreya SC | SIL OFL 1.1. Removed 2026-11-10: no style sheet selected the family. |
 | `MaterialSymbolsRounded-Regular.ttf` | Material Symbols Rounded | Apache-2.0 (Google) — redistributable |
-| `N64Party-Monochromatic.otf` | "N64 Party" | No public license text; Partyboard credits ImWhoreHay. The maintainer confirmed permission to redistribute this font with the MP6 port on 2026-09-12; original credit retained. |
+| ~~`N64Party-Monochromatic.otf`~~ (REMOVED) | "N64 Party" | No public license text; Partyboard credits ImWhoreHay. Removed 2026-11-10: no style sheet selected the family, so the port no longer ships it. |
 | ~~`FOT-NewRodin Pro DB.otf`~~ (REMOVED) | FOT-NewRodin Pro | **Commercial (Fontworks), no redistribution rights — REMOVED before publication.** Replaced by Inter (SIL OFL) as the UI body font; all `.rcss` body rules re-pointed from `"FOT-NewRodin Pro"` to `"Inter"`. |
 | `Inter-Regular.ttf` / `Inter-Bold.ttf` | Inter | SIL OFL 1.1 (The Inter Project Authors) — redistributable. The open replacement for FOT-NewRodin; see res/fonts/LICENSES.txt. |
 
@@ -118,7 +107,7 @@ our branding stays the runtime-decoded, never-committed disc art
 ## Adaptation ground rules used
 
 1. Every ripped file keeps its upstream `// Credits: TwilitRealm` line and
-   gains a header naming the source repo+commit, the user directive, and
+   gains a header naming the source repo+commit, the adaptation, and
    the no-license status.
 2. Mechanical changes (namespace, include paths) are not marked inline;
    all content-level changes are marked `[MP6]`.

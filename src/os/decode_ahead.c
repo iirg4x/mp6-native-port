@@ -100,8 +100,7 @@ typedef struct {
 static Mp6Mutex g_lock;
 static Mp6Sem g_work;
 static int g_enabled = -1;
-static int g_verify;
-static int g_debug;
+enum { g_verify = 0 };
 static int g_workers;
 /* No worker threads (the web): queued work runs on the game thread in the
  * idle time before each tick's deadline (mp6_decode_ahead_idle), and what
@@ -150,14 +149,6 @@ static uint64_t g_bytes; /* outputs allocated, decoded or not */
  * heap never shrinks), and queued files of an old archive are dropped with
  * it rather than keeping it alive. */
 static uint64_t g_archiveBytes;
-static uint8_t *g_verifyOut; /* MP6_DECODE_AHEAD_VERIFY: the result to compare */
-static uint64_t g_hits, g_misses, g_verified, g_mismatches;
-static uint64_t g_waitNs, g_waits; /* game thread waiting for a worker */
-/* MP6_DECODE_AHEAD_DEBUG per tick: game-thread time in hits (compare and
- * copy), and what misses left the game to decode itself. */
-static uint64_t g_tickHitNs, g_tickHits, g_tickMissBytes, g_tickMisses;
-static uint64_t g_tickMatchNs; /* game thread identifying archives it read */
-static uint64_t g_tickIdleNs, g_tickIdleJobs, g_tickIdleCalls; /* cooperative work done in idle time */
 /* Models take() just delivered with a checked result, for the loader. Game
  * thread only; valid for the tick they were delivered in. */
 #define AHEAD_HSF_RECENT 8
@@ -582,6 +573,7 @@ static void run_job(AheadEntry *e)
 static void worker_main(void *unused)
 {
     (void)unused;
+    mp6_host_thread_name("mp6-decode");
     for (;;) {
         AheadEntry *e;
         mp6_host_sem_wait(&g_work);
@@ -596,15 +588,12 @@ static int ahead_enabled(void)
 {
     if (g_enabled < 0) {
         const char *env = getenv("MP6_DECODE_AHEAD");
-        const char *verify = getenv("MP6_DECODE_AHEAD_VERIFY");
         const char *budget = getenv("MP6_DECODE_AHEAD_MB");
         int workers = mp6_host_cpu_count() / 2, i;
         if (workers > AHEAD_MAX_WORKERS) workers = AHEAD_MAX_WORKERS;
         if (workers < 1) workers = 1;
         if (env && env[0]) workers = atoi(env);
         if (workers > AHEAD_MAX_WORKERS) workers = AHEAD_MAX_WORKERS;
-        g_verify = verify && verify[0] == '1';
-        g_debug = getenv("MP6_DECODE_AHEAD_DEBUG") != NULL;
         g_enabled = 0;
         mp6_host_mutex_init(&g_lock);
         if (workers > 0 && mp6_host_sem_init(&g_work)) {
@@ -619,9 +608,6 @@ static int ahead_enabled(void)
         g_budget = (uint64_t)(budget && atoi(budget) > 0 ? atoi(budget)
                               : g_coop ? AHEAD_COOP_BUDGET_MB : AHEAD_DEFAULT_BUDGET_MB) << 20;
         if (g_enabled) usage_load();
-        if (g_enabled)
-            printf("[MP6-DECODE-AHEAD] %s, %llu MB%s\n", g_coop ? "cooperative (idle time)" : "workers",
-                   (unsigned long long)(g_budget >> 20), g_verify ? ", verify" : "");
     }
     return g_enabled;
 }
@@ -853,9 +839,6 @@ static AheadArchive *new_archive(const uint8_t *game, uint32_t length, uint64_t 
     g_archives = a;
     g_archiveBytes += length;
     mp6_host_mutex_unlock(&g_lock);
-    if (g_debug)
-        printf("[MP6-DECODE-AHEAD] archive %u bytes, %u files, %llu KB to decode\n", (unsigned)length,
-               (unsigned)count, (unsigned long long)(decoded >> 10));
     for (i = 0; i < queued; i++) mp6_host_sem_post(&g_work);
     return a;
 }
@@ -1067,10 +1050,7 @@ int mp6_decode_ahead_idle(int64_t deadlineNs)
     const int64_t margin = 1000000; /* leave the tick its deadline */
     int did = 0;
     unsigned waiting = 0; /* pending archives the page has not fetched, this call */
-    int64_t start;
     if (!g_coop || g_enabled != 1) return 0;
-    start = (int64_t)mp6_host_monotonic_ns();
-    g_tickIdleCalls++;
     for (;;) {
         int64_t now = (int64_t)mp6_host_monotonic_ns();
         double left = (double)(deadlineNs - margin - now);
@@ -1105,13 +1085,11 @@ int mp6_decode_ahead_idle(int64_t deadlineNs)
             mp6_host_mutex_unlock(&g_lock);
             if (e == NULL) break;
             run_job(e);
-            g_tickIdleJobs++;
             g_decodeNsPerKB = 0.8 * g_decodeNsPerKB +
                 0.2 * ((double)((int64_t)mp6_host_monotonic_ns() - now) / (e->size / 1024.0 + 1.0));
             did = 1;
         }
     }
-    g_tickIdleNs += (uint64_t)((int64_t)mp6_host_monotonic_ns() - start);
     return did;
 }
 
@@ -1142,14 +1120,7 @@ void mp6_decode_ahead_disc_part(const void *base, uint32_t length, int32_t disc,
 
 void mp6_decode_ahead_disc_read(const void *base, uint32_t length, int32_t disc)
 {
-    uint64_t t0 = ahead_enabled() && g_debug ? mp6_host_monotonic_ns() : 0;
     archive_view(base, length, 0, 1, disc);
-    if (g_debug) g_tickMatchNs += mp6_host_monotonic_ns() - t0;
-}
-
-void mp6_decode_ahead_archive(const void *base, uint32_t length)
-{
-    archive_view(base, length, 0, 1, -1);
 }
 
 void mp6_decode_ahead_copy(void *dst, const void *src, uint32_t length, int stable)
@@ -1174,9 +1145,7 @@ int mp6_decode_ahead_take(const void *src, void *dst, uint32_t size, int32_t typ
     AheadView *v;
     AheadEntry *e = NULL;
     uint32_t viewOffset = 0;
-    uint64_t t0 = 0;
     if (g_enabled != 1) return 0;
-    if (g_debug) t0 = mp6_host_monotonic_ns();
     mp6_host_mutex_lock(&g_lock);
     v = find_view(p, 1);
     if (v) {
@@ -1187,22 +1156,16 @@ int mp6_decode_ahead_take(const void *src, void *dst, uint32_t size, int32_t typ
     if (e) usage_mark(e);
     if (!v && g_coop) lazy_note(p);
     if (e && e->state == AHEAD_RUNNING) {
-        uint64_t t0 = mp6_host_monotonic_ns();
         while (e->state == AHEAD_RUNNING) {
             mp6_host_mutex_unlock(&g_lock);
             mp6_host_sleep_ns(0);
             mp6_host_mutex_lock(&g_lock);
         }
-        g_waitNs += mp6_host_monotonic_ns() - t0;
-        g_waits++;
     }
     /* The game's copy must hold everything the decode read, unchanged. */
     if (e && e->state == AHEAD_DONE && (uint64_t)viewOffset + e->consumed <= v->length &&
         memcmp(p, e->archive->bytes + e->offset, e->consumed) == 0) {
-        if (g_verify) {
-            g_verifyOut = (uint8_t *)malloc(size);
-            if (g_verifyOut) memcpy(g_verifyOut, e->out, size);
-        } else {
+        {
             memcpy(dst, e->out, size);
             if (e->hsfChecked) {
                 unsigned k = g_hsfRecentNext++ % AHEAD_HSF_RECENT;
@@ -1213,18 +1176,9 @@ int mp6_decode_ahead_take(const void *src, void *dst, uint32_t size, int32_t typ
             }
         }
         touch_archive(e->archive);
-        g_hits++;
-        if (g_debug) {
-            g_tickHitNs += mp6_host_monotonic_ns() - t0;
-            g_tickHits++;
-        }
         mp6_host_mutex_unlock(&g_lock);
         return !g_verify;
     }
-    if (g_debug)
-        printf("[MP6-DECODE-AHEAD] miss size=%u type=%d: %s\n", (unsigned)size, (int)type,
-               !v ? "no view" : !e ? "no file" : e->state == AHEAD_QUEUED ? "queued"
-               : e->state == AHEAD_FAILED ? "failed" : "changed");
     if (e && e->state == AHEAD_QUEUED && !g_verify) {
         /* The game decodes it now; a worker reaching it later would only
          * spend time the files still ahead of the game need. */
@@ -1233,25 +1187,10 @@ int mp6_decode_ahead_take(const void *src, void *dst, uint32_t size, int32_t typ
         e->out = NULL;
         g_bytes -= e->size;
     }
-    g_misses++;
-    g_tickMisses++;
-    g_tickMissBytes += size;
     mp6_host_mutex_unlock(&g_lock);
     return 0;
 }
 
-void mp6_decode_ahead_verify(const void *dst, uint32_t size)
-{
-    if (!g_verifyOut) return;
-    g_verified++;
-    if (memcmp(dst, g_verifyOut, size) != 0) {
-        g_mismatches++;
-        printf("[MP6-DECODE-AHEAD] MISMATCH size=%u (%llu of %llu)\n", (unsigned)size,
-               (unsigned long long)g_mismatches, (unsigned long long)g_verified);
-    }
-    free(g_verifyOut);
-    g_verifyOut = NULL;
-}
 
 int mp6_decode_ahead_hsf_preflight(const void *data, size_t capacity, Mp6HsfPreflight *out)
 {
@@ -1273,53 +1212,12 @@ void mp6_decode_ahead_tick(void)
     if (g_enabled != 1) return;
     tick++;
     g_aheadTick = tick;
+    /* The game thread owns g_aheadTick. Only usage_save needs the lock. */
+    if (tick % 600 != 0) return;
     mp6_host_mutex_lock(&g_lock);
-    if (g_debug && g_coop && g_tickIdleCalls && tick % 60 == 0) {
-        printf("[MP6-DECODE-AHEAD] idle calls=%llu jobs=%llu %.2fms pending=%u (head %uKB tries %u) queued=%u "
-               "held=%lluKB rate=%.0f/%.0fns/KB\n",
-               (unsigned long long)g_tickIdleCalls, (unsigned long long)g_tickIdleJobs, g_tickIdleNs / 1e6,
-               g_pendingTail - g_pendingHead,
-               g_pendingHead != g_pendingTail ? g_pending[g_pendingHead % AHEAD_PENDING_CAP].length >> 10 : 0,
-               g_pendingHead != g_pendingTail ? g_pending[g_pendingHead % AHEAD_PENDING_CAP].tries : 0,
-               (g_urgentTail - g_urgentHead) + (g_queueTail - g_queueHead),
-               (unsigned long long)(held_bytes() >> 10), g_decodeNsPerKB, g_copyNsPerKB);
-        g_tickIdleCalls = g_tickIdleJobs = g_tickIdleNs = 0;
-    }
-    if (g_debug && (g_waits || g_tickHits || g_tickMisses || g_tickMatchNs)) {
-        printf("[MP6-DECODE-AHEAD] tick waits=%llu %.2fms hits=%llu %.2fms misses=%llu %lluKB match=%.2fms "
-               "total hits=%llu misses=%llu held=%lluKB\n",
-               (unsigned long long)g_waits, g_waitNs / 1e6, (unsigned long long)g_tickHits,
-               g_tickHitNs / 1e6, (unsigned long long)g_tickMisses,
-               (unsigned long long)(g_tickMissBytes >> 10), g_tickMatchNs / 1e6, (unsigned long long)g_hits,
-               (unsigned long long)g_misses, (unsigned long long)(g_bytes >> 10));
-        g_waits = g_waitNs = 0;
-        g_tickHits = g_tickHitNs = g_tickMisses = g_tickMissBytes = g_tickMatchNs = 0;
-    }
     if (g_usageDirty && tick % 600 == 0) {
         g_usageDirty = 0;
         usage_save();
     }
-    if (g_verify && tick % 600 == 0 && g_verified)
-        printf("[MP6-DECODE-AHEAD] verified=%llu mismatches=%llu misses=%llu\n",
-               (unsigned long long)g_verified, (unsigned long long)g_mismatches,
-               (unsigned long long)g_misses);
     mp6_host_mutex_unlock(&g_lock);
-}
-
-void mp6_decode_guard(const void *dst, uint32_t size, int32_t type, long long wrote, uint32_t left)
-{
-    static int on = -1;
-    const unsigned char *d0 = (const unsigned char *)dst;
-    unsigned sum = 5381u;
-    uint32_t k;
-    if (on < 0) {
-        const char *e = getenv("MP6_DECODE_GUARD");
-        on = (e != NULL && e[0] != '\0' && e[0] != '0') ? 1 : 0;
-    }
-    if (!on) return;
-    for (k = 0; k < size; k++) sum = sum * 33u + d0[k];
-    printf("[DECODE] type=%d dst=%p..%p size=%u wrote=%lld left=%u sum=%08x%s\n", (int)type, dst,
-           (const void *)(d0 + size), (unsigned)size, wrote, (unsigned)left, sum,
-           (type != HU_TYPE_ZLIB && wrote != (long long)size) ? "  <-- LENGTH MISMATCH (overrun/underrun)" : "");
-    fflush(stdout);
 }

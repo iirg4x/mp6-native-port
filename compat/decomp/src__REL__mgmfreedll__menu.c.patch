@@ -1,0 +1,173 @@
+--- a/src/REL/mgmfreedll/menu.c
++++ b/src/REL/mgmfreedll/menu.c
+@@ -0,0 +1,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_thp_video.h"
+@@ -8 +10 @@
+-#include <game/window.h>
++#include "mp6_window.h"
+@@ -287,4 +289,10 @@
+-    Hu3DCameraCreate(((1 << 16) - 1));
+-    Hu3DCameraPerspectiveSet(((1 << 16) - 1), 20.0f, 10.0f, 10000.0f, 1.2f);
+-    Hu3DCameraViewportSet(((1 << 16) - 1), 0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-    Hu3DCameraPosSet(((1 << 16) - 1), 0.0f, 250.0f, 2150.0f, 0.0f, 1.0f,
++    /* Back sprites, four player windows, the selection window and the bus. */
++    const int menuCameras = HU3D_CAM0 | HU3D_CAM1 | HU3D_CAM2 | HU3D_CAM3 |
++                           HU3D_CAM4 | HU3D_CAM5 | (1 << 6);
++    Hu3DCameraCreate(menuCameras);
++    /* Projected window masks follow the centered scene, not split-screen scaling. */
++    mp6_widescreen_camera_centered_scissor(HU3D_CAM1 | HU3D_CAM2 | HU3D_CAM3 |
++                                         HU3D_CAM4 | HU3D_CAM5, TRUE);
++    Hu3DCameraPerspectiveSet(menuCameras, 20.0f, 10.0f, 10000.0f, 1.2f);
++    Hu3DCameraViewportSet(menuCameras, 0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
++    Hu3DCameraPosSet(menuCameras, 0.0f, 250.0f, 2150.0f, 0.0f, 1.0f,
+@@ -492,3 +500,9 @@
+-        HuSprGrpMemberSet(lbl_1_bss_4AE, 1, lbl_1_bss_4AA[1]);
+-        HuSprGrpDrawNoSet(lbl_1_bss_4AE, 127);
+-        lbl_1_data_3AE = 5;
++        if (lbl_1_bss_4AA[1] < 0) {
++            /* If movie startup fails, keep the instruction still and
++             * finish startup so selection changes and teardown cannot wait forever. */
++            lbl_1_data_3AE = 100;
++        } else {
++            HuSprGrpMemberSet(lbl_1_bss_4AE, 1, lbl_1_bss_4AA[1]);
++            HuSprGrpDrawNoSet(lbl_1_bss_4AE, 127);
++            lbl_1_data_3AE = 5;
++        }
+@@ -500,0 +515,3 @@
++        } else if (!HuTHPProcCheck()) {
++            /* Missing/corrupt movies may fail after the sprite was created. */
++            lbl_1_data_3AE = 100;
+@@ -509,0 +527,2 @@
++            /* The native movie texture is filled directly from decoded frames. */
++            HuSprAttrSet(lbl_1_bss_4AE, 1, HUSPR_ATTR_DISPOFF);
+@@ -513,0 +533,3 @@
++        } else if (!HuTHPProcCheck()) {
++            /* Missing/corrupt movies may fail after the sprite was created. */
++            lbl_1_data_3AE = 100;
+@@ -538 +560,9 @@
+-        /* Read the instruction image before the later missing/locked-entry check. */
++        /* Empty and locked entries have no instruction asset to load. In
++         * particular, never index MgDataTbl with the menu's -1 sentinel. */
++        if (mode == 2 || mode == 0 || lbl_1_bss_580[category][index][0] < 0 ||
++            lbl_1_bss_580[category][index][1] == 0) {
++            HuTHPClose();
++            lbl_1_data_3AE = 100;
++            Hu3DAnimAnimSet(lbl_1_bss_4B0[5], lbl_1_bss_554[mode == 2 ? 7 : 6]);
++            return;
++        }
+@@ -546,9 +575,0 @@
+-        if (mode == 2) {
+-            fn_80030D50(lbl_1_bss_4B0[5], lbl_1_bss_554[7]);
+-            return;
+-        }
+-        if (lbl_1_bss_580[category][index][0] == -1 || lbl_1_bss_580[category][index][1] == 0 ||
+-            mode == 0) {
+-            fn_80030D50(lbl_1_bss_4B0[5], lbl_1_bss_554[6]);
+-            return;
+-        }
+@@ -567 +588,5 @@
+-    GXSetTexCopySrc(0, 320, 128, 128);
++    if (mp6_thp_copy_frame_rgba8(bitmap->data, 128, 128)) return;
++    /* The sprite pass is centered in the wide framebuffer. Capture that
++     * same origin; this texture remains 128x128 at every aspect ratio. */
++    GXSetTexCopySrc((mp6_widescreen_render_width() - 640) / 2,
++                    320, 128, 128);
+@@ -659,0 +685,5 @@
++    /* Wider paths must take proportionally longer: keep native world-units
++     * per simulation tick instead of accelerating scenery with the aspect. */
++    f32 travelStep = 1.0f / mp6_widescreen_scale_factor();
++    Hu3DMotionSpeedSet(obj->mdlId[5], travelStep);
++    Hu3DMotionSpeedSet(obj->mdlId[6], travelStep);
+@@ -660,0 +691,2 @@
++        /* Keep parked scenery beyond the live edge, including after resize. */
++        const float anchorX[4] = {0.0f, -1095.0f, -1100.0f, -882.0f};
+@@ -661,0 +694,2 @@
++        value = record->interpolationTime > 0.0f ? table[i][4] : table[i][3];
++
+@@ -667,0 +702 @@
++                    value = table[i][3];
+@@ -684 +719 @@
+-            if ((record->interpolationTime += 1.0f) > record->interpolationDuration) {
++            if ((record->interpolationTime += travelStep) > record->interpolationDuration) {
+@@ -687,3 +722,11 @@
+-            fn_80026760(obj->mdlId[table[i][0]], value, 0.0f, 0.0f);
+-        }
+-    }
++        }
++        value += (mp6_widescreen_scale_factor() - 1.0f) * (value + anchorX[i]);
++        fn_80026760(obj->mdlId[table[i][0]], value, 0.0f, 0.0f);
++    }
++    /* Each source contains two adjacent 2167-unit tiles. Continue that
++     * complete strip into the extra view without stretching clouds/hills. */
++    /* Foreground motion advances one 2200-unit strip per loop. Repeat the
++     * complete strip at that period instead of stretching its motion path. */
++    mp6_widescreen_tile_x_culled(obj->mdlId[1], 2200.0f, 750.0f);
++    mp6_widescreen_tile_x_culled(obj->mdlId[2], 4334.0f, 750.0f);
++    mp6_widescreen_tile_x_culled(obj->mdlId[3], 4334.0f, 750.0f);
+@@ -691 +734,3 @@
+-    if ((record->value.countdown -= 1.0f) < 0.0f) {
++    /* This timer is in motion frames too: restarting at 1080 wall ticks
++     * truncates the slowed 1079-frame signpost path while still visible. */
++    if ((record->value.countdown -= travelStep) < 0.0f) {
+@@ -697 +742 @@
+-    if ((record->value.countdown -= 1.0f) < 0.0f) {
++    if ((record->value.countdown -= travelStep) < 0.0f) {
+@@ -806,0 +852,11 @@
++    /* Continue the two repeating canvases without enlarging their art. */
++    mp6_widescreen_extend_sides(obj->mdlId[0], "grid83", FALSE);
++    /* Animated roots own complete props; widen travel, not their meshes. */
++    mp6_widescreen_motion_x(obj->mdlId[5], "null70", 0.0f);
++    mp6_widescreen_motion_x(obj->mdlId[6], "null59", 0.0f);
++    /* Rigid scenery whose authored positions remain fixed as the bus moves. */
++    mp6_widescreen_certify_rigid_positions(obj->mdlId[4]);
++    mp6_widescreen_certify_rigid_positions(obj->mdlId[7]);
++    mp6_widescreen_certify_rigid_positions(obj->mdlId[8]);
++    mp6_widescreen_certify_rigid_positions(obj->mdlId[9]);
++
+@@ -862,2 +918,3 @@
+-        Hu3DCameraScissorSet(1 << (i + 1), (u32)(screen.x - 32),
+-                             (u32)(screen.y - 96), 64, 64);
++        /* Keep signed projected bounds until the live canvas offset is applied. */
++        mp6_widescreen_camera_cutout(1 << (i + 1), screen.x - 32.0f,
++                                      screen.y - 96.0f, 64.0f, 64.0f);
+@@ -882,2 +939,3 @@
+-        Hu3DCameraScissorSet(1 << (i + 1), (u32)(screen.x - 32),
+-                             (u32)(screen.y - 96), 64, 64);
++        /* Keep signed projected bounds until the live canvas offset is applied. */
++        mp6_widescreen_camera_cutout(1 << (i + 1), screen.x - 32.0f,
++                                      screen.y - 96.0f, 64.0f, 64.0f);
+@@ -927,4 +984,0 @@
+-    f32 x;
+-    f32 width;
+-    f32 y;
+-    f32 height;
+@@ -947,20 +1001,2 @@
+-    x = screen.x;
+-    width = 90.0f;
+-    if (x <= 0.0f) {
+-        x = 0.0f;
+-        width = 90.0f + screen.x;
+-        if (width <= 0.0f) {
+-            width = 1.0f;
+-        }
+-    }
+-    y = screen.y;
+-    height = 128.0f;
+-    if (y <= 0.0f) {
+-        y = 0.0f;
+-        height = 128.0f + screen.y;
+-        /* Rechecking the already-zero Y forces it to 1; the computed height is left unclamped. */
+-        if (y <= 0.0f) {
+-            y = 1.0f;
+-        }
+-    }
+-    Hu3DCameraScissorSet(32, (u32)x, (u32)y, (u32)width, (u32)height);
++    /* Do not clip to the old 640-wide frame before applying its wide offset. */
++    mp6_widescreen_camera_cutout(32, screen.x, screen.y, 90.0f, 128.0f);
+@@ -1198 +1234 @@
+-    HuWinInsertMesSet(lbl_1_bss_78, MESSNUM_PTR(lbl_1_bss_6E), 0);
++    mp6_window_insert_text(lbl_1_bss_78, lbl_1_bss_6E, 0);
+@@ -1200 +1236 @@
+-    HuWinInsertMesSet(lbl_1_bss_78, MESSNUM_PTR(lbl_1_bss_64), 1);
++    mp6_window_insert_text(lbl_1_bss_78, lbl_1_bss_64, 1);

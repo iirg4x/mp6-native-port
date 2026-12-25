@@ -1,0 +1,82 @@
+--- a/src/REL/m633dll/angle.c
++++ b/src/REL/m633dll/angle.c
+@@ -5,0 +6,8 @@
++static M633Segment *M633SegmentAt(unsigned slot)
++{
++    if (slot >= sizeof(lbl_1_bss_0.segments) / sizeof(lbl_1_bss_0.segments[0])) {
++        return NULL;
++    }
++    return &lbl_1_bss_0.segments[slot];
++}
++
+@@ -7,2 +15 @@
+- * callback uses it after a wall reflection. It zeros the direction's vertical component. The
+- * declared int result is never returned, and callers ignore it. */
++ * callback uses it after a wall reflection. It zeros the vertical component. */
+@@ -14,0 +22,5 @@
++    int slot = lbl_1_bss_0.segmentCount;
++    segment = M633SegmentAt(slot);
++    if (!segment) {
++        return -1;
++    }
+@@ -18,5 +30,11 @@
+-    segmentObject = fn_8003AB38(lbl_1_bss_0.workProcess, 10000, 1, 0, 0, fn_1_60F4);
+-    /* Override the group-0 request with ungrouped tags, so deletion skips group-member removal. */
+-    segmentObject->grpNo = -1;
+-    segmentObject->memberNo = 0;
+-    segment = &lbl_1_bss_0.segments[lbl_1_bss_0.segmentCount];
++    segmentObject = fn_8003AB38(lbl_1_bss_0.workProcess, 10000, 1, 0, -1, fn_1_60F4);
++    if (!segmentObject) {
++        return -1;
++    }
++    segmentObject->mdlId[0] = fn_80025D4C(lbl_1_bss_0.segmentBaseModelId);
++    if (segmentObject->mdlId[0] < 0) {
++        omDelObjEx(lbl_1_bss_0.workProcess, segmentObject);
++        return -1;
++    }
++    /* work holds 32-bit values. The segment bank can live above 4 GiB. */
++    segmentObject->work[0] = slot;
+@@ -26,2 +43,0 @@
+-    segmentObject->work[0] = (u32)segment;
+-    segmentObject->mdlId[0] = fn_80025D4C(lbl_1_bss_0.segmentBaseModelId);
+@@ -34,0 +51 @@
++    return 0;
+@@ -71 +88,18 @@
+-    segment = (M633Segment *) segmentObject->work[0];
++    /* Retiring segments share a countdown. Earlier callbacks in this
++     * update may already have decremented the live count. */
++    segment = M633SegmentAt(segmentObject->work[0]);
++    if (!segment) {
++        return;
++    }
++    if (lbl_1_bss_0.segmentUpdateCountdown < -6) {
++        lbl_1_bss_0.segmentCount -= 1;
++        if ((lbl_1_bss_0.segmentCount == 0) && (lbl_1_bss_0.preventArenaRestart == 0)) {
++            fn_1_70A8(0);
++        }
++        fn_800269E8(lbl_1_bss_0.segmentEndpointModelIds[segment->endpointModelIndex],
++                         (1 << 0));
++        fn_800262D0(*segmentObject->mdlId);
++        *segmentObject->mdlId = -1;
++        omDelObjEx(lbl_1_bss_0.workProcess, segmentObject);
++        return;
++    }
+@@ -121,12 +154,0 @@
+-        if (lbl_1_bss_0.segmentUpdateCountdown < -6) {
+-            lbl_1_bss_0.segmentCount -= 1;
+-            if ((lbl_1_bss_0.segmentCount == 0) && (lbl_1_bss_0.preventArenaRestart == 0)) {
+-                fn_1_70A8(0);
+-            }
+-            fn_800269E8(lbl_1_bss_0.segmentEndpointModelIds[segment->endpointModelIndex],
+-                             (1 << 0));
+-            fn_800262D0(*segmentObject->mdlId);
+-            *segmentObject->mdlId = -1;
+-            omDelObjEx(lbl_1_bss_0.workProcess, segmentObject);
+-            return;
+-        }
+@@ -155 +177 @@
+-                if ((segmentScale >= 0.0f) &&
++                if (vectorMagnitude > 0.0f && (segmentScale >= 0.0f) &&
+@@ -207 +229 @@
+-                if ((projectionScalar >= 0.0f) &&
++                if (measuredDistance > 0.0f && (projectionScalar >= 0.0f) &&

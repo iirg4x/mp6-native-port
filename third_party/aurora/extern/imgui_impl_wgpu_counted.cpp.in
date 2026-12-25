@@ -1,0 +1,13 @@
+#include <aurora/draw_count.hpp>
+#include <webgpu/webgpu.h>
+
+static void imgui_draw_indexed(WGPURenderPassEncoder pass, uint32_t count, uint32_t instances,
+                               uint32_t first, int32_t baseVertex, uint32_t firstInstance) {
+  wgpuRenderPassEncoderDrawIndexed(pass, count, instances, first, baseVertex, firstInstance);
+  aurora::gfx::note_encoded_draw();
+}
+
+// Count only the commands the backend issues after clipping.
+#define wgpuRenderPassEncoderDrawIndexed imgui_draw_indexed
+#include "@imgui_SOURCE_DIR@/backends/imgui_impl_wgpu.cpp"
+#undef wgpuRenderPassEncoderDrawIndexed

@@ -1,0 +1,6 @@
+--- a/include/REL/m603DLL/camera_owner.h
++++ b/include/REL/m603DLL/camera_owner.h
+@@ -18 +18,2 @@
+-    std::vector<s16> stateFields;
++    MP6_REL_ALLOCATORS
++    RelVector<s16> stateFields;

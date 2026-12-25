@@ -1,0 +1,38 @@
+--- a/src/REL/m634DLL/texture_controller.cpp
++++ b/src/REL/m634DLL/texture_controller.cpp
+@@ -8,0 +9 @@
++#include "mp6_widescreen.h"
+@@ -31 +31,0 @@
+-#include "PowerPC_EABI_Support/Runtime/MWCPlusLib.h"
+@@ -43,0 +44,2 @@
++static constexpr f32 defaultGravity = 980.665f;
++
+@@ -45 +47 @@
+-float lbl_1_data_478 = 980.665f;
++float lbl_1_data_478 = defaultGravity;
+@@ -87 +89 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -149,0 +152,2 @@
++    // Keep the world quad sampling the same centered portion of camera 1.
++    const float halfSampleWidth = 0.1f / mp6_widescreen_camera_view_scale(0);
+@@ -167 +171 @@
+-    GXTexCoord2f32(0.4f, 0.0f);
++    GXTexCoord2f32(0.5f - halfSampleWidth, 0.0f);
+@@ -169 +173 @@
+-    GXTexCoord2f32(0.6f, 0.0f);
++    GXTexCoord2f32(0.5f + halfSampleWidth, 0.0f);
+@@ -171 +175 @@
+-    GXTexCoord2f32(0.6f, 0.7f);
++    GXTexCoord2f32(0.5f + halfSampleWidth, 0.7f);
+@@ -173 +177,2 @@
+-    GXTexCoord2f32(0.4f, 0.7f);
++    GXTexCoord2f32(0.5f - halfSampleWidth, 0.7f);
++    GXEnd();
+@@ -243,0 +249 @@
++    GXEnd();
+@@ -301,2 +307,2 @@
+-float lbl_1_bss_40 = (1.0 / 60.0) * ((1.0 / 60.0) * lbl_1_data_478);
+-}
++float lbl_1_bss_40 = (1.0 / 60.0) * ((1.0 / 60.0) * defaultGravity);
++}

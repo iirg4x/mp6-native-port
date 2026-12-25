@@ -1,0 +1,17 @@
+--- a/src/REL/m623DLL/scene_models.cpp
++++ b/src/REL/m623DLL/scene_models.cpp
+@@ -10,0 +11,1 @@
++#include "mp6_water.h"
+@@ -210,1 +210,0 @@
+-            printf("fire  %f %f %f\n", position.x, position.y, position.z);
+@@ -408,0 +409,1 @@
++    GXEnd();
+@@ -445,0 +447,2 @@
++    // End the strip before the next matrix is written into the FIFO.
++    GXEnd();
+@@ -463,0 +467,1 @@
++    const int surface = mp6_water_projected(modelMatrix, MP6_WATER_SLIDE, !this->dayMode);
+@@ -492,1 +496,2 @@
+-}
++    if (surface) mp6_water_end();
++}

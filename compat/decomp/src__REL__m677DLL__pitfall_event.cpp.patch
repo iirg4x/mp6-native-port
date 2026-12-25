@@ -1,0 +1,20 @@
+--- a/src/REL/m677DLL/pitfall_event.cpp
++++ b/src/REL/m677DLL/pitfall_event.cpp
+@@ -12,0 +13,3 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++#include "mp6_rt_scene.h"
++#endif
+@@ -15 +18 @@
+-float pitfallFloorHeight = cmToWorld(-1000.0f);
++float pitfallFloorHeight = -1000.0f;
+@@ -53,0 +57,4 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++    /* The trap opens. Neither side lamp should replace the removed shadow. */
++    mp6_rt_scene_end_world_shadow(static_cast<Model &>(*character));
++#endif
+@@ -72 +79 @@
+-        if (::updateCountdown(countdown)) {
++        if (advanceFrameCountdown(countdown)) {
+@@ -84 +91 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {

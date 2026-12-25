@@ -4,11 +4,49 @@ import subprocess
 import tempfile
 import unittest
 from tools import build
-from tests.test_frame_resource_lifetimes import function
-from tests.test_direct_generated_indices import replay
+from tests.test_frame_resource_lifetimes import declaration, function
+from tests.test_direct_generated_indices import array_upload_source, replay
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT/'third_party/aurora'
+
+
+def draw_source(cp):
+    """The draw submission functions with the state they share."""
+    start = cp.index('static void prepare_gx_draw(PreparedDraw& out, GXPrimitive prim, GXVtxFmt fmt, u32 vtxStart);')
+    # Stop after the draw declarations. The intervening code now includes
+    # independent TEV evaluation, full-screen clear folding and diagnostics.
+    shared = cp[start:cp.index('// [MP6] MP6_DRAW_REPEAT_DROP=0', start)]
+    return '\n'.join([
+        'static bool sDrawBoundsVisible;',
+        declaration(cp, 'DrawBoundsScope'),
+        function(cp, 'start_draw_bounds'),
+        declaration(cp, 'PreparedDraw'),
+        'static void handle_draw_unmerged(GXPrimitive, GXVtxFmt, u16, gfx::Range, const PreparedDraw*);',
+        'static void push_gx_draw(GXPrimitive, GXVtxFmt, u16, gfx::Range, gfx::Range, u32);',
+        shared,
+        declaration(cp, 'RepeatKey'),
+        'static RepeatKey sRepeatKey;',
+        'static uint64_t sRepeatDrops = 0, sAlphaDeadDraws = 0;',
+        # The fixtures submit ordinary non-resident draws. Keep the actual
+        # topology, merge, upload and submission functions intact.
+        'static bool repeat_drop_enabled() { return false; }',
+        'static bool repeats_last_draw(const PreparedDraw&, const DrawData&, GXPrimitive, const u8*, u32, u32) { std::abort(); }',
+        'static constexpr u32 MaxRangeIndices = 128u * 3u;',
+        'static void draw_resident_ranges(const DrawData&, gfx::Range) { std::abort(); }',
+        'static void draw_resident_samples(const DrawData&, const PipelineConfig&, bool) { std::abort(); }',
+        # The census is a diagnostic outside these fixtures.
+        'static bool draw_census_enabled() { return false; }',
+        # Early frustum rejection (culling) is outside these batching fixtures.
+        'static bool sEarlyRejectRun = false;',
+        # No retained region records in these fixtures (late merges stay on).
+        'static bool g_retainRecording = false;',
+        'static bool early_reject(GXPrimitive, GXVtxFmt, const u8*, u32, u32, bool) { return false; }',
+        'static void draw_census(const PreparedDraw&) {}',
+        *(function(cp, name) for name in (
+            'draw_prim', 'handle_draw_unmerged', 'prepare_gx_draw', 'late_merge_enabled', 'uniform_shadow',
+            'same_draw_state', 'set_draw_vertex_start', 'finish_gx_draw', 'push_gx_draw')),
+    ])
 
 
 def _sources(cp, hdr, pipe, internal):
@@ -28,9 +66,9 @@ static u32 prepare_idx_buffer(ByteBuffer& buf, GXPrimitive prim, u16 start, u16 
     return write_idx_buffer(out, prim, start, count);
 }
 '''
-    draws = '\n'.join(function(cp, name) for name in
-                      ('draw_prim', 'handle_draw_unmerged', 'push_gx_draw'))
+    draws = draw_source(cp)
     parts = dict(buffer=buffer, indices=indices, draws=draws, ordinary=function(cp, 'handle_draw'), checks=checks,
+                 array_uploads=array_upload_source(cp),
                  drawdata=pipe[pipe.index('struct DrawData {'):pipe.index('constexpr uint32_t GXPipeline')])
     for name, next_name in [('SIZED', 'INDEXED'), ('INDEXED', 'DEBUG_GROUP_PUSH')]:
         start = cp.index('  } else if (subCmd == GX_AURORA_DRAW_'+name+') {')
@@ -62,7 +100,7 @@ def candidate_sources():
 
 class DrawBatching(unittest.TestCase):
     def compile_run(self, fixture, parts, extra=()):
-        with tempfile.TemporaryDirectory(prefix='draw-batch-', dir=ROOT/'build') as tmp:
+        with tempfile.TemporaryDirectory(prefix='draw-batch-') as tmp:
             folder = Path(tmp)
             for name, text in parts.items():
                 (folder/(name+'.inc')).write_text(text)

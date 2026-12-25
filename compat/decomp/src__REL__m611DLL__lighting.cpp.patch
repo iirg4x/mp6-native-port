@@ -1,0 +1,4 @@
+--- a/src/REL/m611DLL/lighting.cpp
++++ b/src/REL/m611DLL/lighting.cpp
+@@ -100,0 +101 @@
++    GXEnd();

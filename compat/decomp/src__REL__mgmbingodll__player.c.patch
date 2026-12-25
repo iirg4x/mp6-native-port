@@ -1,0 +1,8 @@
+--- a/src/REL/mgmbingodll/player.c
++++ b/src/REL/mgmbingodll/player.c
+@@ -131,2 +131,3 @@
+-        playerObject->data = HuMemDirectMallocNum(HEAP_HEAP, 72, 0x10000000);
+-        memset(playerObject->data, 0, 72);
++        playerObject->data = HuMemDirectMallocNum(
++            HEAP_HEAP, sizeof(MgmbingoPlayerData), 0x10000000);
++        memset(playerObject->data, 0, sizeof(MgmbingoPlayerData));

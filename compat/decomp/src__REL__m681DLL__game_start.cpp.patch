@@ -1,0 +1,5 @@
+--- a/src/REL/m681DLL/game_start.cpp
++++ b/src/REL/m681DLL/game_start.cpp
+@@ -9 +9 @@
+-extern const s32 heapSize = 0x40000;
++extern "C++" { extern const s32 heapSize = 0x40000; }

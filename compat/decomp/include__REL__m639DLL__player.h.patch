@@ -1,0 +1,23 @@
+--- a/include/REL/m639DLL/player.h
++++ b/include/REL/m639DLL/player.h
+@@ -5,0 +6 @@
++#include <list>
+@@ -13 +14 @@
+-void shiftCharacterMotion(MotionOwner *character, unsigned int motion, float blend, float start, unsigned long attributes);
++void shiftCharacterMotion(MotionOwner *character, unsigned int motion, float blend, float start, u32 attributes);
+@@ -20 +21,3 @@
+-    std::queue<bool> queue;
++    /* PC: REL-heap list as the FIFO's container (libc++ deque's static __block_size
++     * breaks the layout audit's namespace AST filter); same queue behaviour. */
++    std::queue<bool, std::list<bool, RelAllocator<bool> > > queue;
+@@ -27,0 +31 @@
++    MP6_REL_ALLOCATORS
+@@ -47 +51 @@
+-    Player(long value, long mode, long selector);
++    Player(s32 value, s32 mode, s32 selector);
+@@ -62 +66 @@
+-void fn_1_6444(std::vector<Player *> *actors);
++void fn_1_6444(RelVector<Player *> *actors);
+@@ -64 +68 @@
+-void fn_1_68D8(std::vector<Sphere> *spheres);
++void fn_1_68D8(RelVector<Sphere> *spheres);

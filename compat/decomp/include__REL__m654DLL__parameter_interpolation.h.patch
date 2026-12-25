@@ -1,0 +1,5 @@
+--- a/include/REL/m654DLL/parameter_interpolation.h
++++ b/include/REL/m654DLL/parameter_interpolation.h
+@@ -21 +21 @@
+-extern ParameterInterpolation lbl_1_bss_A8;
++extern ParameterInterpolation &lbl_1_bss_A8;

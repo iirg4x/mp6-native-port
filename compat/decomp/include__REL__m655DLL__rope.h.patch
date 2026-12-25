@@ -1,0 +1,5 @@
+--- a/include/REL/m655DLL/rope.h
++++ b/include/REL/m655DLL/rope.h
+@@ -22 +22 @@
+-    std::vector<RopePoint> points;
++    RelVector<RopePoint> points;

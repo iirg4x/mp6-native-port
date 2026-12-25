@@ -1,0 +1,8 @@
+--- a/src/REL/m610DLL/rigid_box.cpp
++++ b/src/REL/m610DLL/rigid_box.cpp
+@@ -220,2 +220,3 @@
+-    this->collision->sweepSphere(reinterpret_cast<const Vector3 *>(&this->sphere.center),
+-                                 reinterpret_cast<const Vector3 *>(&this->sphere.center),
++    Vector3 center;
++    static_cast<Vec &>(center) = this->sphere.center;
++    this->collision->sweepSphere(&center, &center,

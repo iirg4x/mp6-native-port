@@ -1,0 +1,27 @@
+--- a/src/REL/m604DLL/particle_effects.cpp
++++ b/src/REL/m604DLL/particle_effects.cpp
+@@ -26,0 +27 @@
++#include "mp6_widescreen.h"
+@@ -447,0 +449 @@
++        GXEnd(); // PC: Aurora needs the primitive closed.
+@@ -783,0 +786,4 @@
++    /* PC widescreen: the sky is a vertical gradient, the same at every X. The
++     * full-screen opening view runs past its sides when widened, so it
++     * carries on as far again as the view widens. */
++    f32 halfWidth = 2500.0f * mp6_widescreen_scale_factor();
+@@ -786 +792 @@
+-    GXPosition3f32(-2500.0f, 10000.0f, 0.0f);
++    GXPosition3f32(-halfWidth, 10000.0f, 0.0f);
+@@ -789 +795 @@
+-    GXPosition3f32(2500.0f, 10000.0f, 0.0f);
++    GXPosition3f32(halfWidth, 10000.0f, 0.0f);
+@@ -792 +798 @@
+-    GXPosition3f32(2500.0f, -2500.0f, 0.0f);
++    GXPosition3f32(halfWidth, -2500.0f, 0.0f);
+@@ -795 +801 @@
+-    GXPosition3f32(-2500.0f, -2500.0f, 0.0f);
++    GXPosition3f32(-halfWidth, -2500.0f, 0.0f);
+@@ -797 +803,2 @@
+-}
++    GXEnd(); // PC: Aurora needs the primitive closed.
++}

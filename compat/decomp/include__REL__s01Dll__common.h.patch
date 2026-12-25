@@ -1,0 +1,5 @@
+--- a/include/REL/s01Dll/common.h
++++ b/include/REL/s01Dll/common.h
+@@ -7 +7 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/Include/math.h"
++#include <math.h> /* native: the host math.h, not MSL's by path */

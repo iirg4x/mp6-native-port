@@ -1,0 +1,5 @@
+--- a/src/REL/m677DLL/event_table.cpp
++++ b/src/REL/m677DLL/event_table.cpp
+@@ -6 +6 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>

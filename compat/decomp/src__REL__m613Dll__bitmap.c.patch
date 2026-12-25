@@ -1,0 +1,72 @@
+--- a/src/REL/m613Dll/bitmap.c
++++ b/src/REL/m613Dll/bitmap.c
+@@ -10,0 +11 @@
++#include "mp6_widescreen.h"
+@@ -216 +217,17 @@
+-/* Cycles through the three glass surfaces after updates; every fourth call flushes none. */
++/* The native renderer caches each converted texture until the game
++ * reports a write. Collect cuts from every player and report a layer
++ * at most once per tick, before drawing any of the three surfaces. */
++static unsigned mp6LawnDirty;
++
++static void mp6LawnChanged(const HSF_BITMAP *bitmap)
++{
++    if (bitmap == lbl_1_bss_18) mp6LawnDirty |= 1;
++    if (bitmap == lbl_1_bss_14) mp6LawnDirty |= 2;
++    if (bitmap == lbl_1_bss_10) mp6LawnDirty |= 4;
++}
++
++static void mp6LawnStore(HSF_BITMAP *bitmap)
++{
++    DCStoreRangeNoSync(bitmap->data, bitmap->sizeX * bitmap->sizeY * bitmap->pixSize / 8);
++}
++
+@@ -218,13 +235,6 @@
+-    if ((lbl_1_bss_1C.state & 3) == 1) {
+-        DCStoreRangeNoSync(lbl_1_bss_18->data,
+-                           lbl_1_bss_18->sizeX * lbl_1_bss_18->sizeY * lbl_1_bss_18->pixSize / 8);
+-    }
+-    if ((lbl_1_bss_1C.state & 3) == 2) {
+-        DCStoreRangeNoSync(lbl_1_bss_14->data,
+-                           lbl_1_bss_14->sizeX * lbl_1_bss_14->sizeY * lbl_1_bss_14->pixSize / 8);
+-    }
+-    if ((lbl_1_bss_1C.state & 3) == 3) {
+-        DCStoreRangeNoSync(lbl_1_bss_10->data,
+-                           (lbl_1_bss_10->sizeX * lbl_1_bss_10->sizeY * lbl_1_bss_10->pixSize / 4) /
+-                               2);
+-    }
++    /* The opening sequence initializes all three borders. */
++    if (lbl_1_bss_1C.state == 0) mp6LawnDirty = 7;
++    if (mp6LawnDirty & 1) mp6LawnStore(lbl_1_bss_18);
++    if (mp6LawnDirty & 2) mp6LawnStore(lbl_1_bss_14);
++    if (mp6LawnDirty & 4) mp6LawnStore(lbl_1_bss_10);
++    mp6LawnDirty = 0;
+@@ -263,0 +274,20 @@
++    if (selectedNight == 0) {
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "wall", 0, 0, 1400.0f, 0.0f, 0);
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "fog", 0, 0, 1400.0f, 0.0f, 0);
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "wall", 1, 0, 1400.0f, 0.0f, 0);
++    } else {
++        /* The night set (DATA_m613[7]) names its wall, fog band and sky
++         * Dwall/Dfog/Dbg; left native they end inside 21:9 and leave
++         * black upper corners. */
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "Dwall", 0, 0, 1400.0f, 0.0f, 0);
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "Dfog", 0, 0, 1400.0f, 0.0f, 0);
++        mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "Dbg", 0, 0, 1400.0f, 0.0f, 0);
++    }
++    mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "bgSiba", 0, -1, 1000.0f, 0.0f, 1);
++    mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "bgSiba1", 0, 1, 1000.0f, 0.0f, 1);
++    mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "plant", 0, -1, 1200.0f, 400.0f, 1);
++    mp6_widescreen_extend_outer_x(lbl_1_bss_1C.modelIds[3], "plant2", 0, 1, 1200.0f, 400.0f, 1);
++    mp6_widescreen_add_stems(lbl_1_bss_1C.modelIds[3], "kuki", "fp", 40.0f);
++    mp6_widescreen_add_stems(lbl_1_bss_1C.modelIds[3], "kuki", "fpB", 40.0f);
++    mp6_widescreen_add_stems(lbl_1_bss_1C.modelIds[3], "kuki1", "fp2", 40.0f);
++    mp6_widescreen_add_stems(lbl_1_bss_1C.modelIds[3], "kuki1", "fpB1", 40.0f);
+@@ -428,0 +459 @@
++    if (cleared != 0) mp6LawnChanged(bitmap);
+@@ -447,0 +479,2 @@
++            /* Both bytes are cleared, but only the first counts toward the score. */
++            if (pixels[pixelIndex + 1] != 0) mp6LawnChanged(bitmap);
+@@ -512 +545 @@
+-    lbl_1_bss_C = HuMemDirectMallocNum(0, 1200, 0x10000000);
++    lbl_1_bss_C = HuMemDirectMallocNum(0, 150 * sizeof(M613ValueKey), 0x10000000);

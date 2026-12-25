@@ -1,0 +1,7 @@
+--- a/src/board/capselect.c
++++ b/src/board/capselect.c
+@@ -28,0 +29 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -640,0 +642,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        mp6_quick_play_hold("orb menu");

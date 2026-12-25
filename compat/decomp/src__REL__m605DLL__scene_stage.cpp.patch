@@ -1,0 +1,30 @@
+--- a/src/REL/m605DLL/scene_stage.cpp
++++ b/src/REL/m605DLL/scene_stage.cpp
+@@ -18,0 +19 @@
++#include "mp6_rt_scene.h"
+@@ -27,0 +29,7 @@
++
++// The REL reset restores the scenery sequence on every visit.
++static s32 attachmentStep;
++static u8 bridgeCollapsing;
++static s32 bridgeSound;
++static u8 bridgeSoundPending = 1;
++static u8 plankSoundPending = 1;
+@@ -57,0 +66,5 @@
++    /* The baked upper tunnel sheets are a scenery enclosure. Keep them
++     * visible and ambient-occluding without blocking the authored sun
++     * direction that lights runners and rocks below the ceiling. */
++    static_cast<HSF_CONSTDATA *>(iseki.getObject("D_ue1")->constData)->attr |= MP6_RT_CONST_AO_ONLY;
++    static_cast<HSF_CONSTDATA *>(iseki.getObject("D_ue2")->constData)->attr |= MP6_RT_CONST_AO_ONLY;
+@@ -166 +178,0 @@
+-    static s32 attachmentStep = 0;
+@@ -214 +226 @@
+-        std::vector<Sphere *> sequence;
++        ShadowSpheres sequence;
+@@ -258,2 +269,0 @@
+-    static u8 bridgeCollapsing = 0;
+-    static s32 bridgeSound;
+@@ -269 +278,0 @@
+-        static u8 bridgeSoundPending = 1;
+@@ -282 +290,0 @@
+-        static u8 plankSoundPending = 1;

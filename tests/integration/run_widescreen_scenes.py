@@ -290,11 +290,11 @@ def main():
     parser.add_argument('--delay', type=int, default=300)
     parser.add_argument('--stride', type=int, default=450)
     parser.add_argument('--count', type=int, default=8)
+    parser.add_argument('--ticks', type=lambda text: [int(t) for t in text.split(',')],
+                        help='Comma-separated ascending scene ticks to capture, instead of delay/stride/count')
     parser.add_argument('--startup-slack', type=int, default=600,
                         help='Deterministic scene-entry/render slack before the first capture')
     parser.add_argument('--geometry', action='store_true')
-    parser.add_argument('--export-scene', action='store_true',
-                        help='QA-only: export the live loaded HSF scene to scene.json')
     parser.add_argument('--night', action='store_true', help='Select the native night minigame variant')
     parser.add_argument('--mesh', help='Dump faces of comma-separated exact mesh names (QA only)')
     parser.add_argument('--hide-mesh', help='Render isolation only: hide exact named meshes after tick 500')
@@ -323,8 +323,6 @@ def main():
                         help='M659-only negative control: render the original short sky gradient')
     parser.add_argument('--bus-motion', action='store_true',
                         help='QA-only actual signpost vertex/phase measurements')
-    parser.add_argument('--evaluated-shapes', action='store_true',
-                        help='Export evaluated unskinned shape vertices for a single-pose Blender study')
     parser.add_argument('--bus-old-timer', action='store_true',
                         help='QA-only negative control: restart bus props on the old clock')
     parser.add_argument('--exe', type=Path, default=DEFAULT_EXE,
@@ -359,9 +357,14 @@ def main():
         card_seed = verified_card_seed(args.card_seed) if args.card_seed else None
     except (ValueError, OSError) as error:
         parser.error(str(error))
+    if args.ticks:
+        if (args.unlocked or args.ticks[0] < 0 or len(args.ticks) > 512 or
+                any(b <= a for a, b in zip(args.ticks, args.ticks[1:]))):
+            parser.error('--ticks needs 1..512 ascending ticks >= 0 and no --unlocked')
+        args.delay, args.stride, args.count = args.ticks[-1], 1, len(args.ticks)
     try:
         budget = capture_budget(args.delay, args.stride, args.count,
-                                args.geometry or args.mesh or args.hide_mesh or args.export_scene,
+                                args.geometry or args.mesh or args.hide_mesh,
                                 args.startup_slack)
     except ValueError as error:
         parser.error(str(error))
@@ -426,6 +429,8 @@ def main():
                 MP6_FRAME_DUMP=str(directory/'frames'), MP6_FRAME_DUMP_COUNT=str(args.count),
                 MP6_FRAME_DUMP_STRIDE=str(args.stride), MP6_FRAME_DUMP_DELAY=str(args.delay),
                 MP6_FRAME_DUMP_TRIGGER=frame_trigger)
+            if args.ticks:
+                env['MP6_FRAME_DUMP_TICKS'] = ','.join(map(str, args.ticks))
             if args.solo_results:
                 env['MP6_WS_QA_SOLO_RESULTS'] = '1'
             if args.original_gradient:
@@ -434,12 +439,6 @@ def main():
                 env['MP6_WS_QA_BUS'] = '1'
             if args.bus_old_timer:
                 env['MP6_WS_QA_BUS_OLD_TIMER'] = '1'
-            if args.export_scene:
-                env['MP6_WS_QA_EXPORT_SCENE'] = str(directory/'scene.json')
-            if args.evaluated_shapes:
-                env['MP6_WS_QA_EVALUATED_SHAPES'] = '1'
-                if scene == 'm675dll':
-                    env['MP6_WS_QA_WATER_BITMAP'] = str(directory/'hama_umi.bin')
             if capture_rect:
                 env['MP6_FRAME_DUMP_RECT'] = ','.join(map(str, capture_rect))
             if args.request_exit:
@@ -461,7 +460,7 @@ def main():
                           'pressuntil:a/qa.mdsing.'+stage+'/ready;wait:1000000;')
             if args.party_menu:
                 script = 'period:30;timeout:1000000;pressuntil:start/ovl.start/mdseldll;' + PARTY_MENU_SCRIPT
-            if args.geometry or args.mesh or args.hide_mesh or args.export_scene:
+            if args.geometry or args.mesh or args.hide_mesh:
                 env['MP6_WS_HSF_DIAG'] = '1'
             if args.hide_mesh:
                 env['MP6_WS_QA_HIDE_MESH'] = args.hide_mesh
@@ -517,12 +516,6 @@ def main():
                 bus_evidence = analyze(text)
                 if not args.bus_old_timer:
                     errors.extend(bus_evidence['errors'])
-            if args.export_scene:
-                from tools.blender_scene import validate_snapshot
-                try:
-                    validate_snapshot(json.loads((directory/'scene.json').read_text(encoding='utf-8')))
-                except (OSError, ValueError) as error:
-                    errors.append('live scene export is missing or invalid: ' + str(error))
             try:
                 timeline = capture_timeline(directory/'frames')
                 ticks = [int(row['tick']) for row in timeline]
@@ -534,6 +527,11 @@ def main():
                     fi_errors, replay_count = fi_capture_errors(
                         ticks, replay_flags, args.count, args.require_replay)
                     errors.extend(fi_errors)
+                elif args.ticks:
+                    armed = re.search(r'\[FRAMEDUMP\] ARMED .* at tick (\d+)', text)
+                    wanted = [int(armed[1]) + tick for tick in args.ticks] if armed else []
+                    if ticks != wanted:
+                        errors.append('capture ticks %r are not the requested %r' % (ticks, wanted))
                 else:
                     errors.extend(deterministic_capture_errors(
                         ticks, args.count, args.stride))
@@ -600,14 +598,10 @@ def main():
                 executable=executable['sha256'], provenance=executable['provenance'],
                 provenance_sha256=executable['provenance_sha256'],
                 hidden_meshes=args.hide_mesh,
-                export_scene=args.export_scene,
-                exported_scene=(str(directory/'scene.json') if (args.export_scene and
-                                (directory/'scene.json').is_file()) else None),
                 party_menu=args.party_menu,
                 solo_results=args.solo_results,
                 original_gradient=args.original_gradient,
                 bus_motion=args.bus_motion, bus_old_timer=args.bus_old_timer,
-                evaluated_shapes=args.evaluated_shapes,
                 bus_motion_evidence=bus_evidence,
                 card_seed=str(args.card_seed) if args.card_seed else None,
                 input_script=script,

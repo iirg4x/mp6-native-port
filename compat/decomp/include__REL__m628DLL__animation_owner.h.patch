@@ -1,0 +1,7 @@
+--- a/include/REL/m628DLL/animation_owner.h
++++ b/include/REL/m628DLL/animation_owner.h
+@@ -13,2 +13,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> models;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> models;

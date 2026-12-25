@@ -1,0 +1,79 @@
+--- a/src/REL/m673DLL/event_scene_objects.cpp
++++ b/src/REL/m673DLL/event_scene_objects.cpp
+@@ -2,0 +3,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_ambient_occlusion.h"
+@@ -37,5 +39,5 @@
+-                          std::bind1st(std::mem_fun(&SceneModel::fn_1_CE04), this), 5);
+-    registerEventCallback(&this->channel1Events,
+-                          std::bind1st(std::mem_fun(&SceneModel::fn_1_CE48), this), 6);
+-    registerEventCallback(&this->channel1Events,
+-                          std::bind1st(std::mem_fun(&SceneModel::fn_1_CE8C), this), 8);
++                          [this](const EventPacket &event) { fn_1_CE04(event); }, 5);
++    registerEventCallback(&this->channel1Events,
++                          [this](const EventPacket &event) { fn_1_CE48(event); }, 6);
++    registerEventCallback(&this->channel1Events,
++                          [this](const EventPacket &event) { fn_1_CE8C(event); }, 8);
+@@ -127 +129 @@
+-    : GameObject(3), position(*position), followEffect(0), active(active), channel1Events(1)
++    : ScenePositionSource(*position), followEffect(), active(active), channel1Events(1)
+@@ -146,5 +148,5 @@
+-                          std::bind1st(std::mem_fun(&SceneBillboard::fn_1_D5EC), this), 5);
+-    registerEventCallback(&this->channel1Events,
+-                          std::bind1st(std::mem_fun(&SceneBillboard::fn_1_D630), this), 6);
+-    registerEventCallback(&this->channel1Events,
+-                          std::bind1st(std::mem_fun(&SceneBillboard::fn_1_D69C), this), 8);
++                          [this](const EventPacket &event) { fn_1_D5EC(event); }, 5);
++    registerEventCallback(&this->channel1Events,
++                          [this](const EventPacket &event) { fn_1_D630(event); }, 6);
++    registerEventCallback(&this->channel1Events,
++                          [this](const EventPacket &event) { fn_1_D69C(event); }, 8);
+@@ -247,11 +249,4 @@
+-    : GameObject(3), followEffect(0), channel1Events(1)
+-{
+-    Vec origin;
+-    SceneResources *resources;
+-    origin.x = 0.0f;
+-    origin.y = 0.0f;
+-    origin.z = 0.0f;
+-    resources = &SceneResources::getChecked();
+-    // The fade effect keeps the address of this local after the constructor returns.
+-    // The overlay has a separate position member for the scene position table.
+-    this->followEffect.reset(new FollowEffect(&origin, 1200.0f, resources->animationAt(3)));
++    : ScenePositionSource(Vec{}), followEffect(), channel1Events(1)
++{
++    SceneResources &resources = SceneResources::getChecked();
++    this->followEffect.reset(new FollowEffect(&position, 1200.0f, resources.animationAt(3)));
+@@ -261,3 +256,3 @@
+-                          std::bind1st(std::mem_fun(&FadeOverlay::fn_1_DD3C), this), 5);
+-    registerEventCallback(&this->channel1Events,
+-                          std::bind1st(std::mem_fun(&FadeOverlay::fn_1_DDA8), this), 6);
++                          [this](const EventPacket &event) { fn_1_DD3C(event); }, 5);
++    registerEventCallback(&this->channel1Events,
++                          [this](const EventPacket &event) { fn_1_DDA8(event); }, 6);
+@@ -343 +338 @@
+-                          std::bind1st(std::mem_fun(&CallbackReceiver::fn_1_E4BC), this), 5);
++                          [this](const EventPacket &event) { fn_1_E4BC(event); }, 5);
+@@ -345 +340 @@
+-                          std::bind1st(std::mem_fun(&CallbackReceiver::fn_1_E4CC), this), 6);
++                          [this](const EventPacket &event) { fn_1_E4CC(event); }, 6);
+@@ -368,2 +363,2 @@
+-    C_MTXLightPerspective(lightPerspective, camera->fov, camera->aspect, 0.5f, -0.5f, 0.5f,
+-                          0.5f);
++    C_MTXLightPerspective(lightPerspective, mp6_widescreen_camera_draw_fov(0, camera->fov),
++                          camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -373 +368 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -375 +370,6 @@
+-    GXCopyTex(pixels, GX_TRUE);
++#ifdef _WIN32
++    // The projected spotlights sample this capture of the lit scene.
++    mp6_fs_GXCopyProjectedScene(pixels);
++#else
++    GXCopyTex(pixels, GX_TRUE);
++#endif
+@@ -448 +448,2 @@
+-}
++    GXEnd();
++}

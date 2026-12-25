@@ -1,0 +1,7 @@
+--- a/include/REL/framework/assertion.h
++++ b/include/REL/framework/assertion.h
+@@ -4,2 +4,2 @@
+-// The C runtime reports a failed assertion with its expression and source location.
+-void __msl_assertion_failed(const char *expression, const char *file, int line);
++// The port defines the MSL assertion report in the MSL assert header.
++#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"

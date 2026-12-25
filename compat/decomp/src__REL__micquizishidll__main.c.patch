@@ -1,0 +1,17 @@
+--- a/src/REL/micquizishidll/main.c
++++ b/src/REL/micquizishidll/main.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -219,10 +219,0 @@
+-        case 0:
+-            if (micQuizModeWork->randomEnabled != 0) {
+-                selectedValue = frandmod(2);
+-            }
+-            if (selectedValue == 0) {
+-                object->work[0] = 2;
+-            } else {
+-                object->work[0] = 4;
+-            }
+-            break;
+@@ -231,0 +223 @@
++        case 0:

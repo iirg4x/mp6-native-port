@@ -1,0 +1,8 @@
+--- a/include/REL/m603DLL/draw_owner.h
++++ b/include/REL/m603DLL/draw_owner.h
+@@ -36,0 +37,2 @@
++    MP6_REL_ALLOCATORS
++public:
+@@ -50,0 +53,2 @@
++public:
++    MP6_REL_ALLOCATORS

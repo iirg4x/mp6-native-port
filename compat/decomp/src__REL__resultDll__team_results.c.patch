@@ -1,0 +1,47 @@
+--- a/src/REL/resultDll/team_results.c
++++ b/src/REL/resultDll/team_results.c
+@@ -0,0 +1,5 @@
++#include "mp6_board_compat.h"
++#include "mp6_rt_scene.h"
++#include "mp6_widescreen.h"
++#include "game/hsfex.h"
++#include "game/esprite.h"
+@@ -42,0 +48 @@
++extern s32 lbl_1_bss_620; /* Results animation running, shared with individual results. */
+@@ -145,0 +152 @@
++    lbl_1_bss_620 = 1;
+@@ -199,0 +207,3 @@
++    /* The save screen resets the sprite manager and can yield to the child. */
++    lbl_1_bss_620 = 0;
++    fn_1_60F8();
+@@ -202 +211,0 @@
+-    fn_1_60F8();
+@@ -230 +239 @@
+-    while (1) {
++    while (lbl_1_bss_620 != 0) {
+@@ -269,0 +279 @@
++        mp6_widescreen_esp_scroll_update(&lbl_1_bss_950[0][0]);
+@@ -271,0 +282 @@
++    HuPrcEnd();
+@@ -392,0 +404 @@
++            mp6_rt_scene_mark_ui(displayId, 1);
+@@ -400,0 +413 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -410,0 +424 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -418,0 +433 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -448,0 +464,3 @@
++    /* 80-unit tiles wrap after 697 x 601 units: one seamless grid in the
++     * wide view, moving with the native tiles. */
++    mp6_widescreen_esp_scroll_begin(&lbl_1_bss_950[0][0], 80.0f, 697.0f, 601.0f);
+@@ -452,2 +470 @@
+-/* Runs after fn_1_4694 has cleared model and sprite state, issuing cleanup calls with the
+- * retained team handles and windows. */
++/* Release the team display while the original sprite, model and window handles are live. */
+@@ -476,0 +494 @@
++    mp6_widescreen_esp_scroll_forget(&lbl_1_bss_950[0][0]);
+@@ -835,0 +854,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

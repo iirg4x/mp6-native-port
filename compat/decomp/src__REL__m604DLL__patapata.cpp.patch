@@ -1,0 +1,22 @@
+--- a/src/REL/m604DLL/patapata.cpp
++++ b/src/REL/m604DLL/patapata.cpp
+@@ -23,0 +24,5 @@
++
++/* PC widescreen: the cloud platforms carry on into widened views (stage.cpp). */
++s32 m604WideBankCreate(s16 source);
++void m604WideBankKill(s16 source);
++void m604WideBankUpdate(s16 source);
+@@ -519,0 +525 @@
++        m604WideBankCreate(*model); /* PC */
+@@ -526 +532,6 @@
+-Noko::~Noko() {}
++Noko::~Noko()
++{
++    if (mode == 1) {
++        m604WideBankKill(*model); /* PC */
++    }
++}
+@@ -709,0 +721,3 @@
++    if (mode == 1) {
++        m604WideBankUpdate(*model); /* PC */
++    }

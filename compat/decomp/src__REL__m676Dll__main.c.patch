@@ -1,0 +1,17 @@
+--- a/src/REL/m676Dll/main.c
++++ b/src/REL/m676Dll/main.c
+@@ -36 +36 @@
+-void fn_1_348(s16, s16);
++void fn_1_348(short mode,short state);
+@@ -38 +38 @@
+-void fn_1_5B0(s16, s16);
++void fn_1_5B0(short mode, short state);
+@@ -43 +43 @@
+-void fn_1_9E8(s16, s16);
++void fn_1_9E8(short mode, short state);
+@@ -557 +557 @@
+-int fn_1_15E0() {
++int fn_1_15E0(void) {
+@@ -571 +571 @@
+-int fn_1_1650() {
++int fn_1_1650(void) {

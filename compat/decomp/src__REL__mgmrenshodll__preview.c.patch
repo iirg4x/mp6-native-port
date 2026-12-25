@@ -1,0 +1,47 @@
+--- a/src/REL/mgmrenshodll/preview.c
++++ b/src/REL/mgmrenshodll/preview.c
+@@ -0,0 +1 @@
++#include "mp6_thp_video.h"
+@@ -16 +17 @@
+-void *lbl_1_bss_94; /* Framebuffer copy used as the decoded movie texture. */
++void *lbl_1_bss_94; /* Current decoded preview frame. */
+@@ -54,3 +55,7 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSpriteId);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSpriteId != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSpriteId);
++            /* Run the decoder callback without drawing its unframed
++             * sprite behind the scene. Playback clears DISPOFF. */
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, HUSPR_DRAWNO_BACK);
++            HuSprScaleSet(lbl_1_bss_A2, 0, 0.0f, 0.0f);
++        }
+@@ -65 +70 @@
+-        0, GXGetTexBufferSize(284, 256, GX_TF_RGB565, 0, 0), 0x10000000);
++        0, GXGetTexBufferSize(284, 256, GX_TF_RGBA8, 0, 0), 0x10000000);
+@@ -160,3 +165,5 @@
+-        HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
+-        HuSprGrpDrawNoSet(lbl_1_bss_A2, 127);
+-        HuSprPosSet(lbl_1_bss_A2, 0, 128.0f, 128.0f);
++        if (movieSprite != HUSPR_NONE) {
++            HuSprGrpMemberSet(lbl_1_bss_A2, 0, movieSprite);
++            HuSprGrpDrawNoSet(lbl_1_bss_A2, HUSPR_DRAWNO_BACK);
++            HuSprScaleSet(lbl_1_bss_A2, 0, 0.0f, 0.0f);
++        }
+@@ -181 +188,5 @@
+-    fn_8002BCDC(0, 0, 284, 256, GX_TF_RGB565, 0, lbl_1_bss_94);
++    if (HuTHPStartCheck() != 0) {
++        /* Keep the decoder sprite off the course. Use the current
++         * movie frame even when the view is resized or replayed. */
++        mp6_thp_copy_frame_rgba8(lbl_1_bss_94, 284, 256);
++    }
+@@ -201 +212 @@
+-        fn_800360D8(lbl_1_bss_94, 284, 256, 4, GX_CLAMP, GX_CLAMP, GX_TRUE,
++        fn_800360D8(lbl_1_bss_94, 284, 256, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_TRUE,
+@@ -223,0 +235,2 @@
++    /* Native GX submits each primitive explicitly; the PPC FIFO did not. */
++    GXEnd();
+@@ -242 +255,2 @@
+-}
++    GXEnd();
++}

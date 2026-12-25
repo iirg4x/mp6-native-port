@@ -1,0 +1,40 @@
+--- a/src/game/gamemes.c
++++ b/src/game/gamemes.c
+@@ -2,0 +3,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -17,0 +20 @@
++#include "string.h"
+@@ -227,2 +230 @@
+-/* Called by game, board, and minigame sequences to create a message or timer. */
+-GAMEMESID GameMesCreate(s16 messageTypeId, ...)
++GAMEMESID GameMesCreate(s32 messageTypeId, ...)
+@@ -374,2 +376 @@
+-    /* This condition is impossible, so the supplied time value remains unclamped here. */
+-    if(initialSeconds <= 0 && initialSeconds > 99) {
++    if(initialSeconds <= 0 || initialSeconds > 99) {
+@@ -405 +405,0 @@
+-    /* The first update moves the group to the message position. */
+@@ -416,0 +417,4 @@
++    /* [MP6] Quick Party: a running countdown is a timed challenge. */
++    if(!(message->stat & GAMEMES_STAT_TIMEEND)) {
++        mp6_quick_play_countdown();
++    }
+@@ -1066 +1070 @@
+-    GXSetScissor(sprite->scissorX, sprite->scissorY, sprite->scissorW, sprite->scissorH);
++    mp6SprScissorSet(sprite);
+@@ -1120,0 +1125,5 @@
++    /* A multisampled edge can interpolate exactly 1.0. The indirect
++     * index clamps to the last tile while the 16-texel coordinate wraps
++     * back to its first row. Stay a subtexel inside the far edges. */
++    const float right = 1.0f - (1.0f / 64.0f) / sizeX;
++    const float bottom = 1.0f - (1.0f / 64.0f) / sizeY;
+@@ -1125 +1134 @@
+-    GXTexCoord2f32(1, 0);
++    GXTexCoord2f32(right, 0);
+@@ -1127 +1136 @@
+-    GXTexCoord2f32(1, 1);
++    GXTexCoord2f32(right, bottom);
+@@ -1129 +1138 @@
+-    GXTexCoord2f32(0, 1);
++    GXTexCoord2f32(0, bottom);

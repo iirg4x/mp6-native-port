@@ -1,0 +1,4 @@
+--- a/include/REL/framework/minigame_core.h
++++ b/include/REL/framework/minigame_core.h
+@@ -14,0 +15 @@
++    MP6_REL_ALLOCATORS

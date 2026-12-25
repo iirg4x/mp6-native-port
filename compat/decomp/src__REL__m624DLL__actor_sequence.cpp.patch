@@ -1,0 +1,29 @@
+--- a/src/REL/m624DLL/actor_sequence.cpp
++++ b/src/REL/m624DLL/actor_sequence.cpp
+@@ -40 +40 @@
+-static Vec circleCenter = { cmToWorld(701.0f), cmToWorld(130.0f), cmToWorld(87.0f) };
++static Vec circleCenter = { 701.0f, 130.0f, 87.0f }; /* PC: cmToWorld folded (constant init) */
+@@ -86 +86 @@
+-        owner->points.erase(&owner->points.at(index));
++        owner->points.erase(owner->points.begin() + index); /* PC: iterator, not pointer */
+@@ -91,4 +91,4 @@
+-std::vector<unsigned long> *fn_1_2264(ActorSequence *manager)
+-{
+-    std::vector<unsigned long>::iterator current = manager->objects.begin();
+-    std::vector<unsigned long>::iterator last = manager->objects.end();
++RelVector<u32> *fn_1_2264(ActorSequence *manager)
++{
++    RelVector<u32>::iterator current = manager->objects.begin();
++    RelVector<u32>::iterator last = manager->objects.end();
+@@ -189,3 +189,3 @@
+-    std::vector<unsigned long> *array;
+-    unsigned long *current;
+-    unsigned long *end;
++    RelVector<u32> *array;
++    u32 *current;
++    u32 *end;
+@@ -199,2 +199,2 @@
+-    current = array->begin();
+-    end = array->end();
++    current = array->data(); /* PC: libc++ iterators are not pointers */
++    end = array->data() + array->size();

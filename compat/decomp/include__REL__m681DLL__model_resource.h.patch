@@ -1,0 +1,4 @@
+--- a/include/REL/m681DLL/model_resource.h
++++ b/include/REL/m681DLL/model_resource.h
+@@ -6,0 +7 @@
++    MP6_REL_ALLOCATORS

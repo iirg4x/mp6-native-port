@@ -1,0 +1,14 @@
+--- a/src/REL/m652DLL/player.cpp
++++ b/src/REL/m652DLL/player.cpp
+@@ -56 +56 @@
+-std::vector<Racer *> sm_players;
++extern "C++" { MP6_REL_OBJECT(RelVector<Racer *>, sm_players); }
+@@ -74 +74 @@
+-    static Point3d startingPosition = {cmToWorld(0.0f), cmToWorld(405.0f), cmToWorld(100.0f)};
++    Point3d startingPosition = {cmToWorld(0.0f), cmToWorld(405.0f), cmToWorld(100.0f)};
+@@ -77 +77 @@
+-    std::vector<int> indices(2);
++    RelVector<int> indices(2);
+@@ -415 +415 @@
+-    absoluteDifference = __fabsf(difference);
++    absoluteDifference = fabsf(difference);

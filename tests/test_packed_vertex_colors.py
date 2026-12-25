@@ -16,7 +16,7 @@ PACKED_READ = re.compile(r'=\s*(\*\s*\(\s*u32\s*\*\s*\)\s*&\s*[\w>.\-\[\]]*colou
 
 
 def patch_lines(rel, sign):
-    path = ROOT / 'compat/decomp' / (rel + '.patch')
+    path = ROOT / 'compat/decomp' / (rel.replace('/', '__') + '.patch')
     if not path.exists():
         return ''
     text = path.read_text(encoding='utf-8')

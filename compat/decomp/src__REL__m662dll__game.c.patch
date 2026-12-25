@@ -1,0 +1,13 @@
+--- a/src/REL/m662dll/game.c
++++ b/src/REL/m662dll/game.c
+@@ -24 +24 @@
+-#include "REL/m662dll/game.h"
++#include "mp6_m662_native.h"
+@@ -28,2 +27,0 @@
+-void fn_1_5A5C(void), fn_1_7DE8(void), fn_1_5884(void), fn_1_887C(void);
+-s32 fn_1_58B0(void), fn_1_8754(void);
+@@ -625,3 +623 @@
+-            /* The curved-path start is fetched even for index -1, before the inactive-path
+-             * checks. */
+-            if (puzzle->pathMode == 0) {
++            if ((puzzle->pathMode == 0) && (puzzle->pathIndex != -1)) {

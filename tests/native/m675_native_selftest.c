@@ -71,22 +71,22 @@ void fn_1_3094(OMOBJ *object) { assert(object == lbl_1_bss_2C8); }
 void fn_1_5170(M675PlayerWork *work) { assert(work->actor.active == 1); }
 void fn_1_6284(OMOBJ *object, s32 motion) { assert(motion == 0); }
 void Hu3DFogSet(float start, float end, u8 r, u8 g, u8 b) { assert(start == 10 && end == 100); }
-void Hu3DLayerHookSet(s16 layer, HU3D_LAYER_HOOK hook) {
+void fn_80025918(s16 layer, HU3D_LAYER_HOOK hook) {
     assert(layer == (s16)fogLayers++ && hook == fn_1_11F8);
 }
 void fn_1_1DD8(s32 camera, Vec *direction, Vec *target, float fov, float radius) {
     assert(camera == 5 && direction == &lbl_1_data_E4 && target == &lbl_1_data_D8);
     assert(fov == 24 && radius == 1000); ++shadowCalls;
 }
-void Hu3DShadowColSet(u8 r, u8 g, u8 b) { assert(r == 10 && g == 20 && b == 30); }
+void fn_8002AAB4(u8 r, u8 g, u8 b) { assert(r == 10 && g == 20 && b == 30); }
 void fn_1_24CC(u32 mask) { assert(mask == 1); ++stoppedCameras; }
 static void object_callback(OMOBJ *object) {
     assert(object == lbl_1_bss_2C8 || object == lbl_1_bss_2D0); ++objectCallbacks;
 }
 HU3D_MODELID CharModelCreate(s16 character, s16 model) { assert(character == 2 && model == 4); return 3; }
 HU3D_MOTIONID CharMotionCreate(s16 character, u32 resource) { assert(character == 2); return 4; }
-void CharMotionDataClose(s16 character) { assert(character == 2); }
-void CharEffectLayerSet(s16 layer) { assert(layer == 6); }
+void fn_8005B4BC(s16 character) { assert(character == 2); }
+void fn_8005DDEC(s16 layer) { assert(layer == 6); }
 void Hu3DModelLayerSet(HU3D_MODELID model, s16 layer) {
     assert((model == 3 && layer == 4) || (model == 6 && layer == 1));
 }
@@ -103,11 +103,11 @@ HU3D_MODELID Hu3DModelCreate(void *data) { assert(data == &models[6]); return 6;
 void Hu3DModelPosSet(HU3D_MODELID model, f32 x, f32 y, f32 z) {
     assert(model == 6 && x == 0 && y == 0 && z == 0);
 }
-void Hu3DModelRotSet(HU3D_MODELID model, f32 x, f32 y, f32 z) {
+void fn_80026808(HU3D_MODELID model, f32 x, f32 y, f32 z) {
     assert(model == 6 && x == 0 && y == 0 && z == 0);
 }
 void Hu3DModelAttrSet(HU3D_MODELID model, u32 attr) { assert(model == 6 && attr == 0); }
-void Hu3DModelShadowSet(HU3D_MODELID model) { __builtin_trap(); }
+void fn_80026E44(HU3D_MODELID model) { __builtin_trap(); }
 /* Resource 19 (sea side) widens four backdrop parts, resource 20 (town
  * side) two grass/edge parts; resource 21 none. */
 static unsigned seaExtensions, townExtensions;
@@ -140,11 +140,11 @@ void mp6_widescreen_extend_tiled_rim_sides(int16_t model, const char *name, floa
     (void)reach; (void)tolerance;
     ++townExtensions;
 }
-void omVibrate(s16 player, s16 time, s16 on, s16 off) { __builtin_trap(); }
+void fn_8006A030(s16 player, s16 time, s16 on, s16 off) { __builtin_trap(); }
 s32 CharFXPlayPan(s16 character, s16 effect, s16 pan) { __builtin_trap(); }
 s32 fn_1_32EC(Vec *position) { __builtin_trap(); }
 void fn_1_4424(int effect, int handle, Vec *position, int pan, int volume) { __builtin_trap(); }
-s16 MgSeqTimerValueGet(void) { return 47; }
+s32 fn_80071B58(void) { return 47; }
 static unsigned matrixCalls;
 void C_MTXMultVecSR(const Mtx m, const Vec *src, Vec *dst) {
     Vec v = *src;

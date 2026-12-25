@@ -1,0 +1,14 @@
+--- a/src/REL/m655DLL/heiho.cpp
++++ b/src/REL/m655DLL/heiho.cpp
+@@ -39,4 +39,4 @@
+-    static Vec positions[3] = {
+-        {cmToWorld(-250.0f), cmToWorld(405.0f), cmToWorld(-630.0f)},
+-        {cmToWorld(0.0f), cmToWorld(405.0f), cmToWorld(-630.0f)},
+-        {cmToWorld(250.0f), cmToWorld(405.0f), cmToWorld(-630.0f)}
++    static const Vec positions[3] = { /* PC: const, constant init */
++        {-250.0f, 405.0f, -630.0f},
++        {0.0f, 405.0f, -630.0f},
++        {250.0f, 405.0f, -630.0f}
+@@ -44 +44 @@
+-    this->setPosition(&positions[index]);
++    this->setPosition(const_cast<Vec *>(&positions[index]));

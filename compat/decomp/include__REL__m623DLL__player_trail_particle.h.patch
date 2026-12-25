@@ -1,0 +1,4 @@
+--- a/include/REL/m623DLL/player_trail_particle.h
++++ b/include/REL/m623DLL/player_trail_particle.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS

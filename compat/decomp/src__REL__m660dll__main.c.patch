@@ -1,0 +1,149 @@
+--- a/src/REL/m660dll/main.c
++++ b/src/REL/m660dll/main.c
+@@ -40,2 +40,2 @@
+-
+-
++#include "mp6_widescreen.h"
++#include <stdio.h>
+@@ -757,135 +756,0 @@
+-/* Changes the selected object with controller input and prints selected transforms. */
+-void fn_1_30A0(s16 controller, s16 minimum, s16 maximum)
+-{
+-    s16 player;
+-
+-    if (lbl_802BFFEC[controller] > 50) {
+-        if (lbl_802C0008[controller] & PAD_BUTTON_X) {
+-            lbl_1_bss_1F4.selectedObject++;
+-        }
+-        if (lbl_802C0008[controller] & PAD_BUTTON_Y) {
+-            lbl_1_bss_1F4.selectedObject--;
+-        }
+-    }
+-
+-    if (lbl_1_bss_1F4.selectedObject < minimum) {
+-        lbl_1_bss_1F4.selectedObject = maximum;
+-    }
+-    if (lbl_1_bss_1F4.selectedObject > maximum) {
+-        lbl_1_bss_1F4.selectedObject = minimum;
+-    }
+-    fn_1_3338(controller, lbl_1_bss_1F4.selectedObject);
+-
+-    if ((lbl_802C0008[controller] & PAD_BUTTON_X) &&
+-        (lbl_802C0008[controller] & PAD_BUTTON_Y)) {
+-        for (player = minimum; player <= maximum; player++) {
+-            if (player >= 0 && player <= 1) {
+-                printf("OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f\n", player,
+-                       lbl_1_bss_2DC[player].position.x,
+-                       lbl_1_bss_2DC[player].position.y,
+-                       lbl_1_bss_2DC[player].position.z,
+-                       lbl_1_bss_2DC[player].rotation.y);
+-            } else {
+-                /* The original model dump passes an index absent from its format. */
+-                printf("{{%.1ff,%.1ff,%.1ff},{0.0f,%.1ff,0.0f}},\n", player,
+-                       lbl_1_bss_60C[player].position.x,
+-                       lbl_1_bss_60C[player].position.y,
+-                       lbl_1_bss_60C[player].position.z,
+-                       lbl_1_bss_60C[player].rotation.y);
+-            }
+-        }
+-    }
+-}
+-
+-/* Moves or rotates the selected player or prop from controller input. */
+-void fn_1_3338(s16 controllerIndex, s16 subjectIndex)
+-{
+-    f32 movementStep = 5.0f;
+-    s16 textX = 25;
+-    s16 textY = 430;
+-
+-    if (subjectIndex >= 0 && subjectIndex <= 1) {
+-        if ((lbl_802C0000[controllerIndex] & PAD_BUTTON_X) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 10) {
+-                lbl_1_bss_2DC[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -10) {
+-                lbl_1_bss_2DC[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 10) {
+-                lbl_1_bss_2DC[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -10) {
+-                lbl_1_bss_2DC[subjectIndex].position.z += movementStep;
+-            }
+-        } else if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_X) != 0) {
+-            if (lbl_802BFFFC[controllerIndex] > 10) {
+-                lbl_1_bss_2DC[subjectIndex].position.x += movementStep;
+-            }
+-            if (lbl_802BFFFC[controllerIndex] < -10) {
+-                lbl_1_bss_2DC[subjectIndex].position.x -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] > 10) {
+-                lbl_1_bss_2DC[subjectIndex].position.z -= movementStep;
+-            }
+-            if (lbl_802BFFF8[controllerIndex] < -10) {
+-                lbl_1_bss_2DC[subjectIndex].position.z += movementStep;
+-            }
+-        }
+-        if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_A) != 0) {
+-            lbl_1_bss_2DC[subjectIndex].rotation.y += 90.0f;
+-        }
+-        if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_B) != 0) {
+-            lbl_1_bss_2DC[subjectIndex].rotation.y -= 90.0f;
+-        }
+-        print8(textX, textY, 1.5f,
+-               "OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-               subjectIndex,
+-               lbl_1_bss_2DC[subjectIndex].position.x,
+-               lbl_1_bss_2DC[subjectIndex].position.y,
+-               lbl_1_bss_2DC[subjectIndex].position.z,
+-               lbl_1_bss_2DC[subjectIndex].rotation.y);
+-        return;
+-    }
+-
+-    if ((lbl_802C0000[controllerIndex] & PAD_BUTTON_X) != 0) {
+-        if (lbl_802BFFFC[controllerIndex] > 10) {
+-            lbl_1_bss_60C[subjectIndex].position.x += movementStep;
+-        }
+-        if (lbl_802BFFFC[controllerIndex] < -10) {
+-            lbl_1_bss_60C[subjectIndex].position.x -= movementStep;
+-        }
+-        if (lbl_802BFFF8[controllerIndex] > 10) {
+-            lbl_1_bss_60C[subjectIndex].position.z -= movementStep;
+-        }
+-        if (lbl_802BFFF8[controllerIndex] < -10) {
+-            lbl_1_bss_60C[subjectIndex].position.z += movementStep;
+-        }
+-    } else if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_X) != 0) {
+-        if (lbl_802BFFFC[controllerIndex] > 10) {
+-            lbl_1_bss_60C[subjectIndex].position.x += movementStep;
+-        }
+-        if (lbl_802BFFFC[controllerIndex] < -10) {
+-            lbl_1_bss_60C[subjectIndex].position.x -= movementStep;
+-        }
+-        if (lbl_802BFFF8[controllerIndex] > 10) {
+-            lbl_1_bss_60C[subjectIndex].position.z -= movementStep;
+-        }
+-        if (lbl_802BFFF8[controllerIndex] < -10) {
+-            lbl_1_bss_60C[subjectIndex].position.z += movementStep;
+-        }
+-    }
+-    if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_A) != 0) {
+-        lbl_1_bss_60C[subjectIndex].rotation.y += 90.0f;
+-    }
+-    if ((lbl_802C0008[controllerIndex] & PAD_BUTTON_B) != 0) {
+-        lbl_1_bss_60C[subjectIndex].rotation.y -= 90.0f;
+-    }
+-    print8(textX, textY, 1.5f,
+-           "    OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-           subjectIndex,
+-           lbl_1_bss_60C[subjectIndex].position.x,
+-           lbl_1_bss_60C[subjectIndex].position.y,
+-           lbl_1_bss_60C[subjectIndex].position.z,
+-           lbl_1_bss_60C[subjectIndex].rotation.y);
+-}
+@@ -925,1 +789,0 @@
+-        printf("ModelIntoLLight False model:%d light:%d\n", modelIndex, lightId);
+@@ -1011,0 +876,3 @@
++    /* Widescreen: the mist the Boos trail (fn_1_42E0) fades in at the native
++     * 4:3 edge with them, particle by particle. */
++    mp6_widescreen_native_fade(lbl_1_bss_2484.modelIds[1], 1, 1.0f);

@@ -67,8 +67,12 @@ namespace {
     };
 
     bool sPadInputBlocked = false;
-    std::array<GamepadRepeatState, SDL_GAMEPAD_BUTTON_COUNT> sGamepadButtonRepeats;
-    std::array<GamepadRepeatState, kGamepadAxisDirectionCount> sGamepadAxisRepeats;
+    struct GamepadMenuState {
+        std::array<GamepadRepeatState, SDL_GAMEPAD_BUTTON_COUNT> buttons;
+        std::array<GamepadRepeatState, kGamepadAxisDirectionCount> axes;
+    };
+    // Keep one extra set for raw events from an unassigned controller.
+    std::array<GamepadMenuState, PAD_MAX_CONTROLLERS + 1> sGamepadMenu;
     std::array<u32, PAD_MAX_CONTROLLERS> sPadHoldMasks;
     std::array<bool, PAD_MAX_CONTROLLERS> sMenuChordConsumed;
     TouchTapState sTouchMenuTap;
@@ -91,42 +95,6 @@ namespace {
 
         const u32 held = sPadHoldMasks[port];
         return (held & (PAD_TRIGGER_R | PAD_BUTTON_START)) != 0;
-    }
-
-    const char *controller_change_type(Uint32 eventType) noexcept
-    {
-        switch (eventType) {
-            case SDL_EVENT_GAMEPAD_ADDED:
-                return "added";
-            case SDL_EVENT_GAMEPAD_REMOVED:
-                return "removed";
-            case SDL_EVENT_GAMEPAD_REMAPPED:
-                return "remapped";
-            default:
-                return nullptr;
-        }
-    }
-
-    void dispatch_controller_change_event(const SDL_Event &event) noexcept
-    {
-        const char *type = controller_change_type(event.type);
-        if (type == nullptr) {
-            return;
-        }
-
-        auto *context = aurora::rmlui::get_context();
-        if (context == nullptr) {
-            return;
-        }
-        auto *root = context->GetRootElement();
-        if (root == nullptr) {
-            return;
-        }
-
-        Rml::Dictionary parameters;
-        parameters["type"] = Rml::String(type);
-        parameters["which"] = static_cast<int>(event.gdevice.which);
-        root->DispatchEvent("controllerchange", parameters);
     }
 
     PADButton pad_button_from_axis(PADAxis axis) noexcept
@@ -165,12 +133,6 @@ namespace {
         return (held & PAD_TRIGGER_R) != 0 && (held & PAD_BUTTON_START) != 0;
     }
 
-    bool any_menu_chord() noexcept
-    {
-        return std::any_of(
-            sPadHoldMasks.begin(), sPadHoldMasks.end(), [](u32 held) { return (held & PAD_TRIGGER_R) != 0 && (held & PAD_BUTTON_START) != 0; });
-    }
-
     Rml::Input::KeyIdentifier map_pad_button(PADButton button) noexcept
     {
         switch (button) {
@@ -184,6 +146,8 @@ namespace {
                 return Rml::Input::KI_RIGHT;
             case PAD_BUTTON_B:
                 return Rml::Input::KI_ESCAPE;
+            case PAD_BUTTON_X:
+                return Rml::Input::KI_DELETE;
             case PAD_BUTTON_A:
                 return Rml::Input::KI_RETURN;
             case PAD_TRIGGER_R:
@@ -230,6 +194,8 @@ namespace {
                 return Rml::Input::KI_ESCAPE;
             case SDL_GAMEPAD_BUTTON_SOUTH:
                 return Rml::Input::KI_RETURN;
+            case SDL_GAMEPAD_BUTTON_WEST:
+                return Rml::Input::KI_DELETE;
             case SDL_GAMEPAD_BUTTON_BACK:
                 return Rml::Input::KI_F1;
             case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
@@ -322,9 +288,6 @@ namespace {
 
     bool find_mapped_pad_axis(u32 port, SDL_GamepadAxis nativeAxis, PADAxisSign sign, PADAxis &axis) noexcept
     {
-        u32 buttonCount = 0;
-        PADGetButtonMappings(port, &buttonCount);
-
         u32 axisCount = 0;
         PADAxisMapping *axes = PADGetAxisMappings(port, &axisCount);
         if (axes == nullptr) {
@@ -404,16 +367,7 @@ namespace {
         return kGamepadRepeatStartInterval + (kGamepadRepeatMinInterval - kGamepadRepeatStartInterval) * ramp;
     }
 
-    GamepadRepeatState *button_repeat_state(SDL_GamepadButton button) noexcept
-    {
-        const auto index = static_cast<int>(button);
-        if (index < 0 || index >= static_cast<int>(sGamepadButtonRepeats.size())) {
-            return nullptr;
-        }
-        return &sGamepadButtonRepeats[index];
-    }
-
-    GamepadRepeatState *axis_repeat_state(SDL_GamepadAxis axis, PADAxisSign sign) noexcept
+    GamepadRepeatState *axis_repeat_state(u32 port, SDL_GamepadAxis axis, PADAxisSign sign) noexcept
     {
         const auto axisIndex = static_cast<int>(axis);
         if (axisIndex < 0 || axisIndex >= SDL_GAMEPAD_AXIS_COUNT) {
@@ -421,17 +375,12 @@ namespace {
         }
 
         const int directionOffset = sign == AXIS_SIGN_POSITIVE ? 0 : 1;
-        return &sGamepadAxisRepeats[axisIndex * 2 + directionOffset];
+        return &sGamepadMenu[port].axes[axisIndex * 2 + directionOffset];
     }
 
     void clear_gamepad_repeats() noexcept
     {
-        for (auto &repeat : sGamepadButtonRepeats) {
-            repeat = {};
-        }
-        for (auto &repeat : sGamepadAxisRepeats) {
-            repeat = {};
-        }
+        sGamepadMenu = {};
         sPadHoldMasks.fill(0);
         sMenuChordConsumed.fill(false);
     }
@@ -613,13 +562,16 @@ namespace {
             if (!repeat.pending) {
                 context.ProcessKeyUp(repeat.key, 0);
             }
+            // Consume this input until its physical release. Further axis
+            // motion or another down event must not retrigger the shortcut.
             repeat = {};
+            repeat.held = true;
         };
 
-        for (auto &repeat : sGamepadButtonRepeats) {
+        for (auto &repeat : sGamepadMenu[port].buttons) {
             cancel_next(repeat);
         }
-        for (auto &repeat : sGamepadAxisRepeats) {
+        for (auto &repeat : sGamepadMenu[port].axes) {
             cancel_next(repeat);
         }
     }
@@ -640,7 +592,9 @@ namespace {
 
     void process_axis_direction(Rml::Context &context, const SDL_GamepadAxisEvent &event, PADAxisSign sign) noexcept
     {
-        GamepadRepeatState *repeat = axis_repeat_state(static_cast<SDL_GamepadAxis>(event.axis), sign);
+        u32 port = PAD_MAX_CONTROLLERS;
+        const bool mapped = find_event_port(event.which, port);
+        GamepadRepeatState *repeat = axis_repeat_state(port, static_cast<SDL_GamepadAxis>(event.axis), sign);
         if (repeat == nullptr) {
             return;
         }
@@ -648,15 +602,14 @@ namespace {
         const bool active = sign == AXIS_SIGN_POSITIVE ? event.value >= kGamepadAxisPressThreshold : event.value <= -kGamepadAxisPressThreshold;
         const bool released = sign == AXIS_SIGN_POSITIVE ? event.value <= kGamepadAxisReleaseThreshold : event.value >= -kGamepadAxisReleaseThreshold;
 
-        u32 port = 0;
         PADAxis padAxis = 0;
         const bool hasPadAxis
-            = find_event_port(event.which, port) && find_mapped_pad_axis(port, static_cast<SDL_GamepadAxis>(event.axis), sign, padAxis);
+            = mapped && find_mapped_pad_axis(port, static_cast<SDL_GamepadAxis>(event.axis), sign, padAxis);
         const PADButton heldPadButton = hasPadAxis ? pad_button_from_axis(padAxis) : 0;
 
         if (repeat->held) {
             if (released) {
-                if (!repeat->pending) {
+                if (!repeat->pending && repeat->key != Rml::Input::KI_UNKNOWN) {
                     context.ProcessKeyUp(repeat->key, 0);
                 }
                 set_pad_button_held(port, heldPadButton, false);
@@ -733,7 +686,6 @@ void handle_event(const SDL_Event &event) noexcept
             return;
         }
     }
-    dispatch_controller_change_event(event);
 
     auto *context = aurora::rmlui::get_context();
     if (context == nullptr) {
@@ -759,46 +711,39 @@ void handle_event(const SDL_Event &event) noexcept
         return;
     }
 
-    auto *repeat = button_repeat_state(static_cast<SDL_GamepadButton>(event.gbutton.button));
-    u32 port = 0;
+    if (event.gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) return;
+    u32 port = PAD_MAX_CONTROLLERS;
     PADButton button = 0;
     const bool hasPadButton = find_event_pad_button(event.gbutton, port, button);
+    auto &repeat = sGamepadMenu[port].buttons[event.gbutton.button];
     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        // Only the repeat timer may fire again until this button goes up.
+        if (repeat.held) return;
         set_pad_button_held(port, button, true);
-        const bool chorded = hasPadButton && is_menu_chord_part(button) && is_menu_chord(port);
+        const bool chorded = hasPadButton && is_menu_chord_part(button) && is_menu_chord(port) && !sMenuChordConsumed[port];
         if (chorded) {
             consume_menu_chord(port, *context);
         }
         const auto key = chorded ? Rml::Input::KI_F1 : map_gamepad_button(event.gbutton);
-        if (key != Rml::Input::KI_UNKNOWN) {
-            bool deferred = false;
-            if (repeat != nullptr) {
-                if (!chorded && should_defer_menu_chord_part(button, key)) {
-                    begin_pending_gamepad_key(*repeat, key);
-                    deferred = true;
-                }
-                else {
-                    begin_gamepad_key(*repeat, key);
-                }
-            }
-            if (!deferred) {
+        if (!chorded && should_defer_menu_chord_part(button, key)) {
+            begin_pending_gamepad_key(repeat, key);
+        }
+        else {
+            begin_gamepad_key(repeat, key);
+            if (key != Rml::Input::KI_UNKNOWN) {
                 context->ProcessMouseLeave();
                 context->ProcessKeyDown(key, 0);
             }
         }
     }
     else {
-        const auto key = repeat != nullptr && repeat->held ? repeat->key : Rml::Input::KI_UNKNOWN;
-        const bool wasPending = repeat != nullptr && repeat->pending;
+        const auto key = repeat.key;
+        const bool wasPending = repeat.pending;
+        repeat = {};
         set_pad_button_held(port, button, false);
         update_menu_chord_release(port);
-        if (key != Rml::Input::KI_UNKNOWN) {
-            if (repeat != nullptr) {
-                *repeat = {};
-            }
-            if (!wasPending) {
-                context->ProcessKeyUp(key, 0);
-            }
+        if (!wasPending && key != Rml::Input::KI_UNKNOWN) {
+            context->ProcessKeyUp(key, 0);
         }
     }
     sync_input_block();
@@ -809,7 +754,7 @@ void update_input() noexcept
     auto *context = aurora::rmlui::get_context();
     if (context != nullptr) {
         const double now = now_seconds();
-        auto process_repeats = [context, now](auto &repeats) {
+        auto process_repeats = [context, now](u32 port, auto &repeats) {
             for (auto &repeat : repeats) {
                 if (!repeat.held) {
                     continue;
@@ -828,7 +773,7 @@ void update_input() noexcept
                     continue;
                 }
 
-                if (!repeat.repeatable || now < repeat.nextRepeatAt || (repeat.key == Rml::Input::KI_NEXT && any_menu_chord())) {
+                if (!repeat.repeatable || now < repeat.nextRepeatAt || (repeat.key == Rml::Input::KI_NEXT && is_menu_chord(port))) {
                     continue;
                 }
 
@@ -837,8 +782,10 @@ void update_input() noexcept
                 repeat.nextRepeatAt = now + repeat_interval(heldFor);
             }
         };
-        process_repeats(sGamepadButtonRepeats);
-        process_repeats(sGamepadAxisRepeats);
+        for (u32 port = 0; port < sGamepadMenu.size(); ++port) {
+            process_repeats(port, sGamepadMenu[port].buttons);
+            process_repeats(port, sGamepadMenu[port].axes);
+        }
     }
     else {
         reset_input_state();

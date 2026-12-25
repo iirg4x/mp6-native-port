@@ -1,0 +1,7 @@
+--- a/include/REL/m672DLL/collision_object.h
++++ b/include/REL/m672DLL/collision_object.h
+@@ -42,0 +43 @@
++    MP6_REL_ALLOCATORS
+@@ -62 +63 @@
+-extern std::vector<CollisionShape *> collisionShapes;
++extern RelVector<CollisionShape *> &collisionShapes;

@@ -1,0 +1,10 @@
+--- a/src/REL/m622DLL/player.cpp
++++ b/src/REL/m622DLL/player.cpp
+@@ -19 +19 @@
+-extern "C" { extern ListRoot<CallbackObject> lbl_1_bss_E8; }
++extern "C" { extern ListRoot<CallbackObject> &lbl_1_bss_E8; }
+@@ -559,2 +559,2 @@
+-ListRoot<CallbackObject> lbl_1_bss_E8;
+-}
++MP6_REL_OBJECT(ListRoot<CallbackObject>, lbl_1_bss_E8);
++}

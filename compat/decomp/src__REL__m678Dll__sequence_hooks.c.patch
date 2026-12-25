@@ -1,0 +1,72 @@
+--- a/src/REL/m678Dll/sequence_hooks.c
++++ b/src/REL/m678Dll/sequence_hooks.c
+@@ -35,0 +36 @@
++#include "mp6_widescreen.h"
+@@ -333 +334 @@
+-    while ((pass == 1) && ((u32) lbl_1_bss_2E0[player][0][groupIndex].parent != 0U)) {
++    while ((pass == 1) && (lbl_1_bss_2E0[player][0][groupIndex].parent != NULL)) {
+@@ -419 +420 @@
+-        memcpy(&savedGrid, &grid, 0x2D0U);
++        memcpy(&savedGrid, &grid, sizeof savedGrid);
+@@ -441 +442 @@
+-            memcpy(&grid, &savedGrid, 0x2D0U);
++            memcpy(&grid, &savedGrid, sizeof grid);
+@@ -483 +484 @@
+-                                if (((s32) currentEntry->variant != 0) && ((s32) neighborEntry->variant != 0) && ((s32) currentEntry->variant == (s32) neighborEntry->variant) && ((pass == 1) || (((s32) currentEntry->kind == 1) && ((s32) neighborEntry->kind == 1))) && (((u32) currentEntry->group[pass] == 0U) || ((u32) neighborEntry->group[pass] == 0U) || ((u32) currentEntry->group[pass] != (u32) neighborEntry->group[pass]))) {
++                                if (((s32) currentEntry->variant != 0) && ((s32) neighborEntry->variant != 0) && ((s32) currentEntry->variant == (s32) neighborEntry->variant) && ((pass == 1) || (((s32) currentEntry->kind == 1) && ((s32) neighborEntry->kind == 1))) && ((currentEntry->group[pass] == NULL) || (neighborEntry->group[pass] == NULL) || (currentEntry->group[pass] != neighborEntry->group[pass]))) {
+@@ -555 +556 @@
+-                    if ((u32) scoredGroup->parent == 0U) {
++                    if (scoredGroup->parent == NULL) {
+@@ -612 +613 @@
+-                if (((u32) lbl_1_bss_2E0[player][0][groupIndex].firstEntry != 0U) && ((s32) lbl_1_bss_2E0[player][0][groupIndex].firstEntry->kind == 4)) {
++                if ((lbl_1_bss_2E0[player][0][groupIndex].firstEntry != NULL) && ((s32) lbl_1_bss_2E0[player][0][groupIndex].firstEntry->kind == 4)) {
+@@ -624 +625 @@
+-        memcpy(gridOutput, &grid, 0x2D0U);
++        memcpy(gridOutput, &grid, sizeof grid);
+@@ -784 +785 @@
+-                            if (((u32) lbl_1_bss_2E0[playerIndex][0][entryIndex].parent == 0U) && ((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->fadeTimer <= 0) && (((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->kind == 1) || ((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->kind == 4))) {
++                            if ((lbl_1_bss_2E0[playerIndex][0][entryIndex].parent == NULL) && ((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->fadeTimer <= 0) && (((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->kind == 1) || ((s32) lbl_1_bss_2E0[playerIndex][0][entryIndex].firstEntry->kind == 4))) {
+@@ -1820 +1821 @@
+-} while ((variantRetryCount < 0x400) && ((longestRunVariant == currentVariant) || (((u32) newRowEntries[newRowIndex]->sequenceNextInRow != 0U) && (currentVariant == (s32) newRowEntries[newRowIndex]->sequenceNextInRow->variant)) || (((u32) newRowEntries[newRowIndex]->sequenceNextInRow != 0U) && ((u32) newRowEntries[newRowIndex]->sequenceNextInRow->sequenceNextInRow != 0U) && (currentVariant == (s32) newRowEntries[newRowIndex]->sequenceNextInRow->sequenceNextInRow->variant))));
++} while ((variantRetryCount < 0x400) && ((longestRunVariant == currentVariant) || ((newRowEntries[newRowIndex]->sequenceNextInRow != NULL) && (currentVariant == (s32) newRowEntries[newRowIndex]->sequenceNextInRow->variant)) || ((newRowEntries[newRowIndex]->sequenceNextInRow != NULL) && (newRowEntries[newRowIndex]->sequenceNextInRow->sequenceNextInRow != NULL) && (currentVariant == (s32) newRowEntries[newRowIndex]->sequenceNextInRow->sequenceNextInRow->variant))));
+@@ -2266 +2267 @@
+-            if (((u32) matchedGroup->parent == 0U) && ((s32) matchedGroup->count >= 5)) {
++            if ((matchedGroup->parent == NULL) && ((s32) matchedGroup->count >= 5)) {
+@@ -2368 +2369 @@
+-                        if (((u32) adjacentEntries[matchedGroupEntry->index][scan] != 0U) && (((s32) adjacentEntries[matchedGroupEntry->index][scan]->kind == 4) || ((s32) adjacentEntries[matchedGroupEntry->index][scan]->kind == 5)) && ((s32) adjacentEntries[matchedGroupEntry->index][scan]->fadeTimer == 0)) {
++                        if ((adjacentEntries[matchedGroupEntry->index][scan] != NULL) && (((s32) adjacentEntries[matchedGroupEntry->index][scan]->kind == 4) || ((s32) adjacentEntries[matchedGroupEntry->index][scan]->kind == 5)) && ((s32) adjacentEntries[matchedGroupEntry->index][scan]->fadeTimer == 0)) {
+@@ -2401 +2402 @@
+-                if (((u32) expiringGroup->parent == 0U) && ((s32) expiringGroup->minimum >= (s32) (lbl_1_data_130[playerIndex] - 1))) {
++                if ((expiringGroup->parent == NULL) && ((s32) expiringGroup->minimum >= (s32) (lbl_1_data_130[playerIndex] - 1))) {
+@@ -2594 +2595 @@
+-            while ((void *) fallingRowFronts[index] && ((s32) fallingRowFronts[index]->category == 6) && ((u32) fallingRowFronts[index]->previousFalling != 0U) && ((s32) fallingRowFronts[index]->previousFalling->releaseSerial == (s32) fallingRowFronts[index]->releaseSerial)) {
++            while ((void *) fallingRowFronts[index] && ((s32) fallingRowFronts[index]->category == 6) && (fallingRowFronts[index]->previousFalling != NULL) && ((s32) fallingRowFronts[index]->previousFalling->releaseSerial == (s32) fallingRowFronts[index]->releaseSerial)) {
+@@ -3036,2 +3037,2 @@
+-                memset(lbl_1_bss_70A8, 0, 0x3960U);
+-                memset(lbl_1_bss_2F88, 0, 0xB28U);
++                memset(lbl_1_bss_70A8, 0, sizeof lbl_1_bss_70A8[0]);
++                memset(lbl_1_bss_2F88, 0, sizeof lbl_1_bss_2F88[0]);
+@@ -3253,2 +3254,2 @@
+-                    memset(&lbl_1_bss_70A8[playerIndex], 0, 0x3960U);
+-                    memset(&lbl_1_bss_2F88[playerIndex], 0, 0xB28U);
++                    memset(&lbl_1_bss_70A8[playerIndex], 0, sizeof lbl_1_bss_70A8[playerIndex]);
++                    memset(&lbl_1_bss_2F88[playerIndex], 0, sizeof lbl_1_bss_2F88[playerIndex]);
+@@ -3765 +3766 @@
+-    memset(playerWork, 0, 0x74U);
++    memset(playerWork, 0, sizeof *playerWork);
+@@ -3898,2 +3899,2 @@
+-    memset(lbl_1_bss_70A8, 0, 0x72C0U);
+-    memset(lbl_1_bss_2F88, 0, 0x1650U);
++    memset(lbl_1_bss_70A8, 0, sizeof lbl_1_bss_70A8);
++    memset(lbl_1_bss_2F88, 0, sizeof lbl_1_bss_2F88);
+@@ -3917,0 +3919,3 @@
++    /* Widescreen: the hills run on past the frame but the sky panel stops at
++     * the 4:3 edge; continue its own gradient sideways. */
++    mp6_widescreen_extend_color_rim(obj->mdlId[modelIndex], "sky", 2, 0.0f, 555.0f);
+@@ -4367 +4371 @@
+-void fn_1_1350C(HU3D_MODEL *modelP, f32 (*mtx)[3][4]) {
++void fn_1_1350C(HU3D_MODEL *modelP, Mtx *mtx) {
+@@ -4723,0 +4728 @@
++                        GXEnd();
+@@ -4813,0 +4819 @@
++                    GXEnd();

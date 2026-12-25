@@ -1,0 +1,187 @@
+--- a/src/REL/m662dll/main.c
++++ b/src/REL/m662dll/main.c
+@@ -25,1 +25,2 @@
+-#include "REL/m662dll/game.h"
++#include "mp6_m662_native.h"
++#include <stdio.h>
+@@ -30,4 +30,0 @@
+-extern void fn_1_1DC8(s16);
+-extern void fn_1_1DFC(void), fn_1_223C(void), fn_1_4D04(void);
+-extern s32 fn_1_A4B0(void), fn_1_A758(void), fn_1_A780(void);
+-void fn_1_1918(s16);
+@@ -35,9 +31,0 @@
+-void fn_1_130(s16, s16);
+-void fn_1_260(s16, s16);
+-void fn_1_28C(s16, s16);
+-void fn_1_2B8(s16, s16);
+-void fn_1_2E4(s16, s16);
+-void fn_1_310(s16, s16);
+-void fn_1_33C(s16, s16);
+-void fn_1_368(s16, s16);
+-void fn_1_394(s16, s16);
+@@ -481,4 +468,0 @@
+-void fn_1_1FD0(void), fn_1_234C(void);
+-void fn_1_3258(s16, s16);
+-void fn_1_4470(HU3D_MODEL *, HU3D_PARTICLE *, Mtx);
+-s16 fn_1_4270(s16, s16, Vec, Vec, f32, s16, const ParticleParameters *);
+@@ -522,1 +506,1 @@
+-inline void fn_1_1FD0(void) {
++void fn_1_1FD0(void) {
+@@ -569,1 +553,1 @@
+-inline void fn_1_234C(void)
++void fn_1_234C(void)
+@@ -671,152 +654,0 @@
+-/* Debug input entry point: selects a model within the supplied range, edits it, and can print the
+- * range's transforms. */
+-void fn_1_2FC0(s16 padPort, s16 lower, s16 upper)
+-{
+-    s16 index;
+-
+-    if (lbl_802BFFEC[padPort] > 50) {
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_X) {
+-            lbl_1_bss_210.selectionValue++;
+-        }
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_Y) {
+-            lbl_1_bss_210.selectionValue--;
+-        }
+-    }
+-
+-    if (lbl_1_bss_210.selectionValue < lower) {
+-        lbl_1_bss_210.selectionValue = upper;
+-    }
+-    if (lbl_1_bss_210.selectionValue > upper) {
+-        lbl_1_bss_210.selectionValue = lower;
+-    }
+-
+-    fn_1_3258(padPort, lbl_1_bss_210.selectionValue);
+-
+-    if ((lbl_802C0008[padPort] & PAD_BUTTON_X) && (lbl_802C0008[padPort] & PAD_BUTTON_Y)) {
+-        for (index = lower; index <= upper; index++) {
+-            if (index >= 0 && index <= 1) {
+-                printf("OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f\n", index,
+-                       lbl_1_bss_2F4[index].position.x,
+-                       lbl_1_bss_2F4[index].position.y,
+-                       lbl_1_bss_2F4[index].position.z,
+-                       lbl_1_bss_2F4[index].rotation.y);
+-            } else {
+-                /* The debug call passes the model index as an extra argument. */
+-                printf("{{%.1ff,%.1ff,%.1ff},{0.0f,%.1ff,0.0f}},\n", index,
+-                       lbl_1_bss_4B4[index].position.x,
+-                       lbl_1_bss_4B4[index].position.y,
+-                       lbl_1_bss_4B4[index].position.z,
+-                       lbl_1_bss_4B4[index].rotation.y);
+-            }
+-        }
+-    }
+-}
+-
+-/* During debug input processing, moves or rotates the selected character or scene model and prints
+- * its transform. */
+-void fn_1_3258(s16 padPort, s16 selection)
+-{
+-
+-    f32 step = 5.0f;
+-    s16 printX;
+-    s16 printY;
+-
+-    printX = 25;
+-    printY = 430;
+-
+-    if ((selection >= 0) && (selection <= 1)) {
+-
+-        if (lbl_802C0000[padPort] & PAD_BUTTON_X) {
+-            if (lbl_802BFFFC[padPort] > 10) {
+-                lbl_1_bss_2F4[selection].position.x += step;
+-            }
+-            if (lbl_802BFFFC[padPort] < -10) {
+-                lbl_1_bss_2F4[selection].position.x -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] > 10) {
+-                lbl_1_bss_2F4[selection].position.z -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] < -10) {
+-                lbl_1_bss_2F4[selection].position.z += step;
+-            }
+-            /* These independent tests overlap, cancelling the vertical step near the center. */
+-            if (lbl_802BFFF0[padPort] < 10) {
+-                lbl_1_bss_2F4[selection].position.y -= step;
+-            }
+-            if (lbl_802BFFF0[padPort] > -10) {
+-                lbl_1_bss_2F4[selection].position.y += step;
+-            }
+-        } else if (lbl_802C0008[padPort] & PAD_BUTTON_X) {
+-            if (lbl_802BFFFC[padPort] > 10) {
+-                lbl_1_bss_2F4[selection].position.x += step;
+-            }
+-            if (lbl_802BFFFC[padPort] < -10) {
+-                lbl_1_bss_2F4[selection].position.x -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] > 10) {
+-                lbl_1_bss_2F4[selection].position.z -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] < -10) {
+-                lbl_1_bss_2F4[selection].position.z += step;
+-            }
+-            if (lbl_802BFFF0[padPort] < 10) {
+-                lbl_1_bss_2F4[selection].position.y -= step;
+-            }
+-            if (lbl_802BFFF0[padPort] > -10) {
+-                lbl_1_bss_2F4[selection].position.y += step;
+-            }
+-        }
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_A) {
+-            lbl_1_bss_2F4[selection].rotation.y += 90.0f;
+-        }
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_B) {
+-            lbl_1_bss_2F4[selection].rotation.y -= 90.0f;
+-        }
+-        print8(printX, printY, 1.5f, "OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-               selection, lbl_1_bss_2F4[selection].position.x,
+-               lbl_1_bss_2F4[selection].position.y, lbl_1_bss_2F4[selection].position.z,
+-               lbl_1_bss_2F4[selection].rotation.y);
+-        return;
+-    }
+-
+-    {
+-
+-        if (lbl_802C0000[padPort] & PAD_BUTTON_X) {
+-            if (lbl_802BFFFC[padPort] > 10) {
+-                lbl_1_bss_4B4[selection].position.x += step;
+-            }
+-            if (lbl_802BFFFC[padPort] < -10) {
+-                lbl_1_bss_4B4[selection].position.x -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] > 10) {
+-                lbl_1_bss_4B4[selection].position.z -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] < -10) {
+-                lbl_1_bss_4B4[selection].position.z += step;
+-            }
+-        } else if (lbl_802C0008[padPort] & PAD_BUTTON_X) {
+-            if (lbl_802BFFFC[padPort] > 10) {
+-                lbl_1_bss_4B4[selection].position.x += step;
+-            }
+-            if (lbl_802BFFFC[padPort] < -10) {
+-                lbl_1_bss_4B4[selection].position.x -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] > 10) {
+-                lbl_1_bss_4B4[selection].position.z -= step;
+-            }
+-            if (lbl_802BFFF8[padPort] < -10) {
+-                lbl_1_bss_4B4[selection].position.z += step;
+-            }
+-        }
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_A) {
+-            lbl_1_bss_4B4[selection].rotation.y += 90.0f;
+-        }
+-        if (lbl_802C0008[padPort] & PAD_BUTTON_B) {
+-            lbl_1_bss_4B4[selection].rotation.y -= 90.0f;
+-        }
+-        print8(printX, printY, 1.5f, "    OBJ W%d X:%.1f Y:%.1f Z:%.1f ROTY:%.1f",
+-               selection, lbl_1_bss_4B4[selection].position.x,
+-               lbl_1_bss_4B4[selection].position.y, lbl_1_bss_4B4[selection].position.z,
+-               lbl_1_bss_4B4[selection].rotation.y);
+-    }
+-}
+@@ -852,1 +683,0 @@
+-        printf("ModelIntoLLight False model:%d light:%d\n", modelIndex, lightId);

@@ -3,6 +3,8 @@
 
 #include "game/window.h"
 
+/* Measure inline text directly. The legacy variadic API consumes u32 IDs. */
+void mp6_window_measure_text(const char *text, HuVec2f *size);
 void mp6_window_measure_insert_text(const char *text, s16 slot);
 /* [MP6] Quick Party: the window tells players what to press right now (a
  * board event's help panel); every tick it is up runs at normal speed when a

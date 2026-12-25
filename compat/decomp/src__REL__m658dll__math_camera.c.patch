@@ -1,0 +1,93 @@
+--- a/src/REL/m658dll/math_camera.c
++++ b/src/REL/m658dll/math_camera.c
+@@ -6,0 +7 @@
++#include "mp6_widescreen.h"
+@@ -20 +20,0 @@
+-typedef struct M658PoolNode { struct M658PoolNode *prev; struct M658PoolNode *next; } M658PoolNode;
+@@ -22 +21,0 @@
+-typedef struct M658Pool { M658PoolNode *active; M658PoolNode *free; u8 reserved08[8]; } M658Pool;
+@@ -25,6 +23,0 @@
+-typedef struct M658RegistryDescriptorView {
+-    void (*render)(void);
+-    void (*update)(void *item, s32 event);
+-    s32 itemBytes;
+-    s32 count;
+-} M658RegistryDescriptorView;
+@@ -44 +37 @@
+-extern const M658RegistryDescriptorView lbl_1_data_494[];
++extern M658RegistryDescriptor lbl_1_data_494[];
+@@ -341,0 +335,4 @@
++            if (entry->resourceId == 0x750003) {
++                /* The colored base plane ends before the animated star layers. */
++                mp6_widescreen_extend_color_rim(rootModelId, "642nightSKYa1", 2, 0, 22);
++            }
+@@ -408,3 +405 @@
+-/* fn_1_64B4 calls this to build particle models and emitter buffers. Resource reuse retains
+-* the preceding animation settings. Configuration reuse leaves this iteration's local
+-* configuration-buffer pointer uninitialized. */
++/* fn_1_64B4 calls this to build particle models and emitter buffers. */
+@@ -415,9 +410,8 @@
+-    ANIMDATA *anim;
+-    /* This zero-initialized local is never read. */
+-    void *unusedValue = NULL;
+-    s32 i;
+-    s32 j;
+-    s32 count;
+-    s32 blendMode;
+-
+-    for (i = 0;; i++) {
++    /* Flagged rows reuse resources and configurations from this list. */
++    ANIMDATA *anim = NULL;
++    M658ParticleConfig *configs = NULL;
++    s32 configCapacity = 0;
++    s32 count = 0, blendMode = 0;
++    s32 i, j;
++
++    for (i = 0; ; i++) {
+@@ -426 +419,0 @@
+-        M658ParticleConfig *configs;
+@@ -435 +428 @@
+-            anim = owner->anim = HuSprAnimRead(file);
++            anim = owner->anim = file ? HuSprAnimRead(file) : NULL;
+@@ -439,3 +432,14 @@
+-        if (!(owner->flags & M658_PARTICLE_OWNER_REUSE_CONFIG_FLAG)) {
+-            configs = HuMemDirectMallocNum(0, count * sizeof(M658ParticleConfig), 0x10000000);
+-            memset(configs, 0, count * sizeof(M658ParticleConfig));
++        /* The model builder indexes four vertices per particle with an s16. */
++        if (!anim || count <= 0 || count > 32767 / 4) {
++            owner->model = -1;
++            continue;
++        }
++        if (!(owner->flags & M658_PARTICLE_OWNER_REUSE_CONFIG_FLAG) || configCapacity < count) {
++            configs = HuMemDirectMallocNum(0, count * sizeof(*configs), 0x10000000);
++            if (!configs) {
++                configCapacity = 0;
++                owner->model = -1;
++                continue;
++            }
++            configCapacity = count;
++            memset(configs, 0, count * sizeof(*configs));
+@@ -443,0 +448,3 @@
++        if (owner->model < 0) {
++            continue;
++        }
+@@ -869 +876 @@
+-static inline void DebugValue(u32 address) { }
++static inline void DebugValue(uintptr_t address) { }
+@@ -885 +892 @@
+-    DebugValue((u32)(i = 0, material = modelData->hsf->material));
++    DebugValue((uintptr_t)(i = 0, material = modelData->hsf->material));
+@@ -893 +900 @@
+-        DebugValue((u32)(i++, material++));
++        DebugValue((uintptr_t)(i++, material++));
+@@ -909 +916 @@
+-    DebugValue((u32)(i = 0, material = modelData->hsf->material));
++    DebugValue((uintptr_t)(i = 0, material = modelData->hsf->material));
+@@ -917 +924 @@
+-        DebugValue((u32)(i++, material++));
++        DebugValue((uintptr_t)(i++, material++));
+@@ -932,2 +939,2 @@
+-    DebugValue((u32)(i = 0, material = modelData->hsf->material));
+-    for (; i < modelData->hsf->materialNum; DebugValue((u32)(i++, material++))) {
++    DebugValue((uintptr_t)(i = 0, material = modelData->hsf->material));
++    for (; i < modelData->hsf->materialNum; DebugValue((uintptr_t)(i++, material++))) {

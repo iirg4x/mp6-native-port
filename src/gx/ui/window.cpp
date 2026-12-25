@@ -8,7 +8,6 @@
 #include "aurora/rmlui.hpp"
 #include "launcher_state.hpp" /* [MP6] format_document_source */
 /* [MP6] dropped: #include "magic_enum.hpp" */
-#include "pane.hpp"
 #include "ui.hpp"
 
 #include <algorithm>
@@ -133,7 +132,6 @@ void Window::show()
     Document::show();
     mRoot->SetAttribute("open", "");
     if (mInitialOpen) {
-        // mDoAud_seStartMenu(kSoundWindowOpen); // TODO PC
         mInitialOpen = false;
     }
 }
@@ -191,7 +189,6 @@ bool Window::set_active_tab(int index)
 void Window::request_close()
 {
     if (!consume_close_request()) {
-        // mDoAud_seStartMenu(kSoundWindowClose); // TODO PC
         pop();
     }
 }
@@ -244,7 +241,6 @@ bool Window::handle_nav_command(Rml::Event &event, NavCommand cmd)
     }
     if (cmd == NavCommand::Confirm || cmd == NavCommand::Down) {
         if (!mContentComponents.empty() && mContentComponents.front()->focus()) {
-            // mDoAud_seStartMenu(kSoundItemFocus); // TODO PC
             return true;
         }
     }
@@ -262,7 +258,6 @@ bool Window::handle_content_nav(Rml::Event &event, NavCommand cmd) noexcept
 {
     if (cmd == NavCommand::Up) {
         if (focus()) {
-            // mDoAud_seStartMenu(kSoundItemFocus); // TODO PC
             return true;
         }
         return false;
@@ -281,10 +276,6 @@ bool Window::handle_content_nav(Rml::Event &event, NavCommand cmd) noexcept
         }
         for (; currentComponent > 0; --currentComponent) {
             if (mContentComponents[currentComponent - 1]->focus()) {
-                // When returning to a previous pane, deselect the item after focusing
-                if (auto *pane = dynamic_cast<Pane *>(mContentComponents[currentComponent - 1].get())) {
-                    pane->set_selected_item(-1);
-                }
                 return true;
             }
         }
@@ -307,12 +298,6 @@ bool Window::handle_content_nav(Rml::Event &event, NavCommand cmd) noexcept
         }
         else if (i >= 0 && i < mContentComponents.size()) {
             if (mContentComponents[i]->focus()) {
-                if (direction == -1) {
-                    // When returning to a previous pane, deselect the item after focusing
-                    if (auto *pane = dynamic_cast<Pane *>(mContentComponents[i].get())) {
-                        pane->set_selected_item(-1);
-                    }
-                }
                 return true;
             }
         }

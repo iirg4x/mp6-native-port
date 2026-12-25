@@ -1,0 +1,5 @@
+--- a/include/REL/m654DLL/switch_panel.h
++++ b/include/REL/m654DLL/switch_panel.h
+@@ -7 +7 @@
+-int fn_1_8AD4(std::vector<Vec> *sequence);
++int fn_1_8AD4(RelVector<Vec> *sequence);

@@ -1,0 +1,4 @@
+--- a/include/REL/m673DLL/colliding_particle.h
++++ b/include/REL/m673DLL/colliding_particle.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS

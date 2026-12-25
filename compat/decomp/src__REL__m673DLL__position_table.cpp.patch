@@ -1,0 +1,26 @@
+--- a/src/REL/m673DLL/position_table.cpp
++++ b/src/REL/m673DLL/position_table.cpp
+@@ -33 +33 @@
+-    std::vector<GameObject *> playerObjects;
++    RelVector<GameObject *> playerObjects;
+@@ -44,5 +43,0 @@
+-// A category-3 scene object provides a position after its GameObject base.
+-struct PositionSource : GameObject {
+-    Vec position;
+-};
+-
+@@ -52 +47 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -55 +50 @@
+-    PositionSource *source;
++    ScenePositionSource *source;
+@@ -60 +55 @@
+-        source = static_cast<PositionSource *>(objects[index]);
++        source = static_cast<ScenePositionSource *>(objects[index]);
+@@ -86 +81 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -101 +96 @@
+-    std::vector<GameObject *> actors;
++    RelVector<GameObject *> actors;

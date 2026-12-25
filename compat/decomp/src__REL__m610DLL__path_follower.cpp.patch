@@ -1,0 +1,16 @@
+--- a/src/REL/m610DLL/path_follower.cpp
++++ b/src/REL/m610DLL/path_follower.cpp
+@@ -5,0 +6,2 @@
++#include "REL/m610DLL/particle_emitter.h"
++#include "REL/m610DLL/rigid_box.h"
+@@ -64,0 +65 @@
++    MP6_REL_ALLOCATORS
+@@ -66 +67 @@
+-    std::queue<const Vec *> points;
++    std::queue<const Vec *, std::deque<const Vec *, RelAllocator<const Vec *>>> points;
+@@ -134,0 +136,5 @@
++/* The owning auto_ptr must destroy the complete route type. */
++PlayerPiece::~PlayerPiece()
++{
++}
++

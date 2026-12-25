@@ -1,0 +1,10 @@
+# libmain loads JNI_OnLoad and Aurora's Java surface hook. SDL then
+# resolves the entry point supplied by Mp6Activity.getMainFunction().
+{
+    global:
+        JNI_OnLoad;
+        Java_*;
+        mp6_android_main;
+    local:
+        *;
+};

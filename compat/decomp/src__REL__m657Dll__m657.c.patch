@@ -1,0 +1,29 @@
+--- a/src/REL/m657Dll/m657.c
++++ b/src/REL/m657Dll/m657.c
+@@ -12,0 +13 @@
++#include "mp6_widescreen.h"
+@@ -151,0 +153,24 @@
++    /* Widescreen, view only: the result camera runs after the players have
++     * been copied to their models. The loser of a one-winner result waits
++     * past the native 4:3 edge and later flies across; draw him at the same
++     * fraction of the wide frame as of the native one, so he stays out of
++     * the margins and crosses on the same ticks. Positions stay native. */
++    M657Camera *camera = obj->data;
++    OMOBJ *loser;
++    float point[3];
++    float offset[3];
++
++    if (lbl_1_data_0->winnerCount != 1) {
++        return;
++    }
++    loser = lbl_1_bss_30[lbl_1_data_0->losingTeam];
++    if (loser == NULL || loser->objFunc != fn_1_3B50 || loser->mdlId[0] < 0) {
++        return;
++    }
++    point[0] = loser->trans.x;
++    point[1] = loser->trans.y;
++    point[2] = loser->trans.z;
++    if (mp6_widescreen_native_stretch_offset(camera->cameraMask, point, offset)) {
++        Hu3DModelPosSet(loser->mdlId[0], point[0] + offset[0], point[1] + offset[1],
++                        point[2] + offset[2]);
++    }

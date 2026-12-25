@@ -1,0 +1,6 @@
+--- a/src/REL/m625Dll/main.c
++++ b/src/REL/m625Dll/main.c
+@@ -219,0 +220,3 @@
++
++/* mp6_m625_reset lives in src/rel_state/src__REL__m625Dll__camera.c.inc;
++ * it resets camera, stage, player, falling objects, sequence and score box. */

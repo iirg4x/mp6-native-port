@@ -15,7 +15,7 @@ class WidescreenTile(unittest.TestCase):
     def test_native_tile_links_phase_visibility_and_teardown(self):
         source = (ROOT / "src/hsf/mp6_widescreen_tile.c").read_text()
         for allocator in ("malloc", "calloc", "free"):
-            self.assertNotIn(allocator, source)
+            self.assertNotRegex(source, rf"\b{allocator}\s*\(")
 
         with tempfile.TemporaryDirectory(prefix="wide-tile-", dir=ROOT / "build") as tmp:
             exe = Path(tmp) / "widescreen_tile_selftest.exe"

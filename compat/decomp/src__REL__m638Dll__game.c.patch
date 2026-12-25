@@ -1,0 +1,40 @@
+--- a/src/REL/m638Dll/game.c
++++ b/src/REL/m638Dll/game.c
+@@ -3,0 +4,15 @@
++
++void Hu3DReflectMapSet(ANIMDATA *anim);
++#include "mp6_widescreen.h"
++
++static void mp6_m638_prompt_positions(M638SceneView *scene)
++{
++    float margin = mp6_widescreen_half_width_delta();
++    for (int i = 0; i < 5; ++i) {
++        /* Keep each team's callouts on its outside edge, not over its actors.
++         * Re-derive from native positions so resizing never accumulates. */
++        espPosSet(scene->teams[0].sprites[i], 50.0f - margin, 150.0f);
++        espPosSet(scene->teams[1].sprites[i], 526.0f + margin, 150.0f);
++    }
++}
++
+@@ -1728,0 +1744 @@
++    mp6_m638_prompt_positions(scene);
+@@ -1753,0 +1770 @@
++    mp6_m638_prompt_positions(scene);
+@@ -2047 +2064 @@
+-    if (scene->side == 0) {
++    if (scene->winner == 0) {
+@@ -2069 +2086 @@
+-        motionTime = fn_8002D4E0(team->model);
++        motionTime = fn_8002D4E0(team->course.model);
+@@ -2078 +2095 @@
+-        team->output = team->source * weight;
++        team->actor.rot.x = team->actor.blend * weight;
+@@ -2085 +2102 @@
+-            team->output = 0.0f;
++            team->actor.rot.x = 0.0f;
+@@ -2090 +2107 @@
+-        motionTime = fn_8002D4E0(team->model);
++        motionTime = fn_8002D4E0(team->course.model);
+@@ -2099 +2116 @@
+-        if (fn_8002D75C(team->model)) {
++        if (fn_8002D75C(team->course.model)) {

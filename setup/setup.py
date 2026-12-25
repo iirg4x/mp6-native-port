@@ -70,15 +70,11 @@ def parse_args(argv):
     p.add_argument("--disc", metavar="PATH",
                    help="path to your Mario Party 6 (USA) disc image (.iso/.rvz/.gcm/.ciso/...) "
                         "or an already-extracted folder. Prompted for if omitted and not already extracted.")
-    p.add_argument("--include-movies", action="store_true", default=True,
-                   help="extract files/movie/ for animated previews (enabled by default)")
     p.add_argument("--force-disc", action="store_true", help="re-extract the disc even if already done")
     p.add_argument("--decomp-url", metavar="URL", help="override the decomp git remote "
                    "(default: the fork URL, or $MP6_DECOMP_URL)")
     p.add_argument("--decomp-ref", metavar="SHA", help="override the pinned decomp commit "
                    "(default: parsed from docs/DECOMP_DEPENDENCY.md)")
-    p.add_argument("--aurora-url", metavar="URL", help="override the Aurora git remote "
-                   "(default: https://github.com/encounter/aurora.git, or $MP6_AURORA_URL)")
     p.add_argument("--build-aurora", action="store_true",
                    help="if Aurora isn't already built, attempt a from-scratch build (best-effort, "
                         "20-60+ minutes; default: print the manual recipe and stop)")
@@ -129,10 +125,8 @@ def main(argv=None):
 
         common.step(4, total_steps, "Your disc (game assets, extracted locally, never redistributed)")
         step_disc.ensure_disc(
-            decomp_dir, disc_arg=args.disc, include_movies=args.include_movies,
-            force=args.force_disc, assume_yes=args.yes,
+            decomp_dir, disc_arg=args.disc, force=args.force_disc, assume_yes=args.yes,
         )
-        step_disc.run_decomp_split(decomp_dir)
 
         if not common.IS_WINDOWS:
             if args.android:
@@ -146,7 +140,7 @@ def main(argv=None):
             return 0
 
         common.step(5, total_steps, "Aurora graphics backend (detect existing build, or build it)")
-        step_aurora.ensure_aurora(auto_build=args.build_aurora, url=args.aurora_url, assume_yes=args.yes)
+        step_aurora.ensure_aurora(auto_build=args.build_aurora)
 
         common.step(6, total_steps, "Building mp6native + assembling dist/")
         windowed = not args.headless_only

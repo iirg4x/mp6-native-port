@@ -1,0 +1,31 @@
+--- a/src/REL/optionDll/option.c
++++ b/src/REL/optionDll/option.c
+@@ -0,0 +1,3 @@
++#include "game/audio.h"
++void HuAudStreamFadeOut(s32 streamNo);
++#include "game/mic.h"
+@@ -13,0 +17,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_rt_scene.h"
+@@ -269 +274 @@
+-                    child->property = (void *)(mode++ & 3);
++                    child->property = (void *)(intptr_t)(mode++ & 3);
+@@ -320 +325 @@
+-    memberNo = (s32)process->property;
++    memberNo = (s32)(intptr_t)process->property;
+@@ -353,0 +359,11 @@
++            /* Settings tiles, record tiles, and the record trophy belong to the UI. */
++            if (i >= 7 && i <= 24) {
++                mp6_rt_scene_mark_ui(lbl_1_bss_66E[i], TRUE);
++            }
++            if (i == 0) {
++                /* Continue the cloud-frame outer edges, as in Party and Solo,
++                 * and the floor's outer ring so its back corners reach them.
++                 * The floor shares this model, so it is extended in place. */
++                mp6_widescreen_extend_pillar_edge(lbl_1_bss_66E[i], "pillar");
++                mp6_widescreen_extrude_model_border_xz(lbl_1_bss_66E[i], "yuka");
++            }
+@@ -420,0 +437,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

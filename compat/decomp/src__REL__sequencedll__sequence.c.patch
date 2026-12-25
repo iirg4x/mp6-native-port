@@ -1,0 +1,6 @@
+--- a/src/REL/sequencedll/sequence.c
++++ b/src/REL/sequencedll/sequence.c
+@@ -202,0 +203,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

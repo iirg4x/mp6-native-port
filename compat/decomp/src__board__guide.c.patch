@@ -1,0 +1,128 @@
+--- a/src/board/guide.c
++++ b/src/board/guide.c
+@@ -15,22 +15,4 @@
+-
+-MBMODELID mbObjCreate(int dataNum, const int *motFileTbl, BOOL animOffF);
+-int mbObjMotionNoCreate(int modelId, int dataNum, int motNo);
+-int mbObjMotionIDGet(int modelId, int motNo);
+-int mbObjMotionShiftIDGet(MBMODELID modelId);
+-BOOL mbObjMotionEndCheck(int modelId);
+-void mbObjMotionSet(int modelId, int motNo, u32 attr);
+-void mbObjMotionShiftSet(int modelId, int motNo, float start, float end, BOOL loopF);
+-void mbObjPosSetV(int modelId, HuVecF *pos);
+-void mbObjPosGet(int modelId, HuVecF *pos);
+-void mbObjRotSetV(int modelId, HuVecF *rot);
+-void mbObjScaleSet(int modelId, float x, float y, float z);
+-void mbObjScaleGet(int modelId, HuVecF *scale);
+-void mbObjMtxSet(int modelId, Mtx *mtx);
+-void mbObjMtxGet(MBMODELID modelId, Mtx *mtx);
+-void mbObjCameraSet(int modelId, u16 cameraBit);
+-void mbObjLayerSet(int modelId, int layer);
+-void mbObjAttrSet(int modelId, u32 attr);
+-void mbObjDispSet(int modelId, BOOL dispF);
+-void mbObjKill(int modelId);
+-void mbObjHookSet(int modelId, char *objName, int hookMdlId);
+-MBOBJMODEL *mbObjGet(MBMODELID modelId);
++#include "mp6_rt_scene.h"
++
++#include "game/board/object.h"
++
+@@ -140,4 +122,4 @@
+-    u8 motEnable[25];
+-
+-    for (i = 0; i < sizeof(motEnable); i++) {
+-        motEnable[i] = 0;
++    u8 motEnable[sizeof(guideSunMotTbl) / sizeof(guideSunMotTbl[0])] = { 0 };
++
++    if ((unsigned)guideNo >= sizeof(guideMotTbl) / sizeof(guideMotTbl[0])) {
++        return NULL;
+@@ -149,2 +131,4 @@
+-        for (motionEntry = motTbl; *motionEntry >= 0; ) {
+-            motEnable[*motionEntry++] = 1;
++        for (motionEntry = motTbl; *motionEntry >= 0; motionEntry++) {
++            if ((unsigned)*motionEntry < sizeof(motEnable)) {
++                motEnable[*motionEntry] = 1;
++            }
+@@ -153,0 +138,3 @@
++    if (!obj) {
++        return NULL;
++    }
+@@ -167 +154,5 @@
+-    modelId = (int)mbObjCreate(guideMdlFileTbl[guideNo], 0, 1);
++    modelId = mbObjCreate(guideMdlFileTbl[guideNo], NULL, TRUE);
++    if (modelId == MB_MODEL_NONE) {
++        omDelObjEx(fn_8000DD9C(), obj);
++        return NULL;
++    }
+@@ -171 +162,3 @@
+-        mbObjHookSet(modelId, "itemhook_R", obj->mdlId[1]);
++        if (obj->mdlId[1] != MB_MODEL_NONE) {
++            mbObjHookSet(modelId, "itemhook_R", obj->mdlId[1]);
++        }
+@@ -178 +171,3 @@
+-                fn_8002DC74(motId, 1);
++                if (motId >= 0) {
++                    fn_8002DC74(motId, 1);
++                }
+@@ -186,0 +182 @@
++        mp6_rt_scene_mark_ui(mbObjGet(modelId)->modelId, TRUE);
+@@ -241,0 +238,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -252,0 +252,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -267,0 +270,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -279,0 +285,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -293,0 +302,3 @@
++    if (!obj) {
++        return 0;
++    }
+@@ -304,0 +316,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -309,0 +324 @@
++        mp6_rt_scene_mark_ui(mbObjGet(modelId)->modelId, screenF);
+@@ -326,0 +342,3 @@
++    if (!obj) {
++        return TRUE;
++    }
+@@ -334,0 +353,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -341,0 +363,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -357,2 +381,11 @@
+-    GUIDE_WORK *guideWork = (GUIDE_WORK *)&obj->work[0];
+-    MBMODELID modelId = obj->mdlId[0];
++    GUIDE_WORK *guideWork;
++    MBMODELID modelId;
++    if (!obj) {
++        return;
++    }
++    guideWork = (GUIDE_WORK *)&obj->work[0];
++    modelId = obj->mdlId[0];
++    if (mbObjMotionIDGet(modelId, motNo) < 0) {
++        guideWork->motionF = 0;
++        return;
++    }
+@@ -369,0 +403,3 @@
++    if (!obj) {
++        return;
++    }
+@@ -377,0 +414,3 @@
++    if (!obj) {
++        return TRUE;
++    }

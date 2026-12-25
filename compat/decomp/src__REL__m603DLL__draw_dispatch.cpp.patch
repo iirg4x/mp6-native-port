@@ -1,0 +1,48 @@
+--- a/src/REL/m603DLL/draw_dispatch.cpp
++++ b/src/REL/m603DLL/draw_dispatch.cpp
+@@ -6,0 +7 @@
++#include "mp6_widescreen.h"
+@@ -17,0 +19,2 @@
++public:
++    MP6_REL_ALLOCATORS
+@@ -55,2 +58,2 @@
+-ListRoot<FadeWork> lbl_1_bss_70;
+-ListRoot<ModelDrawOwner> lbl_1_bss_84;
++MP6_REL_OBJECT(ListRoot<FadeWork>, lbl_1_bss_70);
++MP6_REL_OBJECT(ListRoot<ModelDrawOwner>, lbl_1_bss_84);
+@@ -125 +128,2 @@
+-    PSMTXIdentity(identity);
++    /* PC: these are drawn in view space to fill the pane, as wide as its camera. */
++    PSMTXScale(identity, mp6_widescreen_camera_view_scale(this->context), 1.0f, 1.0f);
+@@ -151,0 +156 @@
++    GXEnd();
+@@ -159,0 +165 @@
++    GXEnd();
+@@ -167,0 +174 @@
++    GXEnd();
+@@ -175,0 +183 @@
++    GXEnd();
+@@ -185 +193,2 @@
+-    PSMTXIdentity(identity);
++    /* PC: these are drawn in view space to fill the pane, as wide as its camera. */
++    PSMTXScale(identity, mp6_widescreen_camera_view_scale(this->context), 1.0f, 1.0f);
+@@ -205,0 +215 @@
++    GXEnd();
+@@ -274 +284,2 @@
+-    PSMTXIdentity(positionMatrix);
++    /* PC: these are drawn in view space to fill the pane, as wide as its camera. */
++    PSMTXScale(positionMatrix, mp6_widescreen_camera_view_scale(this->cameraIndex), 1.0f, 1.0f);
+@@ -282 +293,4 @@
+-    static Vec frameVertices[16] = {
++    /* PC: an automatic array; its inputs are the constants above, so this
++     * equals the static the original initialises on first use, without
++     * state that would outlive an overlay visit. */
++    Vec frameVertices[16] = {
+@@ -310,0 +325 @@
++    GXEnd();
+@@ -320,2 +335,3 @@
+-    }
+-}
++        GXEnd();
++    }
++}

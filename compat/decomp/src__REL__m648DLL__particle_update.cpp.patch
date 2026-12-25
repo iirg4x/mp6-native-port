@@ -1,0 +1,43 @@
+--- a/src/REL/m648DLL/particle_update.cpp
++++ b/src/REL/m648DLL/particle_update.cpp
+@@ -52,2 +52,2 @@
+-extern ListRoot<WhiteParticles> lbl_1_bss_5AC;
+-extern ListRoot<ColorParticles> lbl_1_bss_5C0;
++extern ListRoot<WhiteParticles> &lbl_1_bss_5AC;
++extern ListRoot<ColorParticles> &lbl_1_bss_5C0;
+@@ -59,5 +59,5 @@
+-Vec lbl_1_bss_288[0x21];
+-}
+-
+-extern "C" {
+-Vec lbl_1_bss_414[0x21];
++Vec lbl_1_bss_288[0x21] = {};
++}
++
++extern "C" {
++Vec lbl_1_bss_414[0x21] = {};
+@@ -134 +134 @@
+-extern ListRoot<PositionedModelOwner> lbl_1_bss_5D4;
++extern ListRoot<PositionedModelOwner> &lbl_1_bss_5D4;
+@@ -295 +295 @@
+-    DCStoreRangeNoSync(owner->data, owner->maxCnt * 0x48);
++    DCStoreRangeNoSync(owner->data, owner->maxCnt * sizeof(*owner->data));
+@@ -397 +397 @@
+-    DCStoreRangeNoSync(owner->data, owner->maxCnt * 0x48);
++    DCStoreRangeNoSync(owner->data, owner->maxCnt * sizeof(*owner->data));
+@@ -483,7 +483,8 @@
+-}
+-
+-extern "C" {
+-ListRoot<WhiteParticles> lbl_1_bss_5AC;
+-ListRoot<ColorParticles> lbl_1_bss_5C0;
+-}
+-ListRoot<PositionedModelOwner> lbl_1_bss_5D4;
++    GXEnd();
++}
++
++extern "C" {
++MP6_REL_OBJECT(ListRoot<WhiteParticles>, lbl_1_bss_5AC);
++MP6_REL_OBJECT(ListRoot<ColorParticles>, lbl_1_bss_5C0);
++}
++MP6_REL_OBJECT(ListRoot<PositionedModelOwner>, lbl_1_bss_5D4);

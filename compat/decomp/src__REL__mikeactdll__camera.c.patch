@@ -1,0 +1,5 @@
+--- a/src/REL/mikeactdll/camera.c
++++ b/src/REL/mikeactdll/camera.c
+@@ -144 +144 @@
+-        if ((u32)lbl_1_bss_F0->owner != 0) {
++        if (lbl_1_bss_F0->owner != 0) {

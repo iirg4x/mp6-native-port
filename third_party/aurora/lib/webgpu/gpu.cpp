@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include <aurora/draw_count.hpp>
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #define WIN32_LEAN_AND_MEAN 1
 #ifndef NOMINMAX
@@ -6,6 +7,8 @@
 #endif
 #include <windows.h>
 #include <dxgi1_6.h>
+#include <SDL3/SDL_properties.h>
+#include <SDL3/SDL_video.h>
 #include <wrl/client.h>
 #endif
 #ifdef __EMSCRIPTEN__
@@ -15,6 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <thread>
+#include <mutex>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -30,9 +36,12 @@
 
 #include "../gfx/common.hpp"
 #include "../gfx/render_worker.hpp"
+#include "../gfx/upscale.hpp"
+#include "../gfx/raytracing.hpp"
 #include "../internal.hpp"
 #include "../window.hpp"
 #include "gpu_prof.hpp"
+#include "post.hpp"
 
 #ifdef WEBGPU_DAWN
 #include "../dawn/BackendBinding.hpp"
@@ -67,6 +76,7 @@ TextureWithSampler g_depthBuffer;
 static wgpu::BindGroupLayout g_CopyBindGroupLayout;
 wgpu::RenderPipeline g_CopyPipeline;
 wgpu::RenderPipeline g_CopyPremultipliedAlphaPipeline;
+wgpu::RenderPipeline g_CopyWindowUiPipeline;
 wgpu::BindGroup g_CopyBindGroup;
 static AuroraSampler g_Resampler = SAMPLER_BILINEAR;
 // Anti-Aliasing P2 (aurora-patches/0017): live post-process AA mode fed into
@@ -82,8 +92,43 @@ static AuroraSampler g_Resampler = SAMPLER_BILINEAR;
 static std::atomic<AuroraPostAA> g_PostAa{AURORA_POST_AA_NONE};
 static wgpu::BindGroupLayout g_ResampleBindGroupLayout;
 static wgpu::RenderPipeline g_ResamplePipeline;
+// Keys 0..5 specialize a pair of modes. Key 6 uses texel loads for 1:1 FXAA.
+static std::array<wgpu::RenderPipeline, 7> g_ResamplePipelineByMode;
+static wgpu::ShaderModule g_ResampleModule;
+static wgpu::PipelineLayout g_ResamplePipelineLayout;
+static uint32_t g_lastResampleModes = 255;
 static wgpu::Buffer g_ResampleUniformBuffer;
+// [MP6] MP6_FXAA_FLAT_SKIP_AB=1 (pixel check): a frame capture is composed a
+// second time with the FXAA shortcut flipped, through its own uniform buffer.
+static wgpu::Buffer g_ResampleUniformBufferAb;
+static int g_resampleAb = 0; // 1: FXAA shortcut flipped, 2: bloom off (capture twins)
 static TextureWithSampler g_resampledFrameBuffer;
+// [MP6] Upscaler output presented instead of the EFB (render worker only).
+static const TextureWithSampler* g_presentOverride = nullptr;
+static bool g_presentRcas = false;
+#ifndef AURORA_PLAYER_BUILD
+static TextureWithSampler g_debugPresentSnapshot;
+static bool g_debugPresentSnapshotValid = false;
+#endif
+// [MP6] This frame's bloom image (post.cpp), null when bloom is off.
+static const wgpu::TextureView* g_presentBloom = nullptr;
+// [MP6] HDR output (see apply_hdr). g_hdrActive: the swapchain is
+// RGBA16Float (main thread; changes only while the GPU is idle).
+static std::atomic<bool> g_hdrWanted{false};
+static std::atomic<bool> g_hdrDisplay{false};
+static std::atomic<float> g_hdrPaperNits{80.f};
+static std::atomic<float> g_hdrPeakNits{80.f};
+static TextureWithSampler g_hdrCompose;
+static wgpu::BindGroupLayout g_hdrLayout;
+static wgpu::RenderPipeline g_hdrPipeline;
+static wgpu::Buffer g_hdrUniform;
+constexpr wgpu::TextureFormat HdrSurfaceFormat = wgpu::TextureFormat::RGBA16Float;
+static bool g_hdrActive = false;
+bool g_sharedHandleInterop = false;
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+static bool g_haveAdapterLuid = false;
+static LUID g_adapterLuid{};
+#endif
 
 static wgpu::Adapter g_adapter;
 wgpu::Instance g_instance;
@@ -133,7 +178,7 @@ static uint32_t g_maxTextureDimension2D = 0;
 
 namespace {
 
-#ifndef __EMSCRIPTEN__ // Dawn-native logging hook; the browser logs to the console itself
+#if !defined(__EMSCRIPTEN__) && !defined(AURORA_PLAYER_BUILD)
 AuroraLogLevel wgpu_log_level(wgpu::LoggingType type) {
   switch (type) {
   case wgpu::LoggingType::Verbose:
@@ -167,7 +212,17 @@ struct ResampleUniformBlock {
   // intermediate texture, the letterbox offset when drawn into the surface.
   float frameLeft = 0.f;
   float frameTop = 0.f;
+  // [MP6] FSR 1 RCAS strength (linear; 1 = maximum), used by post_aa_mode 2.
+  float rcasSharpness = 0.f;
+  // [MP6] Bloom (post.cpp): how much of the bloom image to add; 0 = off, and
+  // then the picture is exactly what it was without bloom.
+  float bloomStrength = 0.f;
+  // [MP6] 1 = FXAA returns the centre texel where its blend direction is
+  // exactly zero (fxaa_flat_skip below); 0 = always run the full filter.
+  float fxaaFlatSkip = 0.f;
+  float pad[3]{};
 };
+static_assert(sizeof(ResampleUniformBlock) == 48);
 static ResampleUniformBlock g_lastResampleUniform;
 static bool g_hasResampleUniform = false;
 
@@ -178,6 +233,12 @@ struct Uniforms {
     frame_height: f32,
     post_aa_mode: u32,
     frame_origin: vec2<f32>,
+    rcas_sharpness: f32,
+    bloom_strength: f32,
+    fxaa_flat_skip: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 };
 
 struct VertexOutput {
@@ -188,6 +249,22 @@ struct VertexOutput {
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var s: sampler;
 @group(0) @binding(2) var t: texture_2d<f32>;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+
+// [MP6] 255: read the two modes from the uniforms. A pipeline made for one
+// pair of modes sets post_aa_mode * 2 + sampler_mode here instead, and the
+// paths it never takes (the area sampler's 16x16 loop, FXAA, RCAS) leave
+// the shader: same arithmetic, fewer registers on tile GPUs.
+override present_modes: u32 = 255u;
+fn aa_mode() -> u32 {
+    if (present_modes == 255u) { return uniforms.post_aa_mode; }
+    if (present_modes == 6u) { return 1u; }
+    return present_modes / 2u;
+}
+fn area_sampler() -> bool {
+    if (present_modes == 255u) { return uniforms.sampler_mode == 1u; }
+    return present_modes % 2u == 1u;
+}
 
 var<private> pos: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
     vec2(-1.0, 1.0),
@@ -273,13 +350,23 @@ fn fxaa_luma(rgb: vec3<f32>) -> f32 {
     return dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-fn apply_fxaa(uv: vec2<f32>) -> vec3<f32> {
+// Mode 6 is native-resolution FXAA. The four neighbours and the centre
+// land on texel centres, so fetch them without filtering. The later taps
+// follow the edge at fractional offsets and always keep bilinear filtering.
+fn fxaa_corner(uv: vec2f, rcp: vec2f, pixel: vec2i, offset: vec2i) -> vec3f {
+    if (present_modes == 6u) {
+        return sample_by_pixel(pixel + offset).rgb;
+    }
+    return textureSampleLevel(t, s, uv + vec2f(offset) * rcp, 0.0).rgb;
+}
+
+fn apply_fxaa(uv: vec2<f32>, pixel: vec2i) -> vec3<f32> {
     let rcp = vec2<f32>(1.0, 1.0) / max(vec2<f32>(textureDimensions(t)), vec2<f32>(1.0, 1.0));
-    let rgb_nw = textureSampleLevel(t, s, uv + vec2<f32>(-1.0, -1.0) * rcp, 0.0).rgb;
-    let rgb_ne = textureSampleLevel(t, s, uv + vec2<f32>(1.0, -1.0) * rcp, 0.0).rgb;
-    let rgb_sw = textureSampleLevel(t, s, uv + vec2<f32>(-1.0, 1.0) * rcp, 0.0).rgb;
-    let rgb_se = textureSampleLevel(t, s, uv + vec2<f32>(1.0, 1.0) * rcp, 0.0).rgb;
-    let rgb_m = textureSampleLevel(t, s, uv, 0.0).rgb;
+    let rgb_nw = fxaa_corner(uv, rcp, pixel, vec2i(-1, -1));
+    let rgb_ne = fxaa_corner(uv, rcp, pixel, vec2i(1, -1));
+    let rgb_sw = fxaa_corner(uv, rcp, pixel, vec2i(-1, 1));
+    let rgb_se = fxaa_corner(uv, rcp, pixel, vec2i(1, 1));
+    let rgb_m = fxaa_corner(uv, rcp, pixel, vec2i(0));
     let luma_nw = fxaa_luma(rgb_nw);
     let luma_ne = fxaa_luma(rgb_ne);
     let luma_sw = fxaa_luma(rgb_sw);
@@ -291,6 +378,14 @@ fn apply_fxaa(uv: vec2<f32>) -> vec3<f32> {
     var dir: vec2<f32>;
     dir.x = -((luma_nw + luma_ne) - (luma_sw + luma_se));
     dir.y = ((luma_nw + luma_sw) - (luma_ne + luma_se));
+    // [MP6] A zero direction (flat or symmetric surroundings) puts all four
+    // taps below at uv itself: rgb_a = 0.5 * (m + m) and rgb_b =
+    // 0.5 * m + 0.25 * (m + m) are both exactly rgb_m, whichever is returned.
+    // So the centre texel is the filter's own result, bit for bit, without
+    // the four dependent taps (most of a frame's pixels on smooth content).
+    if (uniforms.fxaa_flat_skip > 0.5 && dir.x == 0.0 && dir.y == 0.0) {
+        return rgb_m;
+    }
     let dir_reduce = max((luma_nw + luma_ne + luma_sw + luma_se) * 0.03125, 0.0078125);
     let rcp_dir_min = 1.0 / (min(abs(dir.x), abs(dir.y)) + dir_reduce);
     dir = clamp(dir * rcp_dir_min, vec2<f32>(-8.0, -8.0), vec2<f32>(8.0, 8.0)) * rcp;
@@ -310,6 +405,62 @@ fn apply_fxaa(uv: vec2<f32>) -> vec3<f32> {
 
 // END FXAA REGION
 
+// BEGIN RCAS REGION
+//
+// [MP6] Robust contrast-adaptive sharpening, the second pass of AMD FidelityFX
+// Super Resolution 1 (ffx_fsr1.h, Copyright (c) 2021 Advanced Micro Devices,
+// Inc., MIT licence: see licenses/upscalers/AMD-FSR-LICENSE.md). Runs 1:1 on
+// the EASU-upscaled image. 32-bit path, without the optional denoise.
+
+fn rcas_load(p: vec2<i32>) -> vec3<f32> {
+    return sample_by_pixel(p).rgb;
+}
+
+fn apply_rcas(pixel: vec2<i32>) -> vec3<f32> {
+    //    b
+    //  d e f
+    //    h
+    let b = rcas_load(pixel + vec2<i32>(0, -1));
+    let d = rcas_load(pixel + vec2<i32>(-1, 0));
+    let e = rcas_load(pixel);
+    let f = rcas_load(pixel + vec2<i32>(1, 0));
+    let h = rcas_load(pixel + vec2<i32>(0, 1));
+    let mn4 = min(min(b, d), min(f, h));
+    let mx4 = max(max(b, d), max(f, h));
+    // Limiters: how far the lobe may push e before it leaves the ring's range.
+    let hit_min = min(mn4, e) / max(4.0 * mx4, vec3<f32>(1.0 / 65536.0));
+    let hit_max = (vec3<f32>(1.0) - max(mx4, e)) / min(4.0 * mn4 - vec3<f32>(4.0), vec3<f32>(-1.0 / 65536.0));
+    let lobe3 = max(-hit_min, hit_max);
+    let limit = 0.25 - 1.0 / 16.0;
+    let lobe = max(-limit, min(max(lobe3.r, max(lobe3.g, lobe3.b)), 0.0)) * uniforms.rcas_sharpness;
+    return (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
+}
+
+// END RCAS REGION
+
+// [MP6] Bloom and highlight roll-off. The game's picture is display-ready
+// (sRGB-encoded, 0-1), so this is not a scene tone mapper: everything below
+// the knee keeps its original value, and only what bloom pushes towards and
+// past white is compressed back under it, by the brightest channel so hues
+// do not shift.
+fn rolloff(m: f32) -> f32 {
+    let knee = 0.8;
+    if (m <= knee) {
+        return m;
+    }
+    let span = 1.0 - knee;
+    return knee + span * (1.0 - exp(-(m - knee) / span));
+}
+
+fn finish(rgb: vec3<f32>, uv: vec2<f32>) -> vec4<f32> {
+    if (uniforms.bloom_strength <= 0.0) {
+        return vec4<f32>(rgb, 1.0);
+    }
+    let c = rgb + textureSampleLevel(bloom_tex, s, uv, 0.0).rgb * uniforms.bloom_strength;
+    let m = max(c.r, max(c.g, c.b));
+    return vec4<f32>(c * (rolloff(m) / max(m, 1e-5)), 1.0);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The pixel center's place in the viewport, from the fragment position
@@ -317,14 +468,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // viewport starts at the target's corner or at a letterbox offset.
     let uv = (in.position.xy - uniforms.frame_origin) /
              max(vec2<f32>(uniforms.frame_width, uniforms.frame_height), vec2<f32>(1.0, 1.0));
-    if (uniforms.post_aa_mode == 1u) {
-        return vec4<f32>(apply_fxaa(uv), 1.0);
+    if (aa_mode() == 1u) {
+        return finish(apply_fxaa(uv, vec2i(in.position.xy - uniforms.frame_origin)), uv);
+    }
+    if (aa_mode() == 2u) {
+        return finish(apply_rcas(vec2<i32>(floor(in.position.xy - uniforms.frame_origin))), uv);
     }
     var color = textureSample(t, s, uv);
-    if (uniforms.sampler_mode == 1u) {
+    if (area_sampler()) {
         color = sample_area(in.position);
     }
-    return vec4(color.rgb, 1.0);
+    return finish(color.rgb, uv);
 }
 )"sv;
 
@@ -653,6 +807,14 @@ fn fs_opaque(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
     return textureSample(efb_texture, efb_sampler, in.uv);
 }
+
+// A full-window UI texture is already at the exact output resolution.
+// Load only this frame's corresponding pixel, independent of the game's
+// viewport, reconstruction filter, scene motion and resampling settings.
+@fragment
+fn fs_window_ui(in: VertexOutput) -> @location(0) vec4<f32> {
+    return textureLoad(efb_texture, vec2i(in.pos.xy), 0);
+}
 )""";
   const wgpu::ShaderModuleDescriptor moduleDescriptor{
       .nextInChain = &sourceDescriptor,
@@ -741,6 +903,8 @@ fn fs_premultiplied_alpha(in: VertexOutput) -> @location(0) vec4<f32> {
   };
   g_CopyPremultipliedAlphaPipeline =
       make_copy_pipeline("XFB Premultiplied Alpha Copy Pipeline", "fs_premultiplied_alpha", &premultipliedAlphaBlend);
+  g_CopyWindowUiPipeline =
+      make_copy_pipeline("Native window UI", "fs_window_ui", &premultipliedAlphaBlend);
 }
 
 void create_resample_pipeline() {
@@ -787,6 +951,15 @@ void create_resample_pipeline() {
                   .viewDimension = wgpu::TextureViewDimension::e2D,
               },
       },
+      wgpu::BindGroupLayoutEntry{
+          .binding = 3,
+          .visibility = wgpu::ShaderStage::Fragment,
+          .texture =
+              wgpu::TextureBindingLayout{
+                  .sampleType = wgpu::TextureSampleType::Float,
+                  .viewDimension = wgpu::TextureViewDimension::e2D,
+              },
+      },
   };
   const wgpu::BindGroupLayoutDescriptor bindGroupLayoutDescriptor{
       .entryCount = bindGroupLayoutEntries.size(),
@@ -818,6 +991,9 @@ void create_resample_pipeline() {
       .fragment = &fragmentState,
   };
   g_ResamplePipeline = g_device.CreateRenderPipeline(&pipelineDescriptor);
+  g_ResampleModule = module;
+  g_ResamplePipelineLayout = pipelineLayout;
+  g_ResamplePipelineByMode = {};
 
   const wgpu::BufferDescriptor uniformBufferDescriptor{
       .label = "Present Resample Uniform Buffer",
@@ -849,25 +1025,138 @@ wgpu::BindGroup create_copy_bind_group(const TextureWithSampler& source) {
 
 // intoSurface: drawn straight into the surface at the viewport's offset,
 // rather than into an intermediate texture of the viewport's size.
+// [MP6] What the present pass reads: an upscaler's output when one ran.
+static const TextureWithSampler& present_input() noexcept {
+  return g_presentOverride != nullptr ? *g_presentOverride : present_source();
+}
+
+void set_present_override(const TextureWithSampler* image, bool rcas) noexcept {
+  g_presentOverride = image;
+  g_presentRcas = image != nullptr && rcas;
+}
+
+#ifndef AURORA_PLAYER_BUILD
+void capture_debug_present_source(const wgpu::CommandEncoder& encoder) {
+  static const bool enabled = [] {
+    const char* dump = std::getenv("MP6_FRAME_DUMP");
+    const char* presented = std::getenv("MP6_FRAME_DUMP_PRESENTED");
+    return dump && *dump && presented && std::string_view(presented) == "1";
+  }();
+  if (!enabled) return;
+
+  g_debugPresentSnapshotValid = false;
+  if (!g_presentOverride) return;
+  const auto& source = *g_presentOverride;
+  if (static_cast<wgpu::TextureUsage>(source.texture.GetUsage() & wgpu::TextureUsage::CopySrc) ==
+      wgpu::TextureUsage::None) {
+    static const bool warned = [] {
+      Log.warn("Frame dump: upscaler output cannot be copied. Capturing the GX framebuffer.");
+      return true;
+    }();
+    (void)warned;
+    return;
+  }
+
+  // Temporal output is shared with the upscaler and ends access after this
+  // submit. Keep an independent copy for readback after end_frame.
+  auto& snapshot = g_debugPresentSnapshot;
+  if (!snapshot.texture || snapshot.size.width != source.size.width ||
+      snapshot.size.height != source.size.height || snapshot.format != source.format) {
+    const wgpu::TextureDescriptor desc{
+        .label = "Post-upscale frame dump",
+        .usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc,
+        .dimension = wgpu::TextureDimension::e2D,
+        .size = source.size,
+        .format = source.format,
+    };
+    snapshot = {.texture = g_device.CreateTexture(&desc), .size = desc.size, .format = desc.format};
+    Log.info("Frame dump: capturing upscaler output ({}x{})", desc.size.width, desc.size.height);
+  }
+  const wgpu::TexelCopyTextureInfo src{.texture = source.texture};
+  const wgpu::TexelCopyTextureInfo dst{.texture = snapshot.texture};
+  encoder.CopyTextureToTexture(&src, &dst, &source.size);
+  g_debugPresentSnapshotValid = true;
+}
+
+const TextureWithSampler& debug_present_source() noexcept {
+  return g_debugPresentSnapshotValid ? g_debugPresentSnapshot : present_source();
+}
+#endif
+
+void prepare_present_post(const wgpu::CommandEncoder& encoder) {
+  g_presentBloom = post::bloom(encoder, present_input());
+}
+
+void end_present_post() noexcept { g_presentBloom = nullptr; }
+
+// [MP6] MP6_FXAA_FLAT_SKIP=0 turns the exact zero-direction FXAA shortcut off
+// (A/B lever; the picture is the same either way).
+static bool fxaa_flat_skip_enabled() noexcept {
+  static const bool enabled = [] {
+    const char* env = std::getenv("MP6_FXAA_FLAT_SKIP");
+    return env == nullptr || env[0] != '0';
+  }();
+  return enabled;
+}
+
 static wgpu::BindGroup resample_present_bind_group(const Viewport& viewport, bool intoSurface) {
-  const auto& source = present_source();
+  const auto& source = present_input();
   const uint32_t width = viewport_extent(viewport.width);
   const uint32_t height = viewport_extent(viewport.height);
 
+  // An upscaler's output is already the viewport's size: no resampling, no
+  // FXAA (the selector keeps them exclusive), only FSR 1's sharpening.
   const ResampleUniformBlock uniform{
-      .samplerMode = sampler_mode(g_Resampler),
+      .samplerMode = g_presentOverride != nullptr ? 0u : sampler_mode(g_Resampler),
       .frameWidth = static_cast<float>(width),
       .frameHeight = static_cast<float>(height),
-      .postAaMode = post_aa_mode(g_PostAa.load(std::memory_order_relaxed)),
+      .postAaMode = g_presentRcas ? 2u
+                    : g_presentOverride != nullptr ? 0u
+                                                   : post_aa_mode(g_PostAa.load(std::memory_order_relaxed)),
       .frameLeft = intoSurface ? viewport.left : 0.f,
       .frameTop = intoSurface ? viewport.top : 0.f,
+      // 0.2 stops below maximum: AMD's recommended default.
+      .rcasSharpness = 0.87055056f,
+      .bloomStrength = g_presentBloom != nullptr ? post::bloom_strength() : 0.f,
+      .fxaaFlatSkip = fxaa_flat_skip_enabled() ? 1.f : 0.f,
   };
+  g_lastResampleModes = uniform.postAaMode <= 2 && uniform.samplerMode <= 1 ? uniform.postAaMode * 2 + uniform.samplerMode : 255;
+  // NVIDIA D3D12 benefits from unfiltered loads at 1:1. Intel's filtered
+  // path is faster. Keep fractional viewports and scaled inputs on it too.
+  if (uniform.postAaMode == 1 && g_backendType == wgpu::BackendType::D3D12 &&
+      g_adapterInfo.vendorID == 0x10de &&
+      (source.format == wgpu::TextureFormat::BGRA8Unorm || source.format == wgpu::TextureFormat::RGBA8Unorm) &&
+      viewport.width == float(source.size.width) && viewport.height == float(source.size.height) &&
+      width <= 4096 && height <= 4096 && uniform.frameLeft == std::floor(uniform.frameLeft) &&
+      uniform.frameTop == std::floor(uniform.frameTop)) {
+    g_lastResampleModes = 6;
+  }
   ASSERT(gfx::render_worker::is_worker_thread(), "Present resample queue write must run on the render worker");
-  if (!g_hasResampleUniform || uniform.samplerMode != g_lastResampleUniform.samplerMode ||
+  wgpu::Buffer uniformBuffer = g_ResampleUniformBuffer;
+  if (g_resampleAb) {
+    if (!g_ResampleUniformBufferAb) {
+      const wgpu::BufferDescriptor desc{
+          .label = "Present Resample Uniform Buffer (A/B)",
+          .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::Uniform,
+          .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
+      };
+      g_ResampleUniformBufferAb = g_device.CreateBuffer(&desc);
+    }
+    ResampleUniformBlock flipped = uniform;
+    if (g_resampleAb == 2) {
+      flipped.bloomStrength = 0.f;
+    } else {
+      flipped.fxaaFlatSkip = uniform.fxaaFlatSkip > 0.5f ? 0.f : 1.f;
+    }
+    g_queue.WriteBuffer(g_ResampleUniformBufferAb, 0, &flipped, sizeof(flipped));
+    uniformBuffer = g_ResampleUniformBufferAb;
+  } else if (!g_hasResampleUniform || uniform.samplerMode != g_lastResampleUniform.samplerMode ||
       uniform.frameWidth != g_lastResampleUniform.frameWidth ||
       uniform.frameHeight != g_lastResampleUniform.frameHeight ||
       uniform.postAaMode != g_lastResampleUniform.postAaMode || uniform.frameLeft != g_lastResampleUniform.frameLeft ||
-      uniform.frameTop != g_lastResampleUniform.frameTop) {
+      uniform.frameTop != g_lastResampleUniform.frameTop ||
+      uniform.bloomStrength != g_lastResampleUniform.bloomStrength ||
+      uniform.fxaaFlatSkip != g_lastResampleUniform.fxaaFlatSkip) {
     g_queue.WriteBuffer(g_ResampleUniformBuffer, 0, &uniform, sizeof(uniform));
     g_lastResampleUniform = uniform;
     g_hasResampleUniform = true;
@@ -876,7 +1165,7 @@ static wgpu::BindGroup resample_present_bind_group(const Viewport& viewport, boo
   const std::array bindGroupEntries{
       wgpu::BindGroupEntry{
           .binding = 0,
-          .buffer = g_ResampleUniformBuffer,
+          .buffer = uniformBuffer,
           .size = AURORA_ALIGN(sizeof(ResampleUniformBlock), 16),
       },
       wgpu::BindGroupEntry{
@@ -887,6 +1176,10 @@ static wgpu::BindGroup resample_present_bind_group(const Viewport& viewport, boo
           .binding = 2,
           .textureView = source.view,
       },
+      wgpu::BindGroupEntry{
+          .binding = 3,
+          .textureView = g_presentBloom != nullptr ? *g_presentBloom : post::black_view(),
+      },
   };
   const wgpu::BindGroupDescriptor bindGroupDescriptor{
       .layout = g_ResampleBindGroupLayout,
@@ -895,6 +1188,9 @@ static wgpu::BindGroup resample_present_bind_group(const Viewport& viewport, boo
   };
   return gfx::cached_bind_group(bindGroupDescriptor);
 }
+
+void set_present_flat_skip_ab(bool flipped) noexcept { g_resampleAb = flipped ? 1 : 0; }
+void set_present_bloom_off_twin(bool off) noexcept { g_resampleAb = off ? 2 : 0; }
 
 bool can_resample_present_direct(const Viewport& viewport) {
   // Exact same pixel centers and format as the intermediate+copy path. A
@@ -905,7 +1201,7 @@ bool can_resample_present_direct(const Viewport& viewport) {
   // bit for bit. A rescaled source (SSAA) can round differently at an offset,
   // so it keeps the original path, as do fractional viewports.
   const auto& surface = g_graphicsConfig.surfaceConfiguration;
-  const auto& source = present_source();
+  const auto& source = present_input();
   if (source.format != surface.format) {
     return false;
   }
@@ -920,19 +1216,62 @@ bool can_resample_present_direct(const Viewport& viewport) {
          viewport.height == float(source.size.height);
 }
 
+// [MP6] The resample pipeline for the modes the last bind group was made
+// with, built on first use; the general one for anything else.
+static const wgpu::RenderPipeline& resample_pipeline() {
+  static const bool enabled = [] {
+    const char* env = std::getenv("MP6_PRESENT_SPECIALIZE");
+    return env == nullptr || env[0] != '0';
+  }();
+  const uint32_t modes = g_lastResampleModes;
+  if (!enabled || modes >= g_ResamplePipelineByMode.size() || !g_ResampleModule) {
+    return g_ResamplePipeline;
+  }
+  auto& pipeline = g_ResamplePipelineByMode[modes];
+  if (!pipeline) {
+    const std::array constants{wgpu::ConstantEntry{.key = "present_modes", .value = static_cast<double>(modes)}};
+    const std::array colorTargets{wgpu::ColorTargetState{
+        .format = g_graphicsConfig.surfaceConfiguration.format,
+        .writeMask = wgpu::ColorWriteMask::All,
+    }};
+    const wgpu::FragmentState fragmentState{
+        .module = g_ResampleModule,
+        .entryPoint = "fs_main",
+        .constantCount = constants.size(),
+        .constants = constants.data(),
+        .targetCount = colorTargets.size(),
+        .targets = colorTargets.data(),
+    };
+    const wgpu::RenderPipelineDescriptor descriptor{
+        .label = "Present Resample Pipeline (one mode)",
+        .layout = g_ResamplePipelineLayout,
+        .vertex = wgpu::VertexState{.module = g_ResampleModule, .entryPoint = "vs_main"},
+        .primitive = wgpu::PrimitiveState{.topology = wgpu::PrimitiveTopology::TriangleList},
+        .multisample = wgpu::MultisampleState{.count = 1, .mask = UINT32_MAX},
+        .fragment = &fragmentState,
+    };
+    pipeline = g_device.CreateRenderPipeline(&descriptor);
+    if (!pipeline) return g_ResamplePipeline;
+  }
+  return pipeline;
+}
+
 void draw_resampled_present(const wgpu::RenderPassEncoder& pass, const Viewport& viewport) {
   const auto bindings = resample_present_bind_group(viewport, true);
-  pass.SetPipeline(g_ResamplePipeline);
+  pass.SetPipeline(resample_pipeline());
   pass.SetBindGroup(0, bindings, 0, nullptr);
-  pass.Draw(3);
+  aurora::gfx::draw(pass, 3);
 }
 
 const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport) {
-  const auto& source = present_source();
   const uint32_t width = viewport_extent(viewport.width);
   const uint32_t height = viewport_extent(viewport.height);
+  // [MP6] The target is always in the surface's format (create_render_texture).
+  // Comparing it with the source's format, which differs under an upscaler,
+  // re-created a window-sized texture on every frame.
   if (!g_resampledFrameBuffer.view || g_resampledFrameBuffer.size.width != width ||
-      g_resampledFrameBuffer.size.height != height || g_resampledFrameBuffer.format != source.format) {
+      g_resampledFrameBuffer.size.height != height ||
+      g_resampledFrameBuffer.format != g_graphicsConfig.surfaceConfiguration.format) {
     g_resampledFrameBuffer = create_render_texture(width, height, false);
   }
   const auto bindGroup = resample_present_bind_group(viewport, false);
@@ -950,10 +1289,10 @@ const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& en
       .timestampWrites = gpu_prof::pass_writes("Present resample"),
   };
   const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
-  pass.SetPipeline(g_ResamplePipeline);
+  pass.SetPipeline(resample_pipeline());
   pass.SetBindGroup(0, bindGroup, 0, nullptr);
   pass.SetViewport(0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f);
-  pass.Draw(3);
+  aurora::gfx::draw(pass, 3);
   pass.End();
 
   return g_resampledFrameBuffer;
@@ -1102,7 +1441,9 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     // C API below are extern "C" and link fine regardless of ABI.
     dawn::native::DawnInstanceDescriptor dawnInstanceDescriptor;
     dawnInstanceDescriptor.backendValidationLevel = dawn::native::BackendValidationLevel::Disabled;
+#ifndef AURORA_PLAYER_BUILD
     dawnInstanceDescriptor.SetLoggingCallback(wgpu_log);
+#endif
 #ifdef TRACY_ENABLE
     dawnInstanceDescriptor.platform = tracy_dawn_platform();
 #endif
@@ -1125,7 +1466,21 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     return false;
   }
   {
+#ifndef AURORA_PLAYER_BUILD
+    // [MP6] MP6_GPU_DRAW_TIMES=1: adapters list timestamps inside passes only
+    // when unsafe APIs are allowed at adapter selection too.
+    static const char* const adapterUnsafe[] = {"allow_unsafe_apis"};
+    wgpu::DawnTogglesDescriptor adapterToggles(wgpu::DawnTogglesDescriptor::Init{
+        .enabledToggleCount = 1,
+        .enabledToggles = adapterUnsafe,
+    });
+    const char* drawTimes = std::getenv("MP6_GPU_DRAW_TIMES");
+    const bool wantDrawTimes = drawTimes != nullptr && drawTimes[0] == '1';
+#endif
     const wgpu::RequestAdapterOptions options{
+#ifndef AURORA_PLAYER_BUILD
+        .nextInChain = wantDrawTimes ? &adapterToggles : nullptr,
+#endif
         .featureLevel = wgpu::FeatureLevel::Compatibility,
         .powerPreference = wgpu::PowerPreference::HighPerformance,
 #ifdef __EMSCRIPTEN__
@@ -1142,13 +1497,17 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     // Dawn's D3D12 discovery opens a device on every DXGI adapter to read its
     // limits, which costs ~100 ms each (0.7-0.9 s on a PC that lists eight).
     // Naming DXGI's high-performance adapter makes it open only that one.
+    g_haveAdapterLuid = false;
     D3DAdapterLuid luid{};
     wgpu::RequestAdapterOptions targeted = options;
     if (backend == wgpu::BackendType::D3D12 && high_performance_adapter_luid(luid.adapterLUID)) {
       luid.chain.sType = static_cast<wgpu::SType>(WGPUSType_RequestAdapterOptionsLUID);
+      luid.chain.nextInChain = options.nextInChain;
       targeted.nextInChain = &luid.chain;
     }
     if (targeted.nextInChain != nullptr && request_adapter(targeted)) {
+      g_adapterLuid = luid.adapterLUID;
+      g_haveAdapterLuid = true;
       Log.info("Requested the high-performance D3D12 adapter by LUID");
     } else
 #endif
@@ -1257,32 +1616,38 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
         }
         requiredFeatures.push_back(feature);
       }
+#ifndef AURORA_PLAYER_BUILD
       if (feature == wgpu::FeatureName::TimestampQuery) {
         requiredFeatures.push_back(feature);
       }
-    }
-#ifdef WEBGPU_DAWN
-    // This is a storage-format experiment, not FP16 AO arithmetic. Request
-    // the optional feature before device creation, never from the draw path.
-    const char* aoImplementation = std::getenv("MP6_AO_XEGTAO");
-    const char* aoDepthStorage = std::getenv("MP6_AO_XEGTAO_DEPTH_STORAGE");
-    if (aoImplementation && std::string_view{aoImplementation} == "1" &&
-        aoDepthStorage && std::string_view{aoDepthStorage} == "r16float") {
-      if (g_adapter.HasFeature(wgpu::FeatureName::TextureFormatsTier1)) {
-        requiredFeatures.push_back(wgpu::FeatureName::TextureFormatsTier1);
-        Log.info("XeGTAO R16 storage experiment: enabling TextureFormatsTier1");
-      } else {
-        Log.warn("XeGTAO R16 storage experiment: TextureFormatsTier1 unsupported; keeping R32");
+      // [MP6] MP6_GPU_DRAW_TIMES=1 (diagnostic): a timestamp before every draw.
+      if (feature == wgpu::FeatureName::ChromiumExperimentalTimestampQueryInsidePasses) {
+        const char* env = std::getenv("MP6_GPU_DRAW_TIMES");
+        if (env != nullptr && env[0] == '1') requiredFeatures.push_back(feature);
       }
+#endif
+    }
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    // [MP6] Temporal upscalers and DXR share textures and fences with
+    // their D3D12 helpers through NT handles.
+    g_sharedHandleInterop = false;
+    if (g_backendType == wgpu::BackendType::D3D12 && g_haveAdapterLuid &&
+        g_adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle) &&
+        g_adapter.HasFeature(wgpu::FeatureName::SharedFenceDXGISharedHandle)) {
+      requiredFeatures.push_back(wgpu::FeatureName::SharedTextureMemoryDXGISharedHandle);
+      requiredFeatures.push_back(wgpu::FeatureName::SharedFenceDXGISharedHandle);
+      g_sharedHandleInterop = true;
     }
 #endif
 
+#ifndef AURORA_PLAYER_BUILD
     std::string featureList;
     for (auto featureName : requiredFeatures) {
       featureList += "\n  ";
       featureList += magic_enum::enum_name(featureName);
     }
     Log.info("Enabling features: {}", featureList);
+#endif
 #if defined(WEBGPU_DAWN) && !defined(__EMSCRIPTEN__)
     wgpu::DawnCacheDeviceDescriptor cacheDescriptor({
         .isolationKey = nullptr,
@@ -1310,6 +1675,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
         "enable_immediate_error_handling",
         "gl_allow_context_on_multi_threads",
     };
+#ifndef AURORA_PLAYER_BUILD
     // Allow release QA to report invalid GPU commands before an unchecked
     // command can turn into a driver/device failure. Normal releases retain
     // their existing toggle set and performance.
@@ -1321,9 +1687,39 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
       });
       Log.info("GPU validation and robustness enabled for diagnostic run");
     }
-    constexpr std::array disableToggles{
+#endif
+    std::vector<const char*> disableToggles{
+#ifndef AURORA_PLAYER_BUILD
         "timestamp_quantization",
+#endif
     };
+#ifndef AURORA_PLAYER_BUILD
+    // Diagnostic levers: comma-separated Dawn toggle names to force on or off
+    // (MP6_DAWN_TOGGLES_ON / MP6_DAWN_TOGGLES_OFF). The strings live for the
+    // process, as Dawn only reads them while the device is created.
+    static std::vector<std::string> extraToggles;
+    const auto addToggles = [](const char* env) {
+      const char* list = std::getenv(env);
+      if (!list) return;
+      std::string_view rest{list};
+      while (!rest.empty()) {
+        const size_t comma = rest.find(',');
+        const std::string_view name = rest.substr(0, comma);
+        if (!name.empty()) {
+          extraToggles.emplace_back(name);
+          Log.info("Dawn toggle {} via {}", extraToggles.back(), env);
+        }
+        rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+      }
+    };
+    extraToggles.reserve(32);
+    const size_t firstOn = extraToggles.size();
+    addToggles("MP6_DAWN_TOGGLES_ON");
+    for (size_t i = firstOn; i < extraToggles.size(); ++i) enableToggles.push_back(extraToggles[i].c_str());
+    const size_t firstOff = extraToggles.size();
+    addToggles("MP6_DAWN_TOGGLES_OFF");
+    for (size_t i = firstOff; i < extraToggles.size(); ++i) disableToggles.push_back(extraToggles[i].c_str());
+#endif
     wgpu::DawnTogglesDescriptor togglesDescriptor(wgpu::DawnTogglesDescriptor::Init{
         .nextInChain = &cacheDescriptor,
         .enabledToggleCount = enableToggles.size(),
@@ -1388,6 +1784,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     if (!g_device) {
       return false;
     }
+#ifndef AURORA_PLAYER_BUILD
 #ifndef __EMSCRIPTEN__
     g_device.SetLoggingCallback(wgpu_log);
 #endif
@@ -1398,6 +1795,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     } else {
       Log.warn("Failed to query enabled device limits: {}", magic_enum::enum_name(enabledLimitsStatus));
     }
+#endif
   }
   g_queue = g_device.GetQueue();
 
@@ -1414,6 +1812,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     Log.error("Surface has no present modes");
     return false;
   }
+#ifndef AURORA_PLAYER_BUILD
   std::string supportedPresentModes;
   for (size_t i = 0; i < g_surfaceCapabilities.presentModeCount; ++i) {
     if (!supportedPresentModes.empty()) {
@@ -1422,6 +1821,7 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
     supportedPresentModes += magic_enum::enum_name(g_surfaceCapabilities.presentModes[i]);
   }
   Log.info("Surface capabilities: supported-present-modes=[{}]", supportedPresentModes);
+#endif
   auto surfaceFormat = best_surface_format();
   auto presentMode = best_present_mode(g_config.vsync);
   Log.info("Using surface format {}, present mode {}", magic_enum::enum_name(surfaceFormat),
@@ -1451,21 +1851,50 @@ bool initialize(AuroraBackend auroraBackend, bool allowCpu) {
   create_resample_pipeline();
   gpu_prof::initialize();
   resize_swapchain(size.fb_width, size.fb_height, size.native_fb_width, size.native_fb_height, true);
+  gfx::upscale::initialize();
+  gfx::raytracing::initialize();
   g_initialized = true;
   return true;
+}
+
+bool adapter_luid(uint32_t& lowPart, int32_t& highPart) noexcept {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+  lowPart = g_adapterLuid.LowPart;
+  highPart = g_adapterLuid.HighPart;
+  return g_haveAdapterLuid;
+#else
+  (void)lowPart, (void)highPart;
+  return false;
+#endif
 }
 
 void shutdown() {
   g_initialized = false;
   gfx::gpu_synchronize();
+  gfx::raytracing::shutdown();
+  gfx::upscale::shutdown();
+  post::shutdown();
+  g_hdrCompose = {};
+  g_hdrPipeline = {};
+  g_hdrLayout = {};
+  g_hdrUniform = {};
   gpu_prof::shutdown();
   g_CopyBindGroupLayout = {};
   g_CopyPipeline = {};
   g_CopyPremultipliedAlphaPipeline = {};
+  g_CopyWindowUiPipeline = {};
   g_CopyBindGroup = {};
+#ifndef AURORA_PLAYER_BUILD
+  g_debugPresentSnapshot = {};
+  g_debugPresentSnapshotValid = false;
+#endif
   g_ResampleBindGroupLayout = {};
   g_ResamplePipeline = {};
+  g_ResamplePipelineByMode = {};
+  g_ResampleModule = {};
+  g_ResamplePipelineLayout = {};
   g_ResampleUniformBuffer = {};
+  g_ResampleUniformBufferAb = {};
   g_hasResampleUniform = false;
   g_resampledFrameBuffer = {};
   g_frameBuffer = {};
@@ -1533,6 +1962,11 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t 
   g_graphicsConfig.surfaceConfiguration.height = nativeHeight;
   auto surfaceConfiguration = g_graphicsConfig.surfaceConfiguration;
   surfaceConfiguration.device = g_device;
+  // [MP6] HDR: only the swapchain changes format; everything still draws in
+  // g_graphicsConfig's format and encode_hdr converts the composed image.
+  if (g_hdrActive) {
+    surfaceConfiguration.format = HdrSurfaceFormat;
+  }
   {
     window::SurfaceLock surfaceLock;
     g_surface.Configure(&surfaceConfiguration);
@@ -1545,6 +1979,257 @@ static void resize_swapchain_internal(uint32_t width, uint32_t height, uint32_t 
       g_graphicsConfig.msaaSamples > 1 ? create_render_texture(fbWidth, fbHeight, false) : TextureWithSampler{};
   g_depthBuffer = create_depth_texture(fbWidth, fbHeight);
   g_CopyBindGroup = create_copy_bind_group(present_source());
+}
+
+// [MP6] HDR output. The game's picture, the menus and the touch controls are
+// composed exactly as in SDR, into an 8-bit texture in the usual format, so
+// every pipeline keeps its target format. A last pass converts that texture
+// to linear scRGB in an RGBA16Float swapchain: the SDR range at the brightness
+// Windows uses for SDR content (its "SDR content brightness" slider), and the
+// top of the range lifted towards the display's peak, at most twice that
+// white, so highlights glow without changing the rest of the picture.
+// Windows D3D12 only, and only while Windows has HDR on for the window's
+// display; the option is hidden everywhere else.
+
+static bool surface_supports(wgpu::TextureFormat format) noexcept {
+  for (size_t i = 0; i < g_surfaceCapabilities.formatCount; ++i) {
+    if (g_surfaceCapabilities.formats[i] == format) {
+      return true;
+    }
+  }
+  return false;
+}
+
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// DISPLAYCONFIG_SDR_WHITE_LEVEL, spelled out: older MinGW headers lack it.
+struct SdrWhiteLevel {
+  DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+  ULONG level; // 1000 = 80 nits
+};
+
+static float sdr_white_nits(const wchar_t* gdiName) {
+  UINT32 pathCount = 0, modeCount = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS) {
+    return 80.f;
+  }
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) !=
+      ERROR_SUCCESS) {
+    return 80.f;
+  }
+  for (UINT32 i = 0; i < pathCount; ++i) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+    source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    source.header.size = sizeof(source);
+    source.header.adapterId = paths[i].sourceInfo.adapterId;
+    source.header.id = paths[i].sourceInfo.id;
+    if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS || wcscmp(source.viewGdiDeviceName, gdiName) != 0) {
+      continue;
+    }
+    SdrWhiteLevel white{};
+    white.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(11); // GET_SDR_WHITE_LEVEL
+    white.header.size = sizeof(white);
+    white.header.adapterId = paths[i].targetInfo.adapterId;
+    white.header.id = paths[i].targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.level >= 1000) {
+      return static_cast<float>(white.level) / 1000.f * 80.f;
+    }
+  }
+  return 80.f;
+}
+
+// Whether Windows runs the window's display in HDR, and its levels.
+static bool query_display_hdr(HWND hwnd, float& paperNits, float& peakNits) {
+  if (hwnd == nullptr) {
+    return false;
+  }
+  const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+    return false;
+  }
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+  for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+    Microsoft::WRL::ComPtr<IDXGIOutput> output;
+    for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+      DXGI_OUTPUT_DESC desc{};
+      Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+      if (FAILED(output->GetDesc(&desc)) || desc.Monitor != monitor || FAILED(output.As(&output6))) {
+        continue;
+      }
+      DXGI_OUTPUT_DESC1 desc1{};
+      if (FAILED(output6->GetDesc1(&desc1)) || desc1.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+        return false;
+      }
+      paperNits = sdr_white_nits(desc.DeviceName);
+      peakNits = desc1.MaxLuminance > 0.f ? desc1.MaxLuminance : 400.f;
+      return true;
+    }
+  }
+  return false;
+}
+#endif
+
+static void create_hdr_pipeline() {
+  wgpu::ShaderSourceWGSL source{};
+  source.code = R"(
+struct Params {
+    paper: f32,   // SDR white in scRGB units (80 nits each)
+    lift: f32,    // what full white becomes, in SDR whites (>= 1)
+    pad: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var t: texture_2d<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = array<vec2<f32>, 3>(vec2(-1.0, 1.0), vec2(-1.0, -3.0), vec2(3.0, 1.0));
+    return vec4<f32>(p[i], 0.0, 1.0);
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = to_linear(textureLoad(t, vec2<i32>(frag.xy), 0).rgb);
+    // Everything up to 60% linear (about 80% in the picture's own values)
+    // keeps its SDR brightness; above it the brightest channel rises
+    // smoothly to `lift` at full white, scaling all three so hues hold.
+    let m = max(c.r, max(c.g, c.b));
+    let s = clamp((m - 0.6) / 0.4, 0.0, 1.0);
+    let lifted = m + (params.lift - 1.0) * s * s * s;
+    return vec4<f32>(c * (lifted / max(m, 1e-5)) * params.paper, 1.0);
+}
+)";
+  const wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source, .label = "HDR output"};
+  const auto module = g_device.CreateShaderModule(&moduleDesc);
+  const std::array entries{
+      wgpu::BindGroupLayoutEntry{
+          .binding = 0,
+          .visibility = wgpu::ShaderStage::Fragment,
+          .buffer = {.type = wgpu::BufferBindingType::Uniform},
+      },
+      wgpu::BindGroupLayoutEntry{
+          .binding = 1,
+          .visibility = wgpu::ShaderStage::Fragment,
+          .texture = {.sampleType = wgpu::TextureSampleType::Float, .viewDimension = wgpu::TextureViewDimension::e2D},
+      },
+  };
+  const wgpu::BindGroupLayoutDescriptor layoutDesc{.entryCount = entries.size(), .entries = entries.data()};
+  g_hdrLayout = g_device.CreateBindGroupLayout(&layoutDesc);
+  const wgpu::PipelineLayoutDescriptor pipelineLayoutDesc{.bindGroupLayoutCount = 1, .bindGroupLayouts = &g_hdrLayout};
+  const auto pipelineLayout = g_device.CreatePipelineLayout(&pipelineLayoutDesc);
+  const wgpu::ColorTargetState target{.format = HdrSurfaceFormat};
+  const wgpu::FragmentState fragment{.module = module, .entryPoint = "fs_main", .targetCount = 1, .targets = &target};
+  const wgpu::RenderPipelineDescriptor desc{
+      .label = "HDR output",
+      .layout = pipelineLayout,
+      .vertex = {.module = module, .entryPoint = "vs_main"},
+      .primitive = {.topology = wgpu::PrimitiveTopology::TriangleList},
+      .multisample = {.count = 1, .mask = UINT32_MAX},
+      .fragment = &fragment,
+  };
+  g_hdrPipeline = g_device.CreateRenderPipeline(&desc);
+  const wgpu::BufferDescriptor bufferDesc{
+      .label = "HDR output",
+      .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::Uniform,
+      .size = 16,
+  };
+  g_hdrUniform = g_device.CreateBuffer(&bufferDesc);
+}
+
+void set_hdr(bool enabled) noexcept { g_hdrWanted.store(enabled, std::memory_order_relaxed); }
+
+bool hdr_supported() noexcept { return g_hdrDisplay.load(std::memory_order_relaxed) && surface_supports(HdrSurfaceFormat); }
+
+bool hdr_active() noexcept { return g_hdrActive; }
+
+void apply_hdr() {
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+  // The display can be switched to HDR, or the window moved to another
+  // display, at any time: look again once a second. The look creates a DXGI
+  // factory and walks every output, which blocks while the system's displays
+  // are being reconfigured (half a second in a 240 Hz capture), so after the
+  // first answer it runs on a thread of its own, off the frame's deadline.
+  static std::once_flag watching;
+  std::call_once(watching, [] {
+    SDL_Window* window = window::get_sdl_window();
+    auto* hwnd = window == nullptr ? nullptr
+                                   : static_cast<HWND>(SDL_GetPointerProperty(
+                                         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    const auto look = [hwnd] {
+      float paper = 80.f, peak = 80.f;
+      const bool hdr = query_display_hdr(hwnd, paper, peak);
+      g_hdrPaperNits.store(paper, std::memory_order_relaxed);
+      g_hdrPeakNits.store(peak, std::memory_order_relaxed);
+      g_hdrDisplay.store(hdr, std::memory_order_relaxed);
+    };
+    look();
+    if (hwnd != nullptr) {
+      std::thread([look] {
+        SetThreadDescription(GetCurrentThread(), L"HDR display watch");
+        for (;;) {
+          Sleep(1000);
+          look();
+        }
+      }).detach();
+    }
+  });
+#endif
+  const bool active = g_hdrWanted.load(std::memory_order_relaxed) && hdr_supported();
+  if (active == g_hdrActive || !g_surface) {
+    return;
+  }
+  g_hdrActive = active;
+  if (!active) {
+    g_hdrCompose = {};
+  }
+  Log.info("HDR output {} (SDR white {:.0f} nits, peak {:.0f} nits)", active ? "on" : "off",
+           g_hdrPaperNits.load(std::memory_order_relaxed), g_hdrPeakNits.load(std::memory_order_relaxed));
+  refresh_surface(false);
+}
+
+const TextureWithSampler& hdr_compose_target() {
+  const auto& surface = g_graphicsConfig.surfaceConfiguration;
+  if (!g_hdrCompose.texture || g_hdrCompose.size.width != surface.width || g_hdrCompose.size.height != surface.height) {
+    g_hdrCompose = create_render_texture(surface.width, surface.height, false);
+  }
+  return g_hdrCompose;
+}
+
+void encode_hdr(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& target) {
+  if (!g_hdrPipeline) {
+    create_hdr_pipeline();
+  }
+  const float paper = std::max(g_hdrPaperNits.load(std::memory_order_relaxed), 80.f);
+  const float peak = g_hdrPeakNits.load(std::memory_order_relaxed);
+  const std::array<float, 4> params{paper / 80.f, std::clamp(peak / paper, 1.f, 2.f), 0.f, 0.f};
+  g_queue.WriteBuffer(g_hdrUniform, 0, params.data(), sizeof(params));
+  const std::array entries{
+      wgpu::BindGroupEntry{.binding = 0, .buffer = g_hdrUniform, .size = 16},
+      wgpu::BindGroupEntry{.binding = 1, .textureView = g_hdrCompose.view},
+  };
+  const wgpu::BindGroupDescriptor bindDesc{.layout = g_hdrLayout, .entryCount = entries.size(), .entries = entries.data()};
+  const auto bindGroup = gfx::cached_bind_group(bindDesc);
+  const wgpu::RenderPassColorAttachment attachment{
+      .view = target,
+      .loadOp = wgpu::LoadOp::Clear,
+      .storeOp = wgpu::StoreOp::Store,
+  };
+  const wgpu::RenderPassDescriptor passDesc{
+      .label = "HDR output",
+      .colorAttachmentCount = 1,
+      .colorAttachments = &attachment,
+      .timestampWrites = gpu_prof::pass_writes("HDR output"),
+  };
+  const auto pass = encoder.BeginRenderPass(&passDesc);
+  pass.SetPipeline(g_hdrPipeline);
+  pass.SetBindGroup(0, bindGroup);
+  aurora::gfx::draw(pass, 3);
+  pass.End();
 }
 
 bool refresh_surface(bool recreate) {
@@ -1584,6 +2269,19 @@ void resize_swapchain(uint32_t width, uint32_t height, uint32_t nativeWidth, uin
   resize_swapchain_internal(width, height, nativeWidth, nativeHeight, force);
 }
 } // namespace aurora::webgpu
+
+AuroraSurfaceInfo aurora_get_surface_info(void) {
+  using namespace aurora::webgpu;
+  const char* name = "";
+  switch (g_graphicsConfig.surfaceConfiguration.presentMode) {
+  case wgpu::PresentMode::Fifo: name = "Fifo"; break;
+  case wgpu::PresentMode::FifoRelaxed: name = "FifoRelaxed"; break;
+  case wgpu::PresentMode::Immediate: name = "Immediate"; break;
+  case wgpu::PresentMode::Mailbox: name = "Mailbox"; break;
+  default: break;
+  }
+  return {g_maxTextureDimension2D, name};
+}
 
 extern "C" void mp6_aurora_set_aa(unsigned samples, float ssaa, int fxaa) {
   using namespace aurora;

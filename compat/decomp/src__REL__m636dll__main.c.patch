@@ -1,0 +1,11 @@
+--- a/src/REL/m636dll/main.c
++++ b/src/REL/m636dll/main.c
+@@ -247,2 +247,2 @@
+-        /* The yaw setter receives the player base here rather than its actor. */
+-        fn_80086CA8((MGACTOR *)lbl_1_bss_0.players[setupIndex], 90.0f);
++        /* The actor manager owns the player's transform. */
++        fn_80086CA8(lbl_1_bss_0.players[setupIndex]->actor, 90.0f);
+@@ -253,2 +253 @@
+-    /* Scene setup creates another timer and replaces the earlier stored timer pointer. */
+-    lbl_1_bss_0.timer = MgTimerCreate(0);
++    /* Reuse the timer created at entry; a second create would orphan its child process. */

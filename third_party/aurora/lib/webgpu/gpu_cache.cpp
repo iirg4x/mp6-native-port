@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <mutex>
@@ -429,10 +431,89 @@ constexpr uintmax_t MaxCacheBytes = uintmax_t{256} << 20;
 constexpr uintmax_t MaxCacheBytes = uintmax_t{1024} << 20;
 #endif
 
-void cache_check_identity() {
+static std::optional<std::string> cache_meta(const char* key) {
+  std::optional<std::string> value;
+  sqlite3_stmt* stmt = nullptr;
+  if (sqlite3_prepare_v2(db, "SELECT value FROM aurora_meta WHERE key = ?", -1, &stmt, nullptr) == SQLITE_OK) {
+    sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+      if (const auto* text = sqlite3_column_text(stmt, 0)) {
+        value = reinterpret_cast<const char*>(text);
+      }
+    }
+  }
+  sqlite3_finalize(stmt);
+  return value;
+}
+
+static void set_cache_meta(const char* key, const std::string& value) {
+  sqlite3_stmt* stmt = nullptr;
+  if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO aurora_meta (key, value) VALUES (?, ?)", -1, &stmt, nullptr) ==
+      SQLITE_OK) {
+    sqlite3_bind_text(stmt, 1, key, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
+  }
+  sqlite3_finalize(stmt);
+}
+
+// [MP6] The database and its write-ahead log: what the cache takes on disk now.
+static uintmax_t cache_bytes_on_disk() {
+  std::error_code ec;
+  uintmax_t bytes = 0;
+  const auto path = cache_path();
+  if (const auto size = std::filesystem::file_size(path, ec); !ec) {
+    bytes += size;
+  }
+  auto wal = path;
+  wal += "-wal";
+  if (const auto size = std::filesystem::file_size(wal, ec); !ec) {
+    bytes += size;
+  }
+  return bytes;
+}
+
+// [MP6] The size over which the cache starts over. Never below twice what
+// the last complete first-launch build left (cache_note_full_build): a build
+// bigger than the fixed budget was otherwise thrown away at the next launch,
+// and every scene compiled its shaders from scratch in play. Twice: what
+// builds after it lands there too (desktop's ubershader states: a 28 MB
+// build on PC D3D12 grew to 47 MB of blobs over the next launch).
+// MP6_DAWN_CACHE_BUDGET_MB overrides the fixed part.
+static uintmax_t cache_budget_bytes() {
+  uintmax_t budget = MaxCacheBytes;
+  if (const char* env = std::getenv("MP6_DAWN_CACHE_BUDGET_MB"); env != nullptr && env[0] != '\0') {
+    budget = static_cast<uintmax_t>(std::strtoull(env, nullptr, 10)) << 20;
+  }
+  if (const auto built = cache_meta("full_build_bytes")) {
+    const uintmax_t floor = static_cast<uintmax_t>(std::strtoull(built->c_str(), nullptr, 10));
+    budget = std::max(budget, floor * 2);
+  }
+  return budget;
+}
+
+void cache_note_full_build() {
   std::lock_guard lock(cache_mutex);
   if (!cache_init()) {
     return;
+  }
+  const uintmax_t bytes = cache_bytes_on_disk();
+  set_cache_meta("full_build_bytes", std::to_string(bytes));
+  Log.info("Dawn cache after the first-launch build: {:.1f} MB (budget {:.0f} MB)",
+           static_cast<double>(bytes) / (1 << 20), static_cast<double>(cache_budget_bytes()) / (1 << 20));
+}
+
+bool cache_check_identity() {
+  std::lock_guard lock(cache_mutex);
+#if defined(_WIN32) && defined(AURORA_PLAYER_BUILD)
+  // The completion mark is in a separate database. Losing only Dawn's
+  // cache must still trigger a full build before the desktop player runs.
+  constexpr bool requireBinaries = true;
+#else
+  constexpr bool requireBinaries = false;
+#endif
+  if (!cache_init()) {
+    return requireBinaries;
   }
   const auto text = [](wgpu::StringView view) {
     return view.IsUndefined() ? std::string{} : std::string{std::string_view(view)};
@@ -443,38 +524,31 @@ void cache_check_identity() {
                   text(g_adapterInfo.device), text(g_adapterInfo.description));
   if (sqlite::exec(db, "CREATE TABLE IF NOT EXISTS aurora_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);") !=
       SQLITE_OK) {
-    return;
+    return requireBinaries;
   }
-  std::optional<std::string> stored;
-  {
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT value FROM aurora_meta WHERE key = 'adapter'", -1, &stmt, nullptr) == SQLITE_OK &&
-        sqlite3_step(stmt) == SQLITE_ROW) {
-      if (const auto* value = sqlite3_column_text(stmt, 0)) {
-        stored = reinterpret_cast<const char*>(value);
-      }
-    }
-    sqlite3_finalize(stmt);
-  }
+  const std::optional<std::string> stored = cache_meta("adapter");
   std::error_code ec;
   const auto size = std::filesystem::file_size(cache_path(), ec);
-  const bool oversized = !ec && size > MaxCacheBytes;
+  const uintmax_t budget = cache_budget_bytes();
+  const bool oversized = !ec && size > budget;
   if (stored == identity && !oversized) {
-    return;
+    return requireBinaries && (!cache_meta("full_build_bytes") ||
+                               !select_uint64("SELECT EXISTS(SELECT 1 FROM cache)").value_or(0));
   }
+  bool cleared = requireBinaries && !stored;
   if (stored || oversized) {
-    Log.info("Clearing Dawn cache ({})", oversized ? "over its size budget" : "graphics adapter or driver changed");
+    Log.info("Clearing Dawn cache ({}, {:.1f} MB, budget {:.0f} MB)",
+             oversized ? "over its size budget" : "graphics adapter or driver changed",
+             static_cast<double>(ec ? 0 : size) / (1 << 20), static_cast<double>(budget) / (1 << 20));
     if (sqlite::exec(db, "DELETE FROM cache;") != SQLITE_OK || sqlite::exec(db, "VACUUM;") != SQLITE_OK) {
       Log.warn("Failed to clear Dawn cache: {}", sqlite3_errmsg(db));
     }
+    // [MP6] What the last first-launch build left is gone with it.
+    sqlite::exec(db, "DELETE FROM aurora_meta WHERE key = 'full_build_bytes';");
+    cleared = true;
   }
-  sqlite3_stmt* stmt = nullptr;
-  if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO aurora_meta (key, value) VALUES ('adapter', ?)", -1, &stmt,
-                         nullptr) == SQLITE_OK) {
-    sqlite3_bind_text(stmt, 1, identity.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_step(stmt);
-  }
-  sqlite3_finalize(stmt);
+  set_cache_meta("adapter", identity);
+  return cleared;
 }
 
 void cache_shutdown() {

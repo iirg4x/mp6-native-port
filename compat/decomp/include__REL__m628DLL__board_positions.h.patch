@@ -1,0 +1,5 @@
+--- a/include/REL/m628DLL/board_positions.h
++++ b/include/REL/m628DLL/board_positions.h
+@@ -18 +18 @@
+-    std::vector<GameObject *> list; // Tracked game objects used to update corner ranks.
++    RelVector<GameObject *> list; // Tracked game objects used to update corner ranks.

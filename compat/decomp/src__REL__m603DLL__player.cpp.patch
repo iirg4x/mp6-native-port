@@ -1,0 +1,13 @@
+--- a/src/REL/m603DLL/player.cpp
++++ b/src/REL/m603DLL/player.cpp
+@@ -2,1 +2,1 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
+@@ -47,1 +47,1 @@
+-ListRoot<PlayerModelOwner> lbl_1_bss_AC;
++MP6_REL_OBJECT(ListRoot<PlayerModelOwner>, lbl_1_bss_AC);
+@@ -197,1 +196,0 @@
+-        std::printf("chk %d %d\n", index, scores[index]);
+@@ -594,1 +593,1 @@
+-    long characters[4];
++    s32 characters[4];

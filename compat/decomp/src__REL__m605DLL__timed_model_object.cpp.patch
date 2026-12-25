@@ -1,0 +1,5 @@
+--- a/src/REL/m605DLL/timed_model_object.cpp
++++ b/src/REL/m605DLL/timed_model_object.cpp
+@@ -113 +113 @@
+-    std::vector<GameObject *> sequence;
++    RelVector<GameObject *> sequence;

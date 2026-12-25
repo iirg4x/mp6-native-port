@@ -1,0 +1,14 @@
+--- a/src/REL/framework/sound.c
++++ b/src/REL/framework/sound.c
+@@ -8,10 +8 @@
+-// The sound calls as this file uses them; game/audio.h declares three of them with other
+-// parameter types.
+-int HuAudFXPlay(int seId);
+-void HuAudFXStop(int seNo);
+-int HuAudFXPlayPan(int effectId, s16 pan);
+-int HuAudFXPlayDelayPan(int effectId, s16 pan, u16 delay);
+-int HuAudFXPlayVolPan(int soundId, s16 volume, s32 pan);
+-void HuAudFXPanning(int seNo, s16 pan);
+-s32 HuAudFXVolSet(s32 handle, s16 volume);
+-s32 HuAudFXPitchSet(int seNo, s16 pitch);
++#include "game/audio.h"

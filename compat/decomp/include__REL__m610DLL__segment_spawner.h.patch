@@ -1,0 +1,5 @@
+--- a/include/REL/m610DLL/segment_spawner.h
++++ b/include/REL/m610DLL/segment_spawner.h
+@@ -35 +35 @@
+-            ::operator delete(value);
++            T::operator delete(value);

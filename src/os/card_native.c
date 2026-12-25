@@ -87,15 +87,6 @@ void mp6_CARDInit(void)
     CARDSetBasePath(saveDir, -1);
     CARDInit("GP6E", "01");
     done = 1;
-    printf("[CARD] slot A wired to aurora GCI-folder backend at %s\n", cardDir);
-    {
-        /* self-check: print exactly what the game's HuCardSlotCheck will see */
-        extern int CARDProbeEx(int chan, int *memSize, int *sectorSize);
-        int ms = -999, ss = -999;
-        int r = CARDProbeEx(0, &ms, &ss);
-        printf("[CARD] self-probe slot A: result=%d memSize=%d sectorSize=%d\n", r, ms, ss);
-    }
-    fflush(stdout);
 }
 
 #endif /* MP6_HEADLESS_BUILD */

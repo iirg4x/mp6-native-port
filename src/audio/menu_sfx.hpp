@@ -7,6 +7,8 @@ void update_menu_sounds(const char* validatedFilesRoot,float masterGain);
 void play_menu_sound(MenuSound cue);
 void set_menu_sound_gain(float masterGain);
 void shutdown_menu_sounds();
+#ifdef MP6_SETTINGS_QA
 bool menu_sounds_ready();
 uint64_t menu_sounds_played();
+#endif
 }

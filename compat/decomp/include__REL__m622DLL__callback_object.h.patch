@@ -1,0 +1,7 @@
+--- a/include/REL/m622DLL/callback_object.h
++++ b/include/REL/m622DLL/callback_object.h
+@@ -16,0 +17 @@
++    MP6_REL_ALLOCATORS
+@@ -41 +42 @@
+-    std::vector<s16> m_mot_id;
++    RelVector<s16> m_mot_id;

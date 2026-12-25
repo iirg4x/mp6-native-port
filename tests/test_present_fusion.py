@@ -26,6 +26,7 @@ struct Size {unsigned width,height;};
 struct Source {int format;Size size;};
 Source input{1,{2960,1848}};
 const Source& present_source(){return input;}
+const Source& present_input(){return input;}
 '''+gate+'''
 int main(){
     assert(can_resample_present_direct({0,0,2960,1848}));

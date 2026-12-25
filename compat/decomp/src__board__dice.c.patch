@@ -1,0 +1,40 @@
+--- a/src/board/dice.c
++++ b/src/board/dice.c
+@@ -1 +1 @@
+-// Runs the board's dice rolls, dice effects, and floating result numbers.
++#include <stdio.h>
+@@ -14 +14 @@
+-#include "game/board/window.h"
++#include "mp6_board.h"
+@@ -29,0 +30 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -941,0 +943,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        mp6_quick_play_hold("dice block");
+@@ -1475,0 +1479,13 @@
++    /* Native OM slots are reusable: a deleted opening/roll number must not
++     * remain in the lookup table and make a later special die wait on the
++     * unrelated object now occupying that slot. Detach before deletion;
++     * leave every other live number and its animation state untouched. */
++    for (int playerNo = 0; playerNo < DICE_MAX; playerNo++) {
++        for (int no = 0; no < 3; no++) {
++            if (diceNumOMObj[playerNo][no] == obj) {
++                diceNumOMObj[playerNo][no] = NULL;
++            }
++        }
++    }
++
++
+@@ -1743 +1759 @@
+-    mbWinTopInsertMesSet(MESSNUM_PTR(diceMatchCoinStr), 0);
++    mp6_board_window_top_insert_text(diceMatchCoinStr, 0);
+@@ -2469 +2485,8 @@
+-    DICE_NUM_VTX *vtxBuf;
++    /* MP6_NATIVE_PORT: vtxBuf is assigned only inside the HSF_OBJ_MESH branch
++     * of the object loop, so a model with no mesh returned an indeterminate
++     * pointer (-Werror=sometimes-uninitialized). NULL is safe here for a
++     * specific, checkable reason: the only consumer, DiceNumObjMdlBend, walks
++     * the SAME object list under the SAME `obj->type == HSF_OBJ_MESH`
++     * predicate, so a model that made this return NULL also makes Bend
++     * dereference nothing. */
++    DICE_NUM_VTX *vtxBuf = NULL;

@@ -1,0 +1,7 @@
+--- a/src/REL/m652DLL/game_owner.cpp
++++ b/src/REL/m652DLL/game_owner.cpp
+@@ -42,0 +43 @@
++    MP6_REL_ALLOCATORS
+@@ -186 +187 @@
+-    for (record = 0; record < secondsToFrames<long>(3); record++)
++    for (record = 0; record < (60 * static_cast<long>(3)); record++)

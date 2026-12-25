@@ -8,6 +8,8 @@
 #ifndef MP6_SHIM_LOG_H
 #define MP6_SHIM_LOG_H
 
+#include "mp6_build.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,13 +23,6 @@ void mp6_shim_log(const char *family, const char *name);
 }
 #endif
 
-#define MP6_LOG_ONCE(family, name)               \
-    do {                                          \
-        static int mp6_logged__ = 0;              \
-        if (!mp6_logged__) {                      \
-            mp6_logged__ = 1;                     \
-            mp6_shim_log((family), (name));        \
-        }                                          \
-    } while (0)
+#define MP6_LOG_ONCE(family, name) ((void)0)
 
 #endif /* MP6_SHIM_LOG_H */

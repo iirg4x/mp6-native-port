@@ -1,0 +1,11 @@
+--- a/src/REL/m624DLL/player.cpp
++++ b/src/REL/m624DLL/player.cpp
+@@ -125 +125 @@
+-#include "PowerPC_EABI_Support/Runtime/NMWException.h"
++/* PC: MWCC runtime header NMWException.h dropped */
+@@ -175 +175 @@
+-ListRoot<Player> lbl_1_bss_9C;
++MP6_REL_OBJECT(ListRoot<Player>, lbl_1_bss_9C);
+@@ -187 +187 @@
+-    static StartPositions startPositions = {
++    StartPositions startPositions = { /* PC: automatic, only read (no mutable static) */

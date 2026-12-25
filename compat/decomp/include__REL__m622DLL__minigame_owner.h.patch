@@ -1,0 +1,4 @@
+--- a/include/REL/m622DLL/minigame_owner.h
++++ b/include/REL/m622DLL/minigame_owner.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS

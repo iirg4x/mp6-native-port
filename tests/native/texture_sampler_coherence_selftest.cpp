@@ -11,7 +11,7 @@
 namespace wgpu { struct SamplerDescriptor {}; }
 namespace aurora::gfx {
 constexpr u32 InvalidTextureFormat=UINT32_MAX;
-struct Image { u32 format=GX_TF_RGBA8_PC; };
+struct Image { u32 format=GX_TF_RGBA8_PC; bool deferredMips=false; };
 using TextureHandle=std::shared_ptr<Image>;
 }
 #include "sampler_types.inc"
@@ -19,6 +19,7 @@ using TextureHandle=std::shared_ptr<Image>;
 namespace aurora::gx {
 constexpr unsigned MaxTextures=8;
 struct GXState {
+    GXProjectionType projType=GX_PERSPECTIVE;
     struct CopyTextureRef { gfx::TextureHandle handle; unsigned revision=0; };
     std::array<GXTexObj_,8> loadedTextures{};
     std::array<gfx::TextureBind,8> textures{};
@@ -42,10 +43,14 @@ static void do_clear_static_texture_cache() {}
 static std::atomic_bool g_writtenPending=false;
 static void apply_written_textures() {}
 static bool is_palette_format(u32 format) { return format==GX_TF_C4 || format==GX_TF_C8 || format==GX_TF_C14X2; }
-static gfx::TextureHandle resolve_static_texture(const GXTexObj_&) { ++resolves; return std::make_shared<gfx::Image>(); }
+static gfx::TextureHandle resolve_static_texture(const GXTexObj_&,bool=false) { ++resolves; return std::make_shared<gfx::Image>(); }
 static gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj,const GXTlutObj_&) { return resolve_static_texture(obj); }
 static gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj,const GXState::CopyTextureRef&,const GXTlutObj_&) { return resolve_static_texture(obj); }
 static u32 resolved_format_for_handle(const gfx::TextureHandle& handle) { return handle ? handle->format : GX_TF_RGBA8; }
+// Host reads are never forbidden here (frames decoded on the game's own thread).
+static bool s_hostReadSkipped=false;
+static bool can_promote_sprite(const GXTexObj_&) { return false; }
+static std::atomic<uint64_t> g_hostReadSkips{0};
 #include "sampler_resolve.inc"
 }
 int main() {

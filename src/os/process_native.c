@@ -1,60 +1,28 @@
-/* MP6 native port -- HuPrc process scheduler, native reimplementation.
- * Replaces src/game/process.c (skipped from the decomp unit set, along
- * with kerent.c/jmp.c/malloc.c).
+/* Native HuPrc scheduler, replacing game/process.c (kerent.c, jmp.c and
+ * malloc.c are skipped too).
  *
- * Why process.c is replaced rather than compiled as-is: its HuPrcCall
- * implements the scheduling loop around ONE MORE jmp_buf besides each
- * process's own -- a single `processjmpbuf` representing "hand control
- * back to the dispatch loop" -- via `ret = gcsetjmp(&processjmpbuf)` at
- * the top of a `while(1)`, repeatedly re-armed by every
- * HuPrcSleep/HuPrcChildWatch/process-termination in the whole game. On
- * real hardware, gcsetjmp/gclongjmp are raw PPC asm (manual sp/lr
- * juggling) with no notion of "the calling function must still be on the
- * stack" -- they just poke registers. Host C's setjmp/longjmp does NOT
- * have that property: by the time any process yields, HuPrcCall's own
- * dispatch call has ALREADY pushed new stack frames reusing the exact
- * memory gcsetjmp's (also-already-returned) call chain occupied, so the
- * "return again, later, with a new value" trick is undefined behavior
- * (C11 7.13.2.1p3) -- and on this toolchain (zig cc / mingw-w64 x86-64)
- * it doesn't even fail loudly: it silently corrupts control flow (plain
- * setjmp/longjmp misjumps into unrelated code; __builtin_setjmp/longjmp
- * silently no-ops; a manual stack-snapshot-and-restore around the pair
- * still hangs). Stackful coroutines handle PER-PROCESS jump bufs
- * perfectly (a process is only ever "resumed exactly where it yielded")
- * but cannot express processjmpbuf's fundamentally different "same
- * statement, many logical re-entries, must see the RIGHT return value"
- * contract.
+ * process.c's HuPrcCall loops around one extra jmp_buf, processjmpbuf, which
+ * every sleep, child watch and termination longjmps back to after its setjmp
+ * frame has already returned. PPC gcsetjmp only pokes registers, so that works
+ * on hardware; host setjmp/longjmp doing it is undefined and silently
+ * corrupted control flow on this toolchain.
  *
- * The design: don't make host setjmp/longjmp (or anything imitating it)
- * stand in for processjmpbuf at all. Reimplement HuPrcCall's own loop
- * natively -- verified line-by-line against src/game/process.c, which
- * remains the single source of truth for OBSERVABLE BEHAVIOR (canary
- * check byte value, priority-sorted insertion order, exec-state
- * transitions, sleep countdown, pause bits, ...) -- so the one place that
- * genuinely needs "dispatch a process and wait for it to yield" becomes a
- * PLAIN, ORDINARY (blocking, from the caller's point of view) C function
- * call (DispatchProcessAndWait), returning the yielded status as a real
- * return value. No jmp_buf stands in for "the scheduler's own resume
- * point" anymore, so there's nothing for the stack-reuse problem to bite.
- * Each PROCESS gets its own stackful coroutine (created lazily on first
- * dispatch) -- a coroutine yielding is always "resumed exactly where it
- * last switched away", which is precisely what
- * HuPrcSleep/HuPrcChildWatch/HuPrcEnd need.
- *
- * game/process.h's HUPROCESS struct layout is completely UNCHANGED --
- * other decomp files (game/objmain.c, src/REL/*) read/write
- * ->property/->destructor/->child/->parent/->stat/->prio directly, so
- * those fields keep meaning exactly what they always did. Only .jump's
- * INTERNAL role changes (the native coroutine bootstrap reads .lr once,
- * on first dispatch; .sp is unused -- each coroutine has its own stack).
- */
+ * So HuPrcCall's loop is reimplemented natively, with observable behaviour
+ * (canary byte, priority order, state transitions, sleep countdown, pause
+ * bits) matching process.c, and dispatching a process is a plain call
+ * (DispatchProcessAndWait) that returns its yield status. Each process runs on
+ * its own stackful coroutine, created on first dispatch and always resumed
+ * where it yielded. HUPROCESS is unchanged (other decomp files use its
+ * fields); .jump.lr is read once as the entry point and .sp is unused. */
 #include "dolphin.h"
 #include "game/process.h"
 #include "game/memory.h"
 #include "mp6_boot.h"
+#include "mp6_diag.h"
 #include "mp6_console.h"    /* the dev console's per-process slice hook */
+#include "mp6_perf.h"       /* and the performance capture's */
 #include "mp6_diag_probe.h" /* the pull-side scheduler probe at the bottom */
-#include "mp6_quick_play.h" /* Quick Party: board sleeps shortened by its time scale */
+#include "mp6_mods.h" /* Quick Party: board sleeps shortened by its time scale */
 #include "host.h" /* mp6_coro_* context backend + mp6_host_sleep_ns; this
                    * file owns the ENTIRE scheduler (dispatch loop, yield
                    * status, slot-reuse table, HUPROCESS observables) --
@@ -178,67 +146,16 @@ static int DispatchProcessAndWait(HUPROCESS *process)
          * (arena pool by default; OS-managed in the fiber fallback). */
         pf->coro = mp6_coro_create(ProcessTrampoline, process, NULL, MP6_FIBER_STACK_SIZE);
     }
-    /* THE ONE PLACE A PROCESS SLICE CAN BE TIMED.
-     *
-     * `stat game`'s cycle rows are the retail game's own structure -- the
-     * HuPrc processes -- and this switch is the entire boundary of one slice:
-     * control enters the process's coroutine here and comes back when it
-     * yields. Nothing else in the port sees a process run.
-     *
-     * Identity is process->jump.lr, which HuPrcCreate sets to the entry
-     * function and nothing ever rewrites (the native scheduler reads it once,
-     * in ProcessTrampoline; ForceTerminateKilledProcess replaced the original's
-     * lr-rewrite trick precisely so it stays put). So the row a slice belongs
-     * to is the process's own entry symbol, resolved by the same
-     * mp6_symbolize_addr() the OM census names objFuncs with.
-     *
-     * Cost when the console is closed: one relaxed load of
-     * mp6_console_stats_active, the shape every other hot hook in this port
-     * uses -- the clock is never even read. */
-    if (mp6_console_stats_active) {
-        unsigned long long t0 = mp6_host_monotonic_ns();
-        mp6_coro_switch(pf->coro);
-        mp6_console_note_proc_slice((void *)(uintptr_t)(uint32_t)process->jump.lr,
-                                    (long long)(mp6_host_monotonic_ns() - t0));
-    } else {
-        mp6_coro_switch(pf->coro);
-    }
-    /* Resumes here once `process` calls YieldToDispatcher (below), which
-     * runs on `process`'s own context and switches straight back to
-     * whichever context is CURRENTLY the dispatcher -- always this
-     * exact call, since dispatch nests strictly (a process's own
-     * HuPrcChildWatch dispatches ITS children by HuPrcCall being called
-     * recursively... actually HuPrcCall itself is never reentered by
-     * game code; each process yields back to the ONE scheduler loop).
-     * The dispatcher-pointer save/restore for this switch lives inside
-     * mp6_coro_switch itself (src/host/), not here. */
+    mp6_coro_switch(pf->coro);
+    /* Back here once the process yields (YieldToDispatcher switches to the
+         * current dispatcher; mp6_coro_switch keeps that pointer). */
 
     if (g_yieldStatus == 2) {
-        /* Process TERMINATED (gcTerminateProcess -> YieldToDispatcher(2))
-         * -- its coroutine is now permanently parked at that exact yield
-         * point and must never be resumed again. Tear it down now (safe
-         * here: we're back on the DISPATCHER's context, not the dying
-         * one) and free its table slot (.process = NULL, matched by
-         * find_or_create_proc_fiber's own free-slot search above).
-         *
-         * The slot MUST be freed eagerly, not lazily: HuPrcCall's own
-         * case-2 handling (one caller up) does
-         * HuMemDirectFree(processcur->heap) -- which frees the SAME heap
-         * block the HUPROCESS struct itself lives in (see HuPrcCreate) --
-         * immediately freeing that exact address for reuse by the NEXT
-         * HuMemDirectMalloc of a similar size. One-shot "run this
-         * callback as its own HuPrc process" helpers (e.g.
-         * REL/bootDll/opening.c's EventCreate/EventExec) create and
-         * destroy many same-sized processes in quick succession, making
-         * this address reuse routine, not a rare edge case. With a stale
-         * table entry, a NEW process allocated at the OLD process's
-         * just-freed address would match that entry and resume the
-         * ALREADY-DEAD coroutine instead of getting a fresh one -- which
-         * resumes mid-way through the OLD process's own teardown call
-         * chain, never calls the new process's real entry function at
-         * all, and eventually falls back into ProcessTrampoline's
-         * `entry();` return path, tripping its "returned instead of
-         * calling HuPrcEnd()" FATAL. */
+        /* The process terminated: destroy its parked coroutine and free the slot now.
+                 * HuPrcCall's next step frees the heap block the HUPROCESS lives in, and
+                 * one-shot helper processes (opening.c's EventCreate) reuse that address
+                 * at once; a stale entry would resume the dead coroutine for the new
+                 * process instead of starting it. */
         mp6_coro_destroy(pf->coro);
         pf->coro = NULL;
         pf->process = NULL;
@@ -349,10 +266,12 @@ HUPROCESS *HuPrcCreate(void (*func)(void), u16 prio, u32 stackSize, s32 heapSize
         OSReport("process> malloc error size %d\n", allocSize);
         return NULL;
     }
-    printf("[HEAPTRACE] HuPrcCreate: nested HuMemHeapInit(heap=%p, allocSize=%d) "
-           "[sizeof(HUPROCESS)=%zu stackSize=%u heapSize=%d]\n",
-           heap, allocSize, sizeof(HUPROCESS), (unsigned)stackSize, (int)heapSize);
-    fflush(stdout);
+    if (mp6_trace_calls) {
+        printf("[HEAPTRACE] HuPrcCreate: nested HuMemHeapInit(heap=%p, allocSize=%d) "
+               "[sizeof(HUPROCESS)=%zu stackSize=%u heapSize=%d]\n",
+               heap, allocSize, sizeof(HUPROCESS), (unsigned)stackSize, (int)heapSize);
+        fflush(stdout);
+    }
     HuMemHeapInit(heap, allocSize);
     process = HuMemMemoryAlloc(heap, sizeof(HUPROCESS), FAKE_RETADDR);
     stack = HuMemMemoryAlloc(heap, (s32)stackSize, FAKE_RETADDR);
@@ -378,8 +297,10 @@ HUPROCESS *HuPrcCreate(void (*func)(void), u16 prio, u32 stackSize, s32 heapSize
     process->child = NULL;
     process->parent = NULL;
     processcnt++;
-    printf("[PRC] HuPrcCreate: func=%p prio=%u -> process=%p\n", (void *)func, (unsigned)prio, (void *)process);
-    fflush(stdout);
+    if (mp6_trace_calls) {
+        printf("[PRC] HuPrcCreate: func=%p prio=%u -> process=%p\n", (void *)func, (unsigned)prio, (void *)process);
+        fflush(stdout);
+    }
     return process;
 }
 
@@ -417,8 +338,10 @@ HUPROCESS *HuPrcChildCreate(void (*func)(void), u16 prio, u32 stackSize, s32 hea
         return NULL;
     }
     HuPrcChildLink(parent, child);
-    printf("[PRC] HuPrcChildCreate: parent=%p -> child=%p\n", (void *)parent, (void *)child);
-    fflush(stdout);
+    if (mp6_trace_calls) {
+        printf("[PRC] HuPrcChildCreate: parent=%p -> child=%p\n", (void *)parent, (void *)child);
+        fflush(stdout);
+    }
     return child;
 }
 
@@ -522,37 +445,13 @@ void HuPrcDestructorSet(void (*func)(void))
     process->destructor = func;
 }
 
-/* Forces a KILLED-but-not-yet-terminated process straight to termination
- * WITHOUT ever resuming its own stale suspended coroutine state.
- *
- * Real hardware's raw PowerPC sp/lr-poking scheduler (this file's header
- * comment) can unconditionally redirect a killed process's NEXT dispatch
- * straight into HuPrcEnd() by simply overwriting the saved link register
- * -- gclongjmp there always honors whatever `.jump.lr` currently holds,
- * on EVERY resume, not just the first. Stackful coroutines cannot do
- * this: a resume always continues a suspended coroutine exactly where it
- * last yielded, full stop -- there is no way to redirect it elsewhere
- * short of never switching back into it. The original shape (KILLED sets
- * process->jump.lr to HuPrcEnd, then falls through into the SAME dispatch
- * call HUPRC_EXEC_NORMAL uses) is still correct for a process's OWN
- * first-ever dispatch, which legitimately reads .jump.lr as its entry
- * point in ProcessTrampoline -- but silently does nothing useful for a
- * KILLED process that was already dispatched at least once before: its
- * coroutine resumes exactly where IT last called HuPrcVSleep/HuPrcSleep,
- * completely unaware it was ever killed, and keeps executing its own
- * remaining scripted statements for one more slice -- which can reference
- * resources the KILLER already tore down in the very same tick (e.g. a
- * parent that calls HuPrcKill(eventProcess) and then immediately frees
- * the windows that process's script still touches, with no yield in
- * between -- the killed process's next resume then indexes a freed
- * HUSPR_GROUP). This function closes that gap by doing exactly what a
- * real, already-executing `HuPrcEnd()` call would do
- * (HuPrcChildKill/HuPrcChildUnlink/unlink-from-processtop/processcnt--)
- * directly on the DISPATCHER's own context, then discards the killed
- * process's coroutine (if one was ever created) instead of ever switching
- * back into its stale suspended state -- functionally identical to real
- * hardware's immediate redirect, achieved by skipping the resume entirely
- * rather than retargeting it. */
+/* Terminate a killed process without resuming its coroutine. Hardware's
+ * scheduler redirected a killed process into HuPrcEnd by rewriting the saved
+ * link register; a coroutine can only resume where it yielded, so a killed
+ * process kept running its script one more slice and could touch resources
+ * its killer had just freed. This does HuPrcEnd's work (child kill/unlink,
+ * removal from the list, processcnt--) on the dispatcher's context and
+ * discards the coroutine. */
 static void ForceTerminateKilledProcess(HUPROCESS *process)
 {
     ProcFiber *pf;
@@ -583,9 +482,6 @@ void HuPrcCall(s32 tick)
      * HuPrcCall is reached only after HuMemInitAll, and processcur is the live
      * parent the prolog expects. The helper is a one-shot/no-op without the
      * explicit MP6_TEST_LOAD_DLL environment lever. */
-    if (processcur != NULL) {
-        mp6_dll_bridge_selftest_check_env();
-    }
     ret = 0; /* was `gcsetjmp(&processjmpbuf)` -- always 0 on the one, direct
               * call HuPrcCall itself ever makes; every LATER update to
               * `ret` below is a plain assignment or DispatchProcessAndWait's
@@ -654,15 +550,7 @@ void HuPrcCall(s32 tick)
                 break;
 
             case HUPRC_EXEC_KILLED:
-                /* See ForceTerminateKilledProcess's comment above -- a
-                 * process already dispatched at least once before being
-                 * killed must NOT be resumed again (its stale coroutine
-                 * would just keep running its own remaining script,
-                 * unaware it was killed); one that's never been dispatched
-                 * yet still needs its first-ever entry redirected to
-                 * HuPrcEnd, which ForceTerminateKilledProcess also
-                 * achieves directly (no coroutine exists yet to discard in
-                 * that case -- harmless). */
+                /* Never resume a killed process; this also covers one never dispatched. */
                 ForceTerminateKilledProcess(process);
                 ret = 2;
                 break;
@@ -715,21 +603,6 @@ void HuPrcAllPause(s32 flag)
     }
 }
 
-/* Pull-side scheduler probe (include/mp6_diag_probe.h). processcnt and the
- * fiber table were already maintained on every path and had no reader at all;
- * these add no measurement and have no side effect on what they report. */
-int mp6_diag_process_count(void) { return (int)processcnt; }
-
-int mp6_diag_process_fibers(void)
-{
-    int i, used = 0;
-    for (i = 0; i < g_procFiberCount; i++) {
-        if (g_procFibers[i].process != NULL) used++;
-    }
-    return used;
-}
-
-int mp6_diag_process_fiber_max(void) { return MP6_MAX_PROC_FIBERS; }
 
 void HuPrcAllUPause(s32 flag)
 {

@@ -1,0 +1,4 @@
+--- a/src/REL/m617dll/player_com.c
++++ b/src/REL/m617dll/player_com.c
+@@ -2,0 +3 @@
++#include <string.h>

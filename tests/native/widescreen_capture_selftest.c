@@ -2,8 +2,8 @@
 #include "game/hu3d.h"
 #include "game/disp.h"
 
-HU3D_WATER Hu3DWaterData;
-s16 Hu3DCameraBit;
+HU3D_WATER lbl_80264C78;
+s16 lbl_802C01A4;
 static int width, mipmap, copies;
 static char water[640*480*2], fileSelect[640*480*2], modeSelect[640*480*4];
 static GXTexFmt expectedFormat;
@@ -22,21 +22,21 @@ void GXCopyTex(void *ptr,GXBool clear) {
 
 int main(void)
 {
-    Hu3DCameraBit=1; Hu3DWaterData.cameraBit=1; Hu3DWaterData.fbWater=water;
+    lbl_802C01A4=1; lbl_80264C78.cameraBit=1; lbl_80264C78.fbWater=water;
     for (int i=0;i<5;++i) {
         width=(int[]){640,848,1120,2560,640}[i];
         expectedFormat=GX_TF_RGB565;
-        mipmap=0; fn_1_7DEC();
+        mipmap=0; fn_1_7DEC(10);
         for (mipmap=0;mipmap<2;++mipmap) {
-            Hu3DWaterData.mipMapF=mipmap;
+            lbl_80264C78.mipMapF=mipmap;
             CopyWaterFb(0);
         }
         mipmap=0; expectedFormat=GX_TF_RGBA8;
         mp6_mdsel_capture(modeSelect);
     }
     assert(copies==20);
-    Hu3DCameraBit=2; CopyWaterFb(0);
-    lbl_1_bss_C=0; fn_1_7DEC();
+    lbl_802C01A4=2; CopyWaterFb(0);
+    lbl_1_bss_C=0; fn_1_7DEC(10);
     assert(copies==20);
     return 0;
 }

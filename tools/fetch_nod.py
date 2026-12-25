@@ -246,10 +246,6 @@ def check_host_install(system=None, machine=None):
     return True, None
 
 
-def verify_host_install(system=None, machine=None):
-    return check_host_install(system, machine)[0]
-
-
 def fetch_licenses():
     os.makedirs(NOD_DIR, exist_ok=True)
     for name, (url, digest) in LICENSES.items():
@@ -799,10 +795,6 @@ def check_android_install():
     if not os.path.isfile(artifact) or _sha256_file(artifact) != manifest.get("artifact_sha256"):
         return False, f"Android nod library is missing/stale/corrupt: {artifact}"
     return True, None
-
-
-def verify_android_install():
-    return check_android_install()[0]
 
 
 def _fetch_android_locked():

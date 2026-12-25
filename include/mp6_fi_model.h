@@ -1,12 +1,8 @@
-/* MP6 native port -- identity metadata for side-effect-free frame replay.
- *
- * Unlocked-FPS replays never call Hu3DExec.  The real tick's GX stream is
- * retained and submitted again, with selected matrix payloads rewritten.
- * This module supplies the information a byte stream does not carry itself:
- * stable model generations, the active model/camera draw context, and the
- * previous/current camera poses used to reject camera cuts.  All state here is
- * host render state and is carved out of savestates.
- */
+/* Identity metadata for Unlocked FPS replay, which resubmits the real tick's
+ * GX stream with rewritten matrices instead of calling Hu3DExec. Supplies what
+ * the stream lacks: model generations, the active model/camera context, and
+ * camera poses for cut detection. Host render state, carved out of
+ * savestates. */
 #ifndef MP6_FI_MODEL_H
 #define MP6_FI_MODEL_H
 
@@ -20,6 +16,14 @@ extern "C" {
  * keys include it, so a killed model and a new model reusing the same slot can
  * never inherit each other's matrix history. */
 void mp6_fi_model_identity_new(int model_id);
+uint32_t mp6_fi_model_generation(int model_id);
+/* Invalidates host caches of immutable HSF allocation addresses, including
+ * data shared by linked slots and addresses restored from a savestate. */
+uint64_t mp6_fi_model_asset_epoch(void);
+
+/* A live authored skinned mesh may smooth position across a sharp turn
+ * while replay keeps the current basis. Reject stale model identities. */
+int mp6_fi_model_skinned_turn(int model, uint32_t generation, unsigned object);
 
 /* Hu3DExec brackets real draws with this context.  The GXLoadPosMtxImm bridge
  * consumes one ordinal for each matrix load and records
@@ -29,6 +33,9 @@ void mp6_fi_capture_camera(int camera_id);
 void mp6_fi_capture_model_begin(int model_id);
 void mp6_fi_capture_model_end(void);
 void mp6_fi_capture_auxiliary_begin(int model_id, int object_index);
+void mp6_fi_capture_material_begin(int model_id, int object_index);
+/* The mesh's depth-only copy for depth of field (mp6_dof_surface_draw.h). */
+void mp6_fi_capture_surface_begin(int model_id, int object_index);
 /* Validated authored object identity, shared by visible and private AO draws.
  * The one-shot hint labels only the next position load; it never opens a
  * model/camera context or changes the surrounding emission ordinal. */
@@ -44,40 +51,28 @@ int mp6_fi_capture_context_next(int *camera_id, int *model_id,
  * it to tick N is visible) from one outside every camera (sprites, wipes, the
  * shadow/reflect passes -- screen-space, so pinning it is not). */
 int mp6_fi_capture_camera_id(void);
+/* Root model of the immediate or restored deferred draw bracket, or -1. */
+int mp6_fi_capture_root_model(void);
 
-/* DEFERRED-DRAW IDENTITY (the pan-phase defect, docs/history/F3_LEAF_STROBE.md
- * section 7).  Hu3DDraw does not emit every object where it decides to draw it:
- * translucent / NEAR / ALTBLEND / z-compare-off objects and every hook-func
- * (particle) model are pushed onto the z-sorted DrawObjData list and emitted
- * later by Hu3DDrawPost -- which runs AFTER mp6_fi_capture_model_end() and in
- * DEPTH order, not push order.  On the w01 board that is two thirds of the
- * frame's position matrices, and without identity none of them can ever pair:
- * they are pinned to tick N on every interpolated present while the bracketed
- * third advances, which is invisible with a still camera and is the whole
- * artifact during a pan.
- *
- * Identity is therefore RESERVED at push time, where the model bracket is still
- * open, and re-installed at emit time:
- *   reset  -- Hu3DDrawPreInit, once per (camera, layer) batch
- *   push   -- each DrawObjIdx++ site, binding that slot to the open bracket's
- *             model and to a per-model PUSH-ORDER rank (`sub`)
- *   begin  -- Hu3DDrawPost, per draw object, keyed by its DrawObjData index
- * `sub` is push-order, so the depth sort permuting the emission order cannot
- * disturb it; a model whose deferred membership actually changes still fails
- * the group-integrity census in frame_interp.c and snaps for that one tick. */
+/* Deferred-draw identity. Translucent, NEAR, ALTBLEND, z-compare-off and
+ * hook-func models are pushed to DrawObjData and emitted later in depth order
+ * by Hu3DDrawPost, after the model bracket closed (two thirds of w01's
+ * matrices). Without identity they freeze on interpolated frames during a pan.
+ * So identity is reserved at push and reinstalled at emit:
+ *   reset  Hu3DDrawPreInit, once per (camera, layer) batch
+ *   push   each DrawObjIdx++ site: slot -> open model + push-order rank `sub`
+ *   begin  Hu3DDrawPost, per draw object
+ * `sub` ignores the depth sort; a model whose deferred set changes fails the
+ * group check in frame_interp.c and snaps for one tick. */
 void mp6_fi_capture_defer_reset(void);
 void mp6_fi_capture_defer_push(int draw_obj_index);
 void mp6_fi_capture_defer_begin(int draw_obj_index);
 
-/* LAYER-HOOK IDENTITY.  A layer hook (Hu3DLayerHookSet) draws inside a camera
- * bracket but owns no model slot: HuSprLayerHook, the water / framebuffer-copy
- * passes, Hu3DZClear.  Several of those emit world-space matrices (hsfanim.c
- * loads Hu3DCameraMtx itself as the modelview), so they move with a pan exactly
- * like a model does and must pair for the same reason.  Their identity lives in
- * a pseudo-slot namespace above HU3D_MODEL_MAX and is generation-stamped from
- * the hook function pointer, so installing a different hook in the same slot
- * cannot inherit the previous one's motion.  Closed with
- * mp6_fi_capture_model_end() like any other bracket. */
+/* Layer-hook identity. Layer hooks (HuSprLayerHook, water and copy passes,
+ * Hu3DZClear) draw inside a camera bracket without a model slot, and some emit
+ * world-space matrices, so they need pairing too. They use pseudo-slots above
+ * HU3D_MODEL_MAX, generation-stamped by hook function, so a new hook in the
+ * same slot starts fresh. Closed with mp6_fi_capture_model_end(). */
 void mp6_fi_capture_layer_hook_begin(int hook_slot, const void *hook_fn);
 
 /* Rotate the real-tick camera snapshots after the real present.  A matrix pair
@@ -85,6 +80,10 @@ void mp6_fi_capture_layer_hook_begin(int hook_slot, const void *hook_fn);
  * all remained below their cut thresholds. */
 void mp6_fi_model_snapshot(void);
 int mp6_fi_model_camera_stable(int camera_id);
+/* The view matrices (Hu3DCameraSet's MTXLookAt) camera_id drew the last two
+ * sealed ticks with, newest first. 0 unless both exist and the camera did not
+ * cut between them (mp6_fi_model_camera_stable). */
+int mp6_fi_model_camera_views(int camera_id, float cur[3][4], float prev[3][4]);
 
 /* Drop camera history and invalidate every live slot generation after a
  * feature transition or savestate restore. */

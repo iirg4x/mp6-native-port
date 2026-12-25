@@ -1,0 +1,11 @@
+--- a/src/REL/m611DLL/player.cpp
++++ b/src/REL/m611DLL/player.cpp
+@@ -63 +63 @@
+-ListRoot<PlayerState> lbl_1_bss_1BC;
++MP6_REL_OBJECT(ListRoot<PlayerState>, lbl_1_bss_1BC);
+@@ -964 +964 @@
+-    static f64 separationDistance = 2.3 * 100;
++    static const f64 separationDistance = 2.3 * 100;
+@@ -1284 +1284 @@
+-    static s32 motionLength = static_cast<s32>(secondsToFrames(0.55f));
++    const s32 motionLength = static_cast<s32>(secondsToFrames(0.55f));

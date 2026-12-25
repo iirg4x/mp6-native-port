@@ -1,0 +1,74 @@
+--- a/src/REL/m628DLL/effects.cpp
++++ b/src/REL/m628DLL/effects.cpp
+@@ -3,0 +4,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_ambient_occlusion.h"
+@@ -54 +56 @@
+-    C_MTXLightPerspective(lightPerspective, camera->fov, camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
++    C_MTXLightPerspective(lightPerspective, mp6_widescreen_camera_draw_fov(0, camera->fov), camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -58 +60 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 480);
+@@ -110 +112 @@
+-        &callbacks, std::bind1st(std::mem_fun(&PointLineEffect::fn_1_760C), this), 0);
++        &callbacks, [this](const EventPacket &event) { fn_1_760C(event); }, 0);
+@@ -227 +229 @@
+-    firstSource = &const_cast<const std::vector<Vec> &>(points).at(0);
++    firstSource = &const_cast<const RelVector<Vec> &>(points).at(0);
+@@ -233 +235 @@
+-        loopSource = &const_cast<const std::vector<Vec> &>(points).at(pointIndex);
++        loopSource = &const_cast<const RelVector<Vec> &>(points).at(pointIndex);
+@@ -238 +240 @@
+-    lastSource = &const_cast<const std::vector<Vec> &>(points).at(pointCount - 1);
++    lastSource = &const_cast<const RelVector<Vec> &>(points).at(pointCount - 1);
+@@ -240,0 +243 @@
++    GXEnd();
+@@ -322,0 +326 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -350 +354 @@
+-        &this->callbacks, std::bind1st(std::mem_fun(&SpriteParticleEffect::fn_1_879C), this), 0);
++        &this->callbacks, [this](const EventPacket &event) { fn_1_879C(event); }, 0);
+@@ -559 +563 @@
+-        RenderPoint element = const_cast<const std::vector<RenderPoint> &>(elements).at(index);
++        RenderPoint element = const_cast<const RelVector<RenderPoint> &>(elements).at(index);
+@@ -583,0 +588 @@
++            GXEnd();
+@@ -691 +696 @@
+-        &callbacks, std::bind1st(std::mem_fun(&FadingLineEffect::fn_1_9934), this), 0);
++        &callbacks, [this](const EventPacket &event) { fn_1_9934(event); }, 0);
+@@ -868 +873 @@
+-        LineFadeState lineState = const_cast<const std::vector<LineFadeState> &>(frames).at(index);
++        LineFadeState lineState = const_cast<const RelVector<LineFadeState> &>(frames).at(index);
+@@ -894,0 +900 @@
++            GXEnd();
+@@ -982,0 +989 @@
++    mp6_ao_model_mark_world_effect(particleModelId);
+@@ -1003 +1010 @@
+-        &this->callbacks, std::bind1st(std::mem_fun(&ParticleOwner::fn_1_A688), this), 0);
++        &this->callbacks, [this](const EventPacket &event) { fn_1_A688(event); }, 0);
+@@ -1120,0 +1128 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -1140 +1148 @@
+-        &callbacks, std::bind1st(std::mem_fun(&TexturedQuadEffect::fn_1_AE30), this), 0);
++        &callbacks, [this](const EventPacket &event) { fn_1_AE30(event); }, 0);
+@@ -1210,0 +1219 @@
++    GXEnd();
+@@ -1306,0 +1316 @@
++    mp6_ao_model_mark_world_effect(particleId);
+@@ -1321 +1331 @@
+-        &this->callbacks, std::bind1st(std::mem_fun(&DriftingParticleEffect::fn_1_BA40), this), 0);
++        &this->callbacks, [this](const EventPacket &event) { fn_1_BA40(event); }, 0);
+@@ -1473,0 +1484 @@
++    mp6_ao_model_mark_world_effect(rotatingModel->id());
+@@ -1476,0 +1488 @@
++    mp6_ao_model_mark_world_effect(shadowModel->id());
+@@ -1495 +1507 @@
+-        &callbacks, std::bind1st(std::mem_fun(&TexturedModelEffect::fn_1_C6B0), this), 0);
++        &callbacks, [this](const EventPacket &event) { fn_1_C6B0(event); }, 0);
+@@ -1566 +1578 @@
+-    C_MTXLightPerspective(perspective, camera->fov, 1.2f, 0.5f, -0.5f, 0.5f, 0.5f);
++    C_MTXLightPerspective(perspective, mp6_widescreen_camera_draw_fov(lbl_802C01A6, camera->fov), camera->aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -1658,0 +1671 @@
++        GXEnd();
+@@ -1711,0 +1725 @@
++    GXEnd();

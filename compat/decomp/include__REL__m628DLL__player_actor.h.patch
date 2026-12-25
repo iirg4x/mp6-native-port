@@ -1,0 +1,6 @@
+--- a/include/REL/m628DLL/player_actor.h
++++ b/include/REL/m628DLL/player_actor.h
+@@ -20,0 +21 @@
++    MP6_REL_ALLOCATORS
+@@ -34,0 +36 @@
++    MP6_REL_ALLOCATORS

@@ -13,6 +13,13 @@ static HU3D_MODELID lbl_1_bss_2F4[4][3];
 static int lbl_1_data_28[4] = {1,2,4,8};
 static HuVec2f lbl_1_data_48[4] = {{0,0},{3208,0},{4346,1673},{996,3610}};
 static struct {int stageSection;} lbl_1_bss_114[4];
+static struct {HuVecF center;} lbl_1_bss_4CC[4];
+/* A camera resting where fn_1_4BE0 holds it in its player's section. */
+static void settle(int player)
+{
+    int stage = lbl_1_bss_114[player].stageSection;
+    lbl_1_bss_4CC[player].center = (HuVecF){lbl_1_data_48[stage].x + 1200, lbl_1_data_48[stage].y + 300, 0};
+}
 static int enabled = 1, reads, creates, frees, extensions, failRead, failCreate;
 static float factor = 1.75f;
 int mp6_widescreen_enabled(void) { return enabled; }
@@ -84,7 +91,10 @@ int main(void)
     assert(models[portWideBackdrops[3][1]].cameraBit==0 && models[18].cameraBit==15);
     enabled=1;
     for (int frame=0; frame<100; ++frame) {
-        for (int player=0; player<4; ++player) lbl_1_bss_114[player].stageSection=(frame+player)%4;
+        for (int player=0; player<4; ++player) {
+            lbl_1_bss_114[player].stageSection=(frame+player)%4;
+            settle(player);
+        }
         portWideWallsUpdate();
         for (int stage=0; stage<4; ++stage) for (int side=0; side<2; ++side) {
             int wide=portWideWalls[stage][side], native=lbl_1_bss_2BC[stage][side];
@@ -104,6 +114,17 @@ int main(void)
             assert(models[wide].attr & HU3D_MOTATTR_LOOP);
         }
     }
+    /* A camera easing up from section 1 to 2 still frames section 1: its
+     * companions stay on that camera until it arrives, then hand over. */
+    for (int player=0; player<4; ++player) { lbl_1_bss_114[player].stageSection=1; settle(player); }
+    portWideWallsUpdate();
+    lbl_1_bss_114[0].stageSection=2;
+    portWideWallsUpdate();
+    assert(models[portWideBackdrops[1][0]].cameraBit==15 && models[portWideWalls[2][0]].cameraBit==1);
+    lbl_1_bss_4CC[0].center.y=lbl_1_data_48[2].y - 600; portWideWallsUpdate();
+    assert(models[portWideBackdrops[1][0]].cameraBit==15);
+    settle(0); portWideWallsUpdate();
+    assert(models[portWideBackdrops[1][0]].cameraBit==14 && models[portWideWalls[2][0]].cameraBit==1);
     /* Visibility and winner camera restrictions belong to the native scene. */
     models[0].attr=HU3D_ATTR_DISPOFF; portWideWallsUpdate();
     assert(models[portWideWalls[0][0]].attr & HU3D_ATTR_DISPOFF);
@@ -111,7 +132,7 @@ int main(void)
     assert(!(models[portWideWalls[0][0]].attr & HU3D_ATTR_DISPOFF));
     portWallCameras[3][0]=2;
     portBackdropCameras[3][1]=portBackdropCameras[3][2]=2;
-    for (int player=0; player<4; ++player) lbl_1_bss_114[player].stageSection=3;
+    for (int player=0; player<4; ++player) { lbl_1_bss_114[player].stageSection=3; settle(player); }
     portWideWallsUpdate();
     assert(models[portWideWalls[3][0]].cameraBit==2 && models[6].cameraBit==0);
     assert(models[portWideBackdrops[3][1]].cameraBit==2 && models[18].cameraBit==0);

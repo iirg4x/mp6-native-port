@@ -1,0 +1,10 @@
+--- a/src/REL/mgmrenshodll/course.c
++++ b/src/REL/mgmrenshodll/course.c
+@@ -0,0 +1 @@
++#include "mp6_widescreen.h"
+@@ -104,0 +106,2 @@
++    /* Finish static margins before motion and map ownership are bound. */
++    mp6_widescreen_extend_alley(lbl_1_bss_FC->mdlId[modelIndex], modelIndex, MgModePlayNum);
+@@ -537 +540 @@
+-    } else if (MgModePlayNum <= 100) {
++    } else {

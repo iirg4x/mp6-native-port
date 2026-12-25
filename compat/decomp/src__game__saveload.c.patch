@@ -1,0 +1,125 @@
+--- a/src/game/saveload.c
++++ b/src/game/saveload.c
+@@ -12 +12 @@
+-#include "game/window.h"
++#include "mp6_window.h"
+@@ -17,0 +18,14 @@
++
++#include "game/esprite.h"
++#include "mp6_widescreen.h"
++#include "stdio.h"
++#include "string.h"
++/* MP6 native port: the save-box payload is the CONSOLE (big-endian, MWCC
++ * MSB-first-bitfield) byte image of GW_COMMON/GW_SYSTEM/GW_PLAYER -- kept
++ * byte-true so cards keep interchanging with Dolphin. The six struct<->
++ * saveBuf memcpy boundaries below marshal field-wise through src/os/
++ * save_endian.c instead (see include/mp6_save_endian.h for the whole
++ * design). Load side converts AFTER the box bytes are located (buffer
++ * stays BE); save side composes the BE image directly into the buffer
++ * (the card image never holds a native-endian word). */
++#include "mp6_save_endian.h"
+@@ -217,10 +231,12 @@
+-    erasedFileData = HuMemDirectMalloc(HEAP_HEAP, size);
+-    // memset has a zero byte count, so only the six-byte ERASE marker is initialized before the
+-    // full size is written to the card; the remaining bytes are uninitialized.
+-    memset(erasedFileData, size, 0);
+-    memcpy(erasedFileData, SLEraseStr, sizeof(SLEraseStr));
+-    result = HuCardWriteIdle(&curFileInfo, erasedFileData, size, 0);
+-    if(result == CARD_RESULT_READY) {
+-        result = HuCardWriteIdle(&curFileInfo, saveData, size, 0);
+-    }
+-    HuMemDirectFree(erasedFileData);
++    erasedFileData = size >= sizeof(SLEraseStr) ? HuMemDirectMalloc(HEAP_HEAP, size) : NULL;
++    if(erasedFileData == NULL) {
++        result = CARD_RESULT_FATAL_ERROR;
++    } else {
++        memset(erasedFileData, 0, size);
++        memcpy(erasedFileData, SLEraseStr, sizeof(SLEraseStr));
++        result = HuCardWriteIdle(&curFileInfo, erasedFileData, size, 0);
++        if(result == CARD_RESULT_READY) {
++            result = HuCardWriteIdle(&curFileInfo, saveData, size, 0);
++        }
++        HuMemDirectFree(erasedFileData);
++    }
+@@ -432,2 +448,3 @@
+-    memcpy(&saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_COMMON_OFS], &lbl_80265E30,
+-        sizeof(GW_COMMON));
++    /* MP6 native port: compose the box's BE GW_COMMON image field-wise (was
++     * a raw memcpy of the little-endian native struct). */
++    mp6_save_common_to_be(&saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_COMMON_OFS], &lbl_80265E30);
+@@ -444 +461,2 @@
+-    memcpy(&saveBuf[slotNo][boxDataOffset+SAVE_BOX_COMMON_OFS], commonData, sizeof(GW_COMMON));
++    /* MP6 native port: BE compose, same as SLCommonSet. */
++    mp6_save_common_to_be(&saveBuf[slotNo][boxDataOffset+SAVE_BOX_COMMON_OFS], commonData);
+@@ -452,2 +470,3 @@
+-    memcpy(&saveBuf[curSlotNo][boxDataOffset + SAVE_BOX_BOARD_SYSTEM_OFS], &lbl_80265B70,
+-           sizeof(GW_SYSTEM));
++    /* MP6 native port: BE compose for the box's board section too (same
++     * boundary as SLCommonSet; GW_SYSTEM then GW_PLAYER[GW_PLAYER_MAX]). */
++    mp6_save_system_to_be(&saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_BOARD_SYSTEM_OFS], &lbl_80265B70);
+@@ -455,3 +474 @@
+-        memcpy(&saveBuf[curSlotNo]
+-                       [boxDataOffset + SAVE_BOX_BOARD_PLAYER_OFS + (i * sizeof(GW_PLAYER))],
+-               &lbl_80265750[i], sizeof(GW_PLAYER));
++        mp6_save_player_to_be(&saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_BOARD_PLAYER_OFS+(i*sizeof(GW_PLAYER))], &lbl_80265750[i]);
+@@ -566,5 +583,2 @@
+-        if(result >= 0) {
+-            u16 *storedChecksum = ((u16 *)&saveBuf[curSlotNo][SAVE_BOX_SIZE]);
+-            u16 calculatedChecksum = SLCheckSumGet(0, SAVE_BOX_SIZE);
+-            // This comparison has no effect; the routine still returns FALSE below.
+-            *storedChecksum == calculatedChecksum;
++        if(result >= 0 && !SLCheckSumCheck()) {
++            result = CARD_RESULT_BROKEN;
+@@ -574 +588 @@
+-    return FALSE;
++    return result >= 0 ? TRUE : FALSE;
+@@ -583,2 +597,5 @@
+-    memcpy(&lbl_80265E30, &saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_COMMON_OFS],
+-        sizeof(GW_COMMON));
++    /* MP6 native port: box bytes are console big-endian -- unmarshal
++     * field-wise into the native struct (was a raw memcpy, which left every
++     * multi-byte field byte-swapped: the "x9999 stars / 01/00/0000 date"
++     * file-select tags). */
++    mp6_save_common_from_be(&lbl_80265E30, &saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_COMMON_OFS]);
+@@ -594 +611,2 @@
+-    memcpy(commonData, &saveBuf[slotNo][boxDataOffset+SAVE_BOX_COMMON_OFS], sizeof(GW_COMMON));
++    /* MP6 native port: BE unmarshal, same as SLCommonLoad. */
++    mp6_save_common_from_be(commonData, &saveBuf[slotNo][boxDataOffset+SAVE_BOX_COMMON_OFS]);
+@@ -602,2 +620,3 @@
+-    memcpy(&lbl_80265B70, &saveBuf[curSlotNo][boxDataOffset + SAVE_BOX_BOARD_SYSTEM_OFS],
+-           sizeof(GW_SYSTEM));
++    /* MP6 native port: BE unmarshal for the board section, mirroring
++     * SLBoardSave. */
++    mp6_save_system_from_be(&lbl_80265B70, &saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_BOARD_SYSTEM_OFS]);
+@@ -605,4 +624 @@
+-        memcpy(&lbl_80265750[i],
+-               &saveBuf[curSlotNo]
+-                       [boxDataOffset + SAVE_BOX_BOARD_PLAYER_OFS + (i * sizeof(GW_PLAYER))],
+-               sizeof(GW_PLAYER));
++        mp6_save_player_from_be(&lbl_80265750[i], &saveBuf[curSlotNo][boxDataOffset+SAVE_BOX_BOARD_PLAYER_OFS+(i*sizeof(GW_PLAYER))]);
+@@ -646 +662,7 @@
+-    u16 *storedChecksum = (u16 *)&saveBuf[slotNo][boxDataOffset+SAVE_BOX_SIZE-2];
++    /* MP6 native port: the stored checksum is two BIG-ENDIAN bytes --
++     * SLCheckSumBoxSet writes (sum>>8) then (sum&0xFF) byte-wise, and the
++     * byte-wise sum itself is endian-neutral. Only this u16 LOAD was
++     * endian-sensitive: on GC it read the two bytes big-endian and
++     * matched; natively it byte-swapped and flagged every console/Dolphin
++     * save box "Broken" ("Data 1 is corrupted"). Compose explicitly. */
++    u8 *storedChecksum = &saveBuf[slotNo][boxDataOffset+SAVE_BOX_SIZE-2];
+@@ -648 +670 @@
+-    if(*storedChecksum == calculatedChecksum) {
++    if((u16)((storedChecksum[0] << 8) | storedChecksum[1]) == calculatedChecksum) {
+@@ -1105,0 +1128 @@
++        espAttrSet(backdropSpriteId, MP6_HUSPR_ATTR_WIDE_BACKDROP);
+@@ -1125,0 +1149 @@
++        espAttrSet(backdropSpriteId, MP6_HUSPR_ATTR_WIDE_BACKDROP);
+@@ -1163 +1187 @@
+-    HuWinInsertMesSizeGet((s32)bankAwardMes, 0);
++    mp6_window_measure_insert_text(bankAwardMes, 0);
+@@ -1167 +1191 @@
+-    HuWinInsertMesSet(winId, (s32)bankAwardMes, 0);
++    mp6_window_insert_text(winId, bankAwardMes, 0);
+@@ -1193,0 +1218 @@
++        espAttrSet(backdropSpriteId, MP6_HUSPR_ATTR_WIDE_BACKDROP);
+@@ -1211,0 +1237 @@
++        espAttrSet(backdropSpriteId, MP6_HUSPR_ATTR_WIDE_BACKDROP);

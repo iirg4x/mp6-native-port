@@ -1,0 +1,34 @@
+--- a/src/REL/framework/subthread.cpp
++++ b/src/REL/framework/subthread.cpp
+@@ -29 +28,0 @@
+-#include "REL/framework/hu_archive.h"
+@@ -38 +37 @@
+-    return OSGetThreadPriority(OSGetCurrentThread());
++    return CThread::currentPriority();
+@@ -43 +42 @@
+-ThreadEntry::ThreadEntry(unsigned long stackBytes)
++ThreadEntry::ThreadEntry(u32 stackBytes)
+@@ -53 +52 @@
+-    return (bool)OSIsThreadTerminated(worker->m_th);
++    return worker->m_th.hasTerminated();
+@@ -61 +60 @@
+-    if (OSIsThreadTerminated(m_th)) {
++    if (m_th.hasTerminated()) {
+@@ -65,2 +64 @@
+-    OSResumeThread(m_th);
+-    OSWaitSemaphore(handoffSemaphore);
++    m_th.resume();
+@@ -69 +66,0 @@
+-    OSCheckActiveThreads();
+@@ -77,2 +73,0 @@
+-    assert(::OSGetCurrentThread() == m_th);
+-
+@@ -80 +75 @@
+-    assert(!::OSIsThreadTerminated(m_th));
++    assert(!m_th.hasTerminated());
+@@ -82,2 +77 @@
+-    OSSignalSemaphore(handoffSemaphore);
+-    OSSuspendThread(m_th);
++    m_th.suspend();
+@@ -93 +86,0 @@
+-    OSSignalSemaphore(worker->handoffSemaphore);

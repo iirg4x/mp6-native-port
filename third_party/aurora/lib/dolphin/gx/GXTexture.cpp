@@ -6,7 +6,12 @@
 #include "dolphin/gx/GXAurora.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "tracy/Tracy.hpp"
 
@@ -145,10 +150,115 @@ static u32 mp6_stable_obj_id(const void* data, u32 a, u32 b, u32 c) {
  * strictly better than sampling them. Unchanged content still yields an
  * identical fingerprint, so patch 0005's per-frame cache-hit behaviour
  * (the reason any of this is sampled rather than counted) is intact. */
+static u32 mp6_sampled_fingerprint(const void* data, u32 byteSize);
+
+/* The sampled fingerprint below reads 64 chunks spread over the texture: 64
+ * cache misses on a phone for every GXInitTexObj, which the game repeats for
+ * every texture it draws, every frame (~6% of the board's game thread on the
+ * S22+). Its value only changes when the bytes change, so it is remembered
+ * per (address, size) and taken again only when memory there may have
+ * changed: the host reports every heap release, CPU cache flush, disc read
+ * and ARAM copy (aurora_texture_fingerprint_forget), stamping the 4 KB pages
+ * they cover. A remembered value is trusted while none of its pages carry a
+ * newer stamp, and is taken again anyway on every 8th use, so a write nobody
+ * reports is still seen within a few frames. MP6_TEXTURE_FINGERPRINT_MEMO=0
+ * takes it every time, as before. */
+namespace mp6fp {
+constexpr u32 kPageShift = 12;
+constexpr u32 kPageSlots = 1u << 16; // hashed pages; a collision only forgets more
+constexpr u32 kRecheckMask = 7;
+std::atomic<u32> g_pageStamp[kPageSlots];
+std::atomic<u32> g_stamp{1};
+std::atomic<u32> g_everything{0}; // stamp of a change too large to stamp page by page
+
+struct Entry {
+  const void* data;
+  u32 size;
+  u32 fp;
+  u32 stamp; // g_stamp when fp was taken
+  u32 uses;
+};
+constexpr u32 kEntries = 4096;
+
+static bool enabled() {
+  static const bool on = [] {
+    const char* env = std::getenv("MP6_TEXTURE_FINGERPRINT_MEMO");
+    return !(env != nullptr && env[0] == '0');
+  }();
+  return on;
+}
+
+static void forget(const void* begin, const void* end) {
+  const uintptr_t b = reinterpret_cast<uintptr_t>(begin);
+  const uintptr_t e = reinterpret_cast<uintptr_t>(end);
+  if (e <= b) return;
+  const u32 stamp = g_stamp.fetch_add(1, std::memory_order_acq_rel) + 1;
+  const uintptr_t first = b >> kPageShift, last = (e - 1) >> kPageShift;
+  if (last - first >= kPageSlots) {
+    g_everything.store(stamp, std::memory_order_release);
+    return;
+  }
+  for (uintptr_t page = first; page <= last; ++page) {
+    g_pageStamp[page & (kPageSlots - 1)].store(stamp, std::memory_order_release);
+  }
+}
+
+static bool unchanged_since(const void* data, u32 size, u32 stamp) {
+  // Stamps only grow (u32 wrap is billions of reports away; it would at worst forget).
+  if (static_cast<int32_t>(g_everything.load(std::memory_order_acquire) - stamp) > 0) return false;
+  const uintptr_t b = reinterpret_cast<uintptr_t>(data);
+  const uintptr_t first = b >> kPageShift, last = (b + size - 1) >> kPageShift;
+  for (uintptr_t page = first; page <= last; ++page) {
+    if (static_cast<int32_t>(g_pageStamp[page & (kPageSlots - 1)].load(std::memory_order_acquire) - stamp) > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+} // namespace mp6fp
+
 static u32 mp6_content_fingerprint(const void* data, u32 byteSize) {
   if (data == nullptr || byteSize == 0 || (uintptr_t)data < 0x10000) {
     return 1u; // no real data yet -- stable, distinct from 0 ("uncached")
   }
+  if (!mp6fp::enabled()) return mp6_sampled_fingerprint(data, byteSize);
+  // Windows copies static TLS into every new thread, including driver and
+  // audio workers. Only threads hashing GX textures need this 96 KiB table.
+  static thread_local const std::unique_ptr<mp6fp::Entry[]> memo{
+      new (std::nothrow) mp6fp::Entry[mp6fp::kEntries]{}};
+  if (!memo) return mp6_sampled_fingerprint(data, byteSize);
+  const uintptr_t key = reinterpret_cast<uintptr_t>(data);
+  auto& entry = memo[((key >> 5) ^ (key >> 17) ^ byteSize) & (mp6fp::kEntries - 1)];
+  const bool same = entry.data == data && entry.size == byteSize;
+  const bool due = same && (++entry.uses & mp6fp::kRecheckMask) == 0;
+  const bool unchanged = same && !due && mp6fp::unchanged_since(data, byteSize, entry.stamp);
+  // MP6_TEXTURE_FINGERPRINT_STATS=1: where the remembered values go.
+#ifndef AURORA_PLAYER_BUILD
+  static const bool stats = [] {
+    const char* env = std::getenv("MP6_TEXTURE_FINGERPRINT_STATS");
+    return env != nullptr && env[0] == '1';
+  }();
+  if (stats) {
+    static thread_local u64 calls, hits, rechecks, stale, fresh;
+    ++calls;
+    ++(unchanged ? hits : due ? rechecks : same ? stale : fresh);
+    if (calls % 200000 == 0) {
+      std::fprintf(stderr, "[MP6-TEXFP] calls=%llu hits=%llu rechecks=%llu stale=%llu new=%llu\n",
+                   (unsigned long long)calls, (unsigned long long)hits, (unsigned long long)rechecks,
+                   (unsigned long long)stale, (unsigned long long)fresh);
+    }
+  }
+#endif
+  if (unchanged) return entry.fp;
+  // The stamp is read before the bytes, so a change reported meanwhile is seen next time.
+  const u32 stamp = mp6fp::g_stamp.load(std::memory_order_acquire);
+  const u32 fp = mp6_sampled_fingerprint(data, byteSize);
+  const u32 uses = same ? entry.uses : 1u;
+  entry = {data, byteSize, fp, stamp, uses};
+  return fp;
+}
+
+static u32 mp6_sampled_fingerprint(const void* data, u32 byteSize) {
   constexpr u32 kChunkLen = 32;
   constexpr u32 kChunks = 64;
   constexpr u32 kSampleMax = kChunkLen * kChunks; // 2 KB, size-independent
@@ -237,6 +347,8 @@ void emit_loaded_tlut_metadata(const GXTlutObj_& obj, u32 idx) {
 } // namespace
 
 extern "C" {
+void aurora_texture_fingerprint_forget(const void* begin, const void* end) { mp6fp::forget(begin, end); }
+
 void GXInitTexObj(GXTexObj* obj_, const void* data, u16 width, u16 height, GXTexFmt format, GXTexWrapMode wrapS,
                   GXTexWrapMode wrapT, GXBool mipmap) {
   auto* obj = reinterpret_cast<GXTexObj_*>(obj_);

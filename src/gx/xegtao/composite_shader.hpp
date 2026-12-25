@@ -14,6 +14,7 @@ struct Params {
     scissor: vec4f,
     depth: vec4f,
     sizes: vec4f,
+    origin: vec4f, // the AO image's top-left in target pixels (xy)
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var cleanDepth: texture_2d<f32>;
@@ -52,10 +53,14 @@ fn artistic_obscurance(obscurance: f32) -> f32 {
 
 @fragment fn fs_composite(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let at = vec2i(pixel.xy);
-    if (!inside(pixel.xy / p.sizes.xy) || !(textureLoad(cleanDepth, at, 0).r > 0.0)) {
+    let local = at - vec2i(p.origin.xy);
+    // The combined pass emits a camera-local mask. The separate adapter
+    // leaves the positive-depth test in target coordinates.
+    let receiver = select(at, local, p.origin.z != 0.0);
+    if (!inside(pixel.xy / p.sizes.xy) || !(textureLoad(cleanDepth, receiver, 0).r > 0.0)) {
         return vec4f(0,0,0,1);
     }
-    let ao = clamp(f32(textureLoad(finalAO, at, 0).r) / 255.0, 0.0, 1.0);
+    let ao = clamp(f32(textureLoad(finalAO, local, 0).r) / 255.0, 0.0, 1.0);
     // The final upstream denoise already applies its output scaling. Only
     // MP6's artistic-strength control belongs here, once, in full precision.
     let obscurance = artistic_obscurance(1.0 - ao);
@@ -64,15 +69,6 @@ fn artistic_obscurance(obscurance: f32) -> f32 {
 }
 )wgsl";
 
-// The Full-only preparation experiment uses 1 as clear and 0 as valid near
-// depth. Keep the original view-Z shader available for baseline and fallback.
-inline std::string composite_shader(bool canonicalDepth = false) {
-    std::string shader = CompositeShader;
-    if (canonicalDepth) {
-        const std::string predicate = "textureLoad(cleanDepth, at, 0).r > 0.0";
-        shader.replace(shader.find(predicate), predicate.size(), "textureLoad(cleanDepth, at, 0).r < 1.0");
-    }
-    return shader;
-}
+inline std::string composite_shader() { return CompositeShader; }
 
 } // namespace mp6::xegtao

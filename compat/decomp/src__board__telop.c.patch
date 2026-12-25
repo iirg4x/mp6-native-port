@@ -1,0 +1,9 @@
+--- a/src/board/telop.c
++++ b/src/board/telop.c
+@@ -18,0 +19 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -393 +394,3 @@
+-                    || lbl_80265750[telopWork->playerNo].comF) {
++                    || lbl_80265750[telopWork->playerNo].comF
++                    /* [MP6] Quick Party: the turn banner passes as for a CPU. */
++                    || mp6_quick_play_scene()) {

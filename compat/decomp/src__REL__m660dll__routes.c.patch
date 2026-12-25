@@ -1,0 +1,31 @@
+--- a/src/REL/m660dll/routes.c
++++ b/src/REL/m660dll/routes.c
+@@ -21,0 +22,1 @@
++#include <stdio.h>
+@@ -1386,1 +1386,0 @@
+-        printf("!!!!!kiteru\n");
+@@ -1404,24 +1403,0 @@
+-    M660Player *players = lbl_1_bss_2DC;
+-    s16 index = 0;
+-    s16 foundObject = 0;
+-    M660GridPoint *object;
+-    Vec delta;
+-    f32 distance;
+-
+-    while (index < lbl_1_bss_3688.count) {
+-        object = &lbl_1_bss_2688[index];
+-        delta.x = players[0].position.x - object->position.x;
+-        delta.z = players[0].position.z - object->position.z;
+-        distance = sqrt((f64)((delta.x * delta.x) + (delta.z * delta.z)));
+-
+-        if ((distance <= (50.0f + lbl_1_bss_3688.radius)) &&
+-            ((object->flags & 0x10) != 0)) {
+-            foundObject = 1;
+-            printf("%d %d\n", (s16)object->position.x, (s16)object->position.z);
+-        }
+-        index++;
+-    }
+-
+-    if (foundObject == 0) {
+-        printf("nonhit\n");
+-    }

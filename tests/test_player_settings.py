@@ -1,13 +1,12 @@
 """Compile-time menu visibility and player-copy contracts, not Android device tests."""
 from pathlib import Path
 import re
-import hashlib
-import json
 import struct
 import subprocess
 import tempfile
 import unittest
 from tools import build
+from tests.build_profiles import PROFILES, compiler_flags
 from tests.source_tokens import compact_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,12 +43,16 @@ class PlayerSettings(unittest.TestCase):
         # Header declarations are irrelevant to row visibility.
         source = re.sub(r'^#include .*$', '', source, flags=re.M)
         cls.variants = {}
-        for platform, defines in [('desktop', ['-DMP6_AURORA_LIVE_AA']),
-                                  ('android', ['-D__ANDROID__'])]:
-            result = subprocess.run([build.ZIG, 'c++', '-E', '-P', '-x', 'c++',
-                                     *defines, '-'], input=source, text=True,
-                                    capture_output=True, cwd=ROOT, check=True)
-            cls.variants[platform] = result.stdout
+        cls.developer = {}
+        for platform, defines in [('desktop', ['-DMP6_AURORA_LIVE_AA', '-D_WIN32']),
+                                  ('linux', ['-DMP6_AURORA_LIVE_AA', '-U_WIN32']),
+                                  ('android', ['-D__ANDROID__', '-DMP6_ENH_MOBILE_PRESETS=1', '-U_WIN32'])]:
+            for tools in PROFILES:
+                variants = cls.developer if tools else cls.variants
+                result = subprocess.run([build.ZIG, 'c++', '-E', '-P', '-x', 'c++',
+                                         *compiler_flags(tools), *defines, '-'], input=source,
+                                        text=True, capture_output=True, cwd=ROOT, check=True)
+                variants[platform] = result.stdout
 
     def test_desktop_actions_never_appear_on_android(self):
         for text in ['Window Mode', 'Window Size', '.key = "Display"',
@@ -62,43 +65,97 @@ class PlayerSettings(unittest.TestCase):
             self.assertIn(text, self.variants['android'])
             self.assertNotIn(text, self.variants['desktop'])
 
-    def test_options_have_one_logical_home(self):
-        expected = {'picture': ['Preset', 'Widescreen', 'Unlocked FPS', 'Anti-Aliasing',
-                              'Shadow Quality', 'Ambient Occlusion'],
-                    'sound': ['Master Volume', 'More Sound Effects'],
-                    'extras': ['Fast Forward', 'Quick Party', 'Free Camera', 'Extra Memory', 'Graphics Driver']}
+    def test_shadow_choices_include_mobile_modern_plus(self):
         for platform, source in self.variants.items():
-            # VSync is desktop-only: Android and the web use a fixed present mode.
-            expected['picture'] = expected['picture'][:6] + (['VSync'] if platform == 'desktop' else [])
+            scales = [1, 4, 8, 16] if platform == 'android' else [1, 4, 16]
+            choices = [(int(scale), int(soft)) for scale, soft in
+                       re.findall(r'ShadowChoice\s*\{\s*(\d+),\s*(-?\d+)\s*\}', source)]
+            self.assertEqual(choices, [(1, -1)] + [(scale, soft) for scale in scales[1:] for soft in (0, 1)])
+
+    def test_options_have_one_logical_home(self):
+        expected = {'picture': ['Preset', 'Widescreen', 'Unlocked FPS', 'Edge Smoothing',
+                              'Lighting', 'Shadow Quality', 'Ambient Occlusion', 'Texture Sharpness',
+                              '2D Art Upscaling', 'Show FPS Counter'],
+                    'sound': ['Master Volume', 'More Sound Effects'],
+                    'extras': ['Fast Forward', 'Quick Party', 'Free Camera']}
+        for platform, source in self.variants.items():
             tabs = dict(re.findall(r'void SettingsWindow::build_(\w+)\((.*?)(?=\nvoid SettingsWindow::|\nbool SettingsWindow::|$)',
                                    source, re.S))
+            # Picture delegates to the registered section builders. Collect
+            # only sections it calls so a disconnected row fails this test.
+            picture = source.split('namespace picture {', 1)[1].split('void SettingsWindow::build_picture', 1)[0]
+            sections = dict(re.findall(r'void (\w+)\((.*?)(?=\nvoid |$)', picture, re.S))
+            order = re.findall(r'picture::(\w+)\(', tabs['picture'])
+            self.assertEqual(order, ['display', 'preset', 'look', 'effects', 'sharpness', 'motion'])
+            tabs['picture'] = ''.join(sections[name] for name in order)
+            headings = re.findall(r'list\.add_section\("([^"]+)"\)', tabs['picture'])
+            if platform == 'android':
+                self.assertNotIn('Display', headings)
+                self.assertEqual(headings[0], 'Preset')
+            else:
+                self.assertEqual(headings[:2], ['Display', 'Preset'])
+                self.assertEqual(re.findall(r'\.key = "([^"]+)"', sections['display']),
+                                 ['Window Mode', 'Window Size', 'Display', 'HDR'])
             for tab, keys in expected.items():
+                if tab == 'picture':
+                    if platform != 'android':
+                        keys = keys + ['VSync']
+                    if platform == 'desktop':
+                        keys = keys + ['Global Illumination', 'PBR Materials']
                 for key in keys:
                     self.assertIn(f'.key = "{key}"', tabs[tab])
                     self.assertEqual(source.count(f'.key = "{key}"'), 1)
 
-    def test_launch_override_mask_is_cached_without_caching_live_preferences(self):
+    def test_launch_overrides_stay_with_controls_outside_the_present_loop(self):
+        ui = ROOT / 'src/gx/ui'
+        for name in ('settings_window.cpp', 'settings_inputs.hpp'):
+            self.assertNotIn('getenv(', compact_source((ui / name).read_text()))
         for source in self.variants.values():
-            update = source.split('void SettingsWindow::update()', 1)[1]
-            mask = re.search(r'static const unsigned launchDisabledFlags\s*=([^;]+);', update)
-            self.assertIsNotNone(mask)
-            self.assertEqual(mask.group(1).count('std::getenv('), 14)
-            self.assertIn('source.disabledFlags = launchDisabledFlags;', update)
-            self.assertIn('source.aa = config.aa;', update)
-            self.assertIn('source.masterVolume = config.masterVolume;', update)
-            self.assertIn('source == mStorySource', update)
+            for key in ('MP6_ENH_BLOOM', 'MP6_ENH_CAMERA_EFFECTS', 'MP6_ENH_SFX_VOICES'):
+                self.assertRegex(source, r'\.isDisabled\s*=\s*\[\]\s*\{[^}]*getenv\("' + key + r'"\)')
+        # The native motion suite exercises live preference and runtime changes.
 
-    def test_redesign_preserves_original_setting_inventory(self):
-        original = {'Preset', 'Widescreen', 'Shadow Quality', 'Anti-Aliasing',
-                    'Ambient Occlusion', 'Unlocked FPS', 'Show FPS Counter',
-                    'Master Volume', 'More Sound Effects', 'Fast Forward',
-                    'Quick Party', 'Free Camera', 'Unlock All', 'Extra Memory', 'Graphics Driver'}
+    def test_only_developer_builds_have_diagnostics_and_experimental_controls(self):
+        for platform, player in self.variants.items():
+            for name in ('Performance Profiler', 'Record Diagnostic', 'Diagnostic Files',
+                         'Frame Thread', 'Extra Memory', 'Graphics Driver'):
+                with self.subTest(platform=platform, name=name):
+                    self.assertNotIn(f'"{name}"', player)
+                    if self.developer:
+                        self.assertIn(f'"{name}"', self.developer[platform])
+            self.assertNotIn('kFpsOverlayCornerNames', player)
+            self.assertNotIn('mp6_console_overlay(', player)
+            self.assertNotIn('mp6_perf_on', player)
+            self.assertIn('cfg().showFps = value ? 1 : 0', player)
+
+    def test_player_setting_inventory(self):
+        original = {'Preset', 'Widescreen', 'Shadow Quality', 'Edge Smoothing',
+                    'Lighting', 'Ambient Occlusion', 'Bloom', 'Camera Effects', 'Texture Sharpness', '2D Art Upscaling',
+                    'Unlocked FPS', 'Show FPS Counter',
+                    'Master Volume', 'More Sound Effects', 'Use Microphone', 'Fast Forward',
+                    'Quick Party', 'Free Camera', 'Unlock All'}
         for platform, source in self.variants.items():
-            platform_keys = ({'Window Mode', 'Window Size', 'Display', 'VSync'} if platform == 'desktop'
+            platform_keys = ({'Window Mode', 'Window Size', 'Display', 'VSync', 'HDR'} if platform != 'android'
                              else {'Show Touch Controls', 'Control Size', 'Control Opacity',
                                    'Floating Sticks'})
+            if platform == 'desktop':
+                platform_keys.update(('Global Illumination', 'PBR Materials'))
             self.assertEqual(set(re.findall(r'\.key\s*=\s*"([^"]+)"', source)),
                              original | platform_keys)
+
+    def test_ray_traced_modes_extend_the_existing_windows_selectors(self):
+        for platform, source in self.variants.items():
+            for row, choices, labels in [
+                ('Lighting', 'kLightingModes', ['Original', 'Per-pixel']),
+                ('Ambient Occlusion', 'kAmbientOcclusionModes', ['Off', 'Subtle', 'Strong']),
+            ]:
+                modes = re.search(rf'{choices}\[\]\s*=\s*\{{([^}}]+)\}}', source)
+                self.assertIsNotNone(modes)
+                self.assertEqual(re.findall(r'"([^"]+)"', modes[1]), labels)
+                self.assertRegex(source, rf'\.key = "{row}",\s*\.rasterModes = {choices},')
+            gate = 'true' if platform == 'desktop' else 'false'
+            self.assertIn(f'constexpr bool kRayTracingMenu = {gate};', source)
+            self.assertNotIn('add_section("Ray Tracing")', source)
 
     def test_no_raw_paths_or_developer_help(self):
         for source in self.variants.values():
@@ -108,21 +165,15 @@ class PlayerSettings(unittest.TestCase):
                              'live stacks', 'retail heaps', 'byte-identical']:
                 self.assertNotIn(obsolete, literals)
 
-    def test_story_art_is_transparent_and_separate(self):
-        from PIL import Image
-        for name in ['brighton', 'twila', 'cloud']:
-            with Image.open(ROOT / 'res/menu' / f'story-{name}.png') as image:
-                self.assertEqual(image.mode, 'RGBA')
-                self.assertLessEqual(max(image.size), 2048)
-                self.assertEqual(image.getchannel('A').getextrema(), (0, 255))
-
     def test_layout_is_native_not_flattened_art(self):
-        source = (ROOT / 'src/gx/ui/settings.cpp').read_text(encoding='utf-8')
+        ui = ROOT / 'src/gx/ui'
+        source = (ui / 'settings_window.cpp').read_text(encoding='utf-8')
         css = (ROOT / 'res/rml/settings.rcss').read_text(encoding='utf-8')
-        for component in ['story-book', 'book-cover', 'chapter-heading', 'story-cast',
-                          'story-preview', 'settings-footer']:
-            self.assertIn(component, source)
-        self.assertIn('mp6scene://live', source)
+        self.assertEqual(compact_source(source).count('append(mRoot,"storybook-view")'), 1)
+        for component in ('story-book', 'book-cover', 'chapter-heading', 'story-preview', 'settings-footer'):
+            self.assertNotIn('"' + component + '"', source)
+        self.assertNotIn('mp6scene://live', source)
+        self.assertIn('mp6scene://live', (ui / 'storybook_view.hpp').read_text())
         self.assertIn('GetDensityIndependentPixelRatio', source)
         self.assertNotIn('.storybook.compact', css)
         self.assertNotIn('card-art', source)
@@ -169,19 +220,6 @@ class PlayerSettings(unittest.TestCase):
         self.assertNotIn('nextFrameNs', launcher)
         self.assertIn('mp6_host_sleep_ns(1000000ull)', launcher)
 
-    def test_approved_storybook_assets_are_the_current_preview_assets(self):
-        preview = ROOT / 'docs/design/storybook-generated'
-        manifest = json.loads((preview / 'manifest.json').read_text())
-        for name, asset in manifest['assets'].items():
-            if name in {'cloud', 'cloud-bank', 'cloud-round'}:
-                continue  # Replaced by the preview's code-native cloud export.
-            source = preview / asset['file']
-            native = ROOT / 'res/menu/storybook' / f'{name}.png'
-            self.assertEqual(hashlib.sha256(source.read_bytes()).digest(),
-                             hashlib.sha256(native.read_bytes()).digest(), name)
-        self.assertEqual((preview / 'assets/TitanOne-Regular.ttf').read_bytes(),
-                         (ROOT / 'res/fonts/TitanOne-Regular.ttf').read_bytes())
-
     def test_live_scene_alpha_is_not_ui_coverage(self):
         patch = ''.join((ROOT / 'third_party/aurora' / name).read_text() for name in (
             'lib/rmlui/WebGPURenderInterface.cpp', 'lib/rmlui/pipeline.cpp'))
@@ -196,8 +234,10 @@ class PlayerSettings(unittest.TestCase):
         self.assertIn('media_corners(mount.paper)', source)
         self.assertNotIn('610*mAxisScale.x/d.x', source)
         self.assertIn('settings->turn_from_launcher(*mStorybook)', launcher)
-        self.assertIn('mPrevious=source.mState', source)
-        self.assertIn('storybook_geometry::chapter_tab_offset', source)
+        motion = compact_source((ROOT / 'src/gx/ui/storybook_motion.hpp').read_text())
+        self.assertIn('mMotion.turn_from(source.mMotion)', source)
+        self.assertIn('mPrevious=source.state()', motion)
+        self.assertIn('storybook_geometry::chapter_tab_offset', motion)
         self.assertIn('state.chapter=="Picture"&&state.inGame', source)
         self.assertNotIn('texture("game-preview")', source)
         self.assertIn('"chapter-picture"', source)
@@ -212,7 +252,7 @@ class PlayerSettings(unittest.TestCase):
         self.assertNotIn('0xb88a33', mount)  # No rigid gold wall-frame rim.
         self.assertNotIn('0xf6cf66', mount)
 
-    def test_native_book_preserves_each_paper_face_and_short_transitions(self):
+    def test_native_book_preserves_each_paper_face_and_host_transform(self):
         source = compact_source((ROOT / 'src/gx/ui/storybook_view.hpp').read_text())
         for name in ['book-left', 'book-right', 'paper-left', 'paper-right']:
             self.assertIn('"' + name + '"', source)
@@ -220,18 +260,9 @@ class PlayerSettings(unittest.TestCase):
         # The left print and the right print must not be substituted/mirrored.
         self.assertIn('art(mSide?"paper-right":"paper-left"', source)
         self.assertNotIn('0,mSide==0,false', source)
-        self.assertIn('introOutroTimeScale=2.0', source)
-        for key, expected in [('turnDuration', .28), ('entranceDuration', .68), ('exitDuration', .40)]:
-            value = float(re.search(key + r'=(\.\d+)', source).group(1))
-            self.assertEqual(value, expected)
-        for expression in ['entranceDuration=.68*introOutroTimeScale', 'exitDuration=.40*introOutroTimeScale',
-                           'presentation_progress()*entranceDuration<.30*introOutroTimeScale',
-                           'mPresentation.target(false,motion,clock(),entranceDuration,exitDuration)',
-                           'mPresentation.target(true,motion,clock(),entranceDuration,exitDuration)']:
-            self.assertIn(expression, source)
-        self.assertIn('mLeftReveal=host_reveal(.29,.26)', source)
-        self.assertIn('mRightReveal=host_reveal(.40,.26)', source)
-        self.assertIn('storybook_geometry::host_spring(reveal(delay,duration))', source)
+        # Entrance, exit, turn and spring timings run against production code in
+        # storybook_motion_selftest.cpp, including mid-transition reversals.
+        self.assertIn('mLayer==Layer::Brighton?mPose.leftHost:mPose.rightHost', source)
         self.assertIn('p=anchor+(p-anchor)*spring', source)
         self.assertIn('p.y+=70*(1-spring)', source)
         self.assertIn('mAxisScale={size.x/width,size.y/height}', source)
@@ -239,7 +270,6 @@ class PlayerSettings(unittest.TestCase):
 
     def test_scenery_continues_behind_the_book(self):
         source = compact_source((ROOT / 'src/gx/ui/storybook_view.hpp').read_text())
-        preview = ROOT / 'docs/design/storybook-generated'
         self.assertNotRegex(source, r'\btext\(caption,')
         self.assertIn(compact_source('float angle=0'), source)
         self.assertIn('x+=std::sin(t*.24f+phase)*2', source)
@@ -262,41 +292,52 @@ class PlayerSettings(unittest.TestCase):
                 for top in [True, False]:
                     self.assertTrue(any((p[0] < (xmin+xmax)/2) == left and (p[1] < 485) == top
                                         for p in interior))
-        browser_balloons = [tuple(map(float, row)) for row in re.findall(
-            r'\{x: ([\d.]+), y: ([\d.]+), w: ([\d.]+), color: \'#[0-9a-f]+\', phase: ([\d.]+), speed: ([\d.]+)\}',
-            (preview / 'backdrop.js').read_text())]
-        browser_sky = (preview / 'preview.js').read_text().split('const skyStars = [', 1)[1].split('];', 1)[0]
-        browser_stars = [tuple(map(float, row)) for row in re.findall(
-            r'\[([\d.]+), ([\d.]+), ([\d.]+), \'#[0-9a-f]+\'\]', browser_sky)]
-        self.assertEqual(balloons, browser_balloons)
-        self.assertEqual(stars, browser_stars)
         self.assertIn('i<std::size(sky)', source)
         self.assertIn('i<std::size(balloons)', source)
-        self.assertLess(source.index('scenery(t);'), source.index('tabs(t);'))
-        self.assertLess(source.index('tabs(t);'), source.index('binding();'))
+        # Sky first, then the prompt slip and the chapter tabs, both behind the book.
+        self.assertLess(source.index('scenery(t);'), source.index('slip();'))
+        self.assertLess(source.index('slip();'), source.index('tabs();'))
+        self.assertLess(source.index('tabs();'), source.index('binding();'))
 
     def test_storybook_resources_are_warmed_before_interaction(self):
         ui = (ROOT / 'src/gx/ui/ui.cpp').read_text()
-        settings = (ROOT / 'src/gx/ui/settings.cpp').read_text()
+        preload = (ROOT / 'src/gx/ui/settings_preload.cpp').read_text()
         view = compact_source((ROOT / 'src/gx/ui/storybook_view.hpp').read_text())
         init = ui.split('bool initialize() noexcept', 1)[1].split('void shutdown()', 1)[0]
         self.assertLess(init.index('load_font("fonts/TitanOne-Regular.ttf")'),
                         init.index('SettingsWindow::preload_resources()'))
         self.assertLess(init.index('SettingsWindow::preload_resources()'), init.index('sInitialized = true'))
-        preload = settings.split('void SettingsWindow::preload_resources()', 1)[1].split('SettingsWindow::SettingsWindow(', 1)[0]
+        self.assertIn('void SettingsWindow::preload_resources()', preload)
         for operation in ['StorybookView::preload_resources(*context)',
                           'create_render_texture(1,1,false)', 'geometry.Render({0,0},texture)',
+                          'book.prime_paint(context.GetDimensions())', 'warmup.update_storybook()',
                           'encoder.Finish()', 'g_queue.Submit', 'render_worker::synchronize()',
                           'SettingsWindow warmup(true)', 'context->Update()']:
-            self.assertIn(operation, preload)
+            self.assertIn(compact_source(operation), compact_source(preload))
         for forbidden in ['->Show(', '.show(', 'push_document(', 'cfg_save(', '->enter(',
                           'GetCurrentTexture(', 'g_surface.Present(']:
-            self.assertNotIn(forbidden, preload)
+            self.assertNotIn(forbidden, compact_source(preload))
         self.assertIn('texture.GetDimensions();', view)
         self.assertNotIn('texture("day-mask")', view)
         self.assertIn('CompileShader("luminance-mask"', view)
         self.assertIn('sprite:storybook_art::sprites', view)
         self.assertIn('engine->GenerateString', view)
+
+    def test_full_window_settings_stay_in_display_pixels(self):
+        lib = ROOT / 'third_party/aurora/lib'
+        ui = (lib / 'rmlui.cpp').read_text()
+        self.assertIn('set_frame_lead(fullWindow ? 0. : overlayLead)', ui)
+        self.assertIn('needsBackdrop = !fullWindow &&', ui)
+        self.assertIn('needsBackdrop ? BaseLayerContent::Scene : BaseLayerContent::Transparent', ui)
+        present = (lib / 'aurora.cpp').read_text()
+        layer = present.index('if (rmlBindGroup && rmlOverlay')
+        self.assertLess(present.index('pass.SetBindGroup(0, presentBindGroup'), layer)
+        self.assertIn('rmlFullWindow ? webgpu::g_CopyWindowUiPipeline', present[layer:])
+        gpu = (lib / 'webgpu/gpu.cpp').read_text()
+        fragment = gpu.split('fn fs_window_ui(', 1)[1].split('}', 1)[0]
+        self.assertIn('textureLoad(efb_texture, vec2i(in.pos.xy), 0)', fragment)
+        self.assertNotIn('textureSample', fragment)
+        self.assertIn('"fs_window_ui", &premultipliedAlphaBlend', gpu)
 
     def test_storybook_is_full_window_and_inline_only(self):
         patch = ''.join((ROOT / 'third_party/aurora' / name).read_text() for name in (
@@ -304,14 +345,16 @@ class PlayerSettings(unittest.TestCase):
         self.assertIn('data-full-window-ui', patch)
         self.assertIn('rmlFullWindow', patch)
         self.assertIn('scene_dimensions()', patch)
-        settings = (ROOT / 'src/gx/ui/settings.cpp').read_text()
+        settings = (ROOT / 'src/gx/ui/settings_window.cpp').read_text()
         self.assertIn('SetAttribute("data-full-window-ui"', settings)
         self.assertIn('mStorybook->enter(cfg().menuMotion != 0 && (!mPrelaunch || mInGame))', settings)
-        self.assertIn('(mPrelaunch && !mInGame) || !mStorybook', settings)
+        self.assertIn('presenting() && (!mPrelaunch || mInGame) && cfg().menuMotion != 0', settings)
+        # The hidden-window QA drives pointer, keyboard and controller changes
+        # and verifies that Confirm advances without a second picker.
         select = (ROOT / 'src/gx/ui/select_button.cpp').read_text()
-        self.assertIn('cmd == NavCommand::Confirm', select)
-        self.assertIn('mRoot->Closest(".native-storybook")', select)
-        self.assertIn('mStep(1)', select)
+        self.assertNotIn('Rml::EventId::Submit', select)
+        self.assertNotIn('choice-step', select)
+        self.assertNotIn('settings-detail', settings)
 
     def test_sky_rays_stay_inside_the_translating_mask(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:

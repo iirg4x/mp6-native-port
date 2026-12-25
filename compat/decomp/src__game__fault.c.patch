@@ -1,0 +1,11 @@
+--- a/src/game/fault.c
++++ b/src/game/fault.c
+@@ -35 +35 @@
+-#include "Ascii8x8_1bpp.inc"
++#include "mp6_disc_art.h"
+@@ -278,3 +278,2 @@
+-                        // The comparison binds before &: test bit 0 and duplicate it into two
+-                        // horizontal pixels.
+-                        if (glyphBits & 0xF != 0) {
++                        // Duplicate a nonzero glyph nibble into two horizontal pixels.
++                        if ((glyphBits & 0xF) != 0) {

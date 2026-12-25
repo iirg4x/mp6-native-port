@@ -1,0 +1,8 @@
+--- a/include/REL/m652DLL/map_resource.h
++++ b/include/REL/m652DLL/map_resource.h
+@@ -13 +13 @@
+-    void configure(unsigned int visibility, unsigned long attributes);
++    void configure(unsigned int visibility, u32 attributes);
+@@ -33 +33 @@
+-inline void MapResource::configure(unsigned int visibility, unsigned long attributes)
++inline void MapResource::configure(unsigned int visibility, u32 attributes)

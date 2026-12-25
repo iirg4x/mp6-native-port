@@ -1,0 +1,64 @@
+--- a/src/REL/m661dll/object_setup.c
++++ b/src/REL/m661dll/object_setup.c
+@@ -4,0 +5 @@
++#include "mp6_widescreen.h"
+@@ -155 +156 @@
+-s32 fn_1_20E50(struct PlayerSequenceState *, s16);
++s16 fn_1_20E50(struct PlayerSequenceState *, s16);
+@@ -163,2 +163,0 @@
+-extern void fn_1_68A8(MGACTOR *, int);
+-extern void fn_1_6928(MGACTOR *, int);
+@@ -201 +200 @@
+-    actorParam.narrowHook = (COL_NARROW_HOOK)fn_1_68A8;
++    actorParam.narrowHook = fn_1_68A8;
+@@ -203 +202 @@
+-    actorParam.correctHook = (MGACTOR_CORRECT_HOOK)fn_1_6928;
++    actorParam.correctHook = fn_1_6928;
+@@ -250 +249 @@
+-s16 fn_1_8DD4() {
++s16 fn_1_8DD4(void) {
+@@ -261 +260 @@
+-s16 fn_1_8E14() {
++s16 fn_1_8E14(void) {
+@@ -267,0 +267,39 @@
++}
++
++/* Widescreen: the clearing's glow runs right round the horizon, but the
++ * trees that stand in front of it are only at the back, so a wide view shows
++ * bare glow at both sides. Stand the same trees round the sides as well,
++ * further out than the fenced gardens. The copies always exist, so model
++ * numbering is the same at every aspect, and show when the scene is set up
++ * wide. */
++static void mp6_m661_side_trees(void)
++{
++    s16 modelIndex;
++    s16 objectIndex;
++    s16 side;
++    s16 trees = -1;
++    s16 copy;
++
++    for (modelIndex = 3; modelIndex <= 0x19 && trees < 0; modelIndex++) {
++        HSF_DATA *hsf = Hu3DData[lbl_1_bss_1E3C[modelIndex].modelId].hsf;
++        for (objectIndex = 0; objectIndex < hsf->objectNum; objectIndex++) {
++            if (hsf->object[objectIndex].name != NULL &&
++                strcmp(hsf->object[objectIndex].name, "ki1") == 0) {
++                trees = lbl_1_bss_1E3C[modelIndex].modelId;
++                break;
++            }
++        }
++    }
++    if (trees < 0) {
++        return;
++    }
++    for (side = -1; side <= 1; side += 2) {
++        copy = fn_80025D4C(trees);
++        fn_80026B64(copy, 1);
++        fn_80026B8C(copy, 0);
++        fn_80026808(copy, 0.0f, -60.0f * side, 0.0f);
++        fn_800268B0(copy, 1.5f, 1.5f, 1.5f);
++        if (!mp6_widescreen_enabled() || mp6_widescreen_scale_factor() <= 1.0f) {
++            fn_800269E8(copy, 1);
++        }
++    }
+@@ -319,0 +358 @@
++    mp6_m661_side_trees();

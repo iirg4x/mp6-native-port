@@ -1,0 +1,27 @@
+--- a/src/REL/m666dll/scene.c
++++ b/src/REL/m666dll/scene.c
+@@ -2,0 +3,3 @@
++#include <string.h>
++float __fabsf(float value);
++s32 HuMCProbe(s32 channel);
+@@ -1298,3 +1300,0 @@
+-    /* The second target-angle test reads this direction without initializing its components. */
+-    Point3d uninitializedDirection;
+-    MGPLAYER *player;
+@@ -1305,0 +1306 @@
++    if (!playerEvent || !targetEvent || (u32)playerEvent->paramB >= 4) return;
+@@ -1307 +1307,0 @@
+-    player = lbl_1_bss_8[playerIndex].player;
+@@ -1328 +1328 @@
+-            if (targetEvent->paramB < 4) {
++            if ((u32)targetEvent->paramB < 4) {
+@@ -1347,3 +1346,0 @@
+-                }
+-                if (PSVECDotProduct(&separation, &uninitializedDirection) > 0.0f) {
+-                    lbl_1_bss_8[(s16) playerIndex].unk18 += 5.0f;
+@@ -2409 +2406 @@
+-    if ((u32) lbl_1_bss_604[groupIndex][entryIndex].actor == 0U) {
++    if (lbl_1_bss_604[groupIndex][entryIndex].actor == NULL) {
+@@ -2434 +2431 @@
+-    if ((u32)lbl_1_bss_604[groupIndex][obstacleIndex].secondaryActor == 0U) {
++    if (lbl_1_bss_604[groupIndex][obstacleIndex].secondaryActor == NULL) {

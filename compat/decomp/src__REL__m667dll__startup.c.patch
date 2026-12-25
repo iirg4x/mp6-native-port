@@ -1,0 +1,5 @@
+--- a/src/REL/m667dll/startup.c
++++ b/src/REL/m667dll/startup.c
+@@ -139,0 +140,2 @@
++
++/* Static storage only. Runtime objects keep normal overlay heap ownership. */

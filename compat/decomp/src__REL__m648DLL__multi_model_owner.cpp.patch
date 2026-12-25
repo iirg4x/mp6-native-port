@@ -1,0 +1,5 @@
+--- a/src/REL/m648DLL/multi_model_owner.cpp
++++ b/src/REL/m648DLL/multi_model_owner.cpp
+@@ -166 +166 @@
+-ListRoot<MotionHookModels> lbl_1_bss_C0;
++MP6_REL_OBJECT(ListRoot<MotionHookModels>, lbl_1_bss_C0);

@@ -1,0 +1,74 @@
+--- a/src/board/camera.c
++++ b/src/board/camera.c
+@@ -1,0 +2 @@
++#include <string.h>
+@@ -14,0 +16 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -18,0 +21,2 @@
++#include "mp6_board.h"
++#include "mp6_widescreen.h" /* WS: the shared live aspect / render-width source */
+@@ -87,0 +92 @@
++    mp6_board_runtime_reset(MBBoardNoGet());
+@@ -154,0 +160 @@
++    mp6_board_runtime_draw();
+@@ -192,0 +199 @@
++    mp6_board_runtime_tick();
+@@ -734 +741,10 @@
+-    Mtx lookAt;
++    /* Hundreds of spaces and props share a view. Key by the actual camera
++     * values, since board events and previews can move it within one frame.
++     * Keep the aspect live and preserve the original double-precision cosine. */
++    static struct {
++        HuVecF eye, up, center;
++        Mtx lookAt;
++        float fov, tangent;
++        double cosine;
++        BOOL valid;
++    } view;
+@@ -743,6 +759,31 @@
+-    MTXLookAt(lookAt, &cameraP->eye, &cameraP->up, &cameraP->center);
+-    PSMTXMultVec(lookAt, pos, &viewPos);
+-    tanHalfFov =
+-        sin(M_PI*(cameraP->fov*0.5f)/180.0)/cos(M_PI*(cameraP->fov*0.5f)
+-        /180.0);
+-    boundX = 1.2f*(tanHalfFov*-viewPos.z);
++    if (!view.valid || memcmp(&view.eye, &cameraP->eye, sizeof(view.eye)) ||
++        memcmp(&view.up, &cameraP->up, sizeof(view.up)) ||
++        memcmp(&view.center, &cameraP->center, sizeof(view.center))) {
++        view.eye = cameraP->eye;
++        view.up = cameraP->up;
++        view.center = cameraP->center;
++        MTXLookAt(view.lookAt, &cameraP->eye, &cameraP->up, &cameraP->center);
++    }
++    if (!view.valid || view.fov != cameraP->fov) {
++        double half = M_PI * (cameraP->fov * 0.5f) / 180.0;
++        view.fov = cameraP->fov;
++        view.cosine = cos(half);
++        view.tangent = sin(half) / view.cosine;
++        view.valid = TRUE;
++    }
++    PSMTXMultVec(view.lookAt, pos, &viewPos);
++    tanHalfFov = view.tangent;
++    /* WS -- the board's own coarse visibility test, and the ONE place in
++     * the board that hardcodes the 4:3 aspect as a literal instead of
++     * reading a camera field. Its callers SKIP DRAWING entirely on a FALSE:
++     * board/object.c's ObjManOMExec (every board object with a
++     * cullRadius >= 0), and board/masu.c's two space-marker draw loops
++     * (the coloured space tiles and the capsule-space overlay). With the
++     * projection now widened to 1.2f*scale_factor(), a literal 1.2f here
++     * declares "not visible" for everything in the band between the native
++     * and the widened frustum -- i.e. board spaces and props would blink
++     * out along the left/right edges at exactly the aspects this lane
++     * unlocks. Widened by the SAME factor the projection is, so the test
++     * matches the frustum it is meant to approximate. Byte-identical (a
++     * literal 1.2f) when widescreen is disabled. */
++    boundX = (1.2f*mp6_widescreen_scale_factor())*(tanHalfFov*-viewPos.z);
+@@ -750 +791 @@
+-    r = radius/cos(M_PI*(cameraP->fov*0.5f)/180.0);
++    r = radius / view.cosine;
+@@ -921,0 +963,2 @@
++    /* [MP6] Quick Party: board camera moves run at the board time scale. */
++    maxTime = (s16)mp6_quick_play_scale_ticks(maxTime);
+@@ -967,0 +1011,2 @@
++    /* [MP6] Quick Party: board camera moves run at the board time scale. */
++    maxTime = (s16)mp6_quick_play_scale_ticks(maxTime);

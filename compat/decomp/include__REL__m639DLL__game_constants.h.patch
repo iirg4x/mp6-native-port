@@ -1,0 +1,12 @@
+--- a/include/REL/m639DLL/game_constants.h
++++ b/include/REL/m639DLL/game_constants.h
+@@ -8,2 +8,4 @@
+-static int timeLimit = minutesToFrames(5L);
+-static int closingTime = secondsToFrames(30L);
++/* PC: the conversions written out as constants, so each copy is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++static int timeLimit = (60 * (5L * 60));
++static int closingTime = (60 * 30L);
+@@ -11 +13 @@
+-static float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * cmToWorld(980.665f));
++static float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * (980.665f));

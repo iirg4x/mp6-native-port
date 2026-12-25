@@ -1,0 +1,17 @@
+--- a/src/REL/m671DLL/position_table.cpp
++++ b/src/REL/m671DLL/position_table.cpp
+@@ -13 +13 @@
+-void collectGameObjects(int category, std::vector<GameObject *> *list);
++void collectGameObjects(int category, RelVector<GameObject *> *list);
+@@ -26 +26 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -54 +54 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -75 +75 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;
+@@ -91 +91 @@
+-    std::vector<GameObject *> objects;
++    RelVector<GameObject *> objects;

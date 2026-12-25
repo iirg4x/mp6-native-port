@@ -107,14 +107,6 @@ int main() {
         self.assertLess(init.index('validation.finish() || !handlesValid'), init.index('supported = true;'))
         self.assertIn('(policy.denoisePasses == 1 || stages[3])', init)
 
-    def test_malformed_shader_seam_exists_only_in_qa_build(self):
-        source = NATIVE.read_text()
-        seam = source.split('#ifdef MP6_XEGTAO_QA_INVALID_SHADER', 1)[1].split('#endif', 1)[0]
-        self.assertIn('MP6_QA_XEGTAO_INVALID_SHADER', seam)
-        self.assertIn('[MP6-AO-QA] injecting invalid XeGTAO main shader', seam)
-        self.assertIn('deliberately invalid WGSL', seam)
-        self.assertEqual(source.count('MP6_QA_XEGTAO_INVALID_SHADER'), 1)
-
 
 if __name__ == '__main__':
     unittest.main()

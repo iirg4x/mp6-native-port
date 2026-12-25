@@ -7,7 +7,8 @@ import sys
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_mdmini as mini, native_namespace
+from tools import apply_patches, build, native_overlays
+mini = native_overlays.mdmini
 from tests.test_inst_integration import function_definition_body, recovered_bridge_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,8 +38,8 @@ class MdminiIntegration(unittest.TestCase):
             env['MP6_DECOMP_DIR'] = str(Path(temporary) / 'missing')
             env['MP6_DISC_ROOT'] = str(Path(temporary) / 'missing-disc')
             result = subprocess.run([sys.executable, '-c',
-                'from tools import build, native_mdmini; '
-                'assert native_mdmini.UNITS == ("menu_setup", "particle_effects")'],
+                'from tools import build, native_overlays; '
+                'assert native_overlays.mdmini.UNITS == ("menu_setup", "particle_effects")'],
                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -51,11 +52,11 @@ class MdminiIntegration(unittest.TestCase):
         self.assertIn('mp6_widescreen_camera_widen(1, 30.0f, 10.0f, 10000.0f, 1.2f, 480.0f);', camera)
         self.assertIn('memset(cameraState, 0, sizeof(*cameraState))', camera)
         self.assertIn('fn_1_30A4(', function_definition_body(source, 'fn_1_16400'))
-        self.assertIn('mp6_widescreen_floor_border_fill_dup(DATANUM(DATA_mdmini, 0), "yuka");', source)
+        self.assertIn('mp6_widescreen_floor_border_fill_dup(DATANUM(0x960000, 0), "yuka");', source)
         self.assertIn('mp6_widescreen_extend_pillar_edge(menuObject->mdlId[modelIndex], "pillar");', source)
         self.assertNotIn('mp6_widescreen_extrude_model(', source)
         ring = function_definition_body(source, 'fn_1_7C4C')
-        self.assertLess(ring.index('mp6_widescreen_extend_ring('), ring.index('Hu3DModelLink('))
+        self.assertLess(ring.index('mp6_widescreen_extend_ring('), ring.index('fn_80025D4C('))
         for function in ('fn_1_71E8', 'fn_1_157B4_inlined'):
             self.assertIn('mp6_widescreen_floor_border_fill_dup_kill_all();',
                           function_definition_body(source, function))
@@ -116,14 +117,13 @@ int main(void) {
         units = list(mini.sources(decomp))
         files = [decomp / rel for rel, _ in units]
         files += sorted((decomp / 'include/REL/mdminidll').glob('*.h'))
-        expected = native_namespace.namespace_flags(files, 'mdmini',
-            extra_names={'_prolog', '_epilog', '_ctors', '_dtors'})
+        expected = native_overlays.namespace_flags(files, 'mdmini',
+            extra_names={'_prolog', '_epilog', '_ctors', '_dtors', 'ObjectSetup'})
         self.assertEqual(mini.namespace_flags(decomp), expected)
         for rel, flags in units:
             for label in set(re.findall(r'\b(?:fn_1_|lbl_1_)\w+', (decomp / rel).read_text())):
                 self.assertIn(f'-D{label}=mdmini_{label}', flags)
-        from tools import native_minigames
-        objects = build.rel_object_names(build.REL_SOURCES + list(native_minigames.sources(decomp)) + units)
+        objects = build.rel_object_names(build.REL_SOURCES + list(native_overlays.minigames.sources(decomp)) + units)
         self.assertEqual(len(objects), len(set(objects)))
 
     def test_bridge_calls_both_data_owners_before_entry(self):
@@ -131,15 +131,15 @@ int main(void) {
         self.assertEqual(recovered_bridge_inventory(bridge)['mdmini'], (
             'dll/mdminidll.rel', 'mdmini_prolog', 'mdmini_epilog',
             'mdminidll', 'MDMINI', 'MP6_MD_MINI_CTORS'))
-        self.assertIn('#define MP6_MD_MINI_CTORS { mp6_mdmini_reset_data, 0 }', bridge)
-        reset = function_definition_body(self.patched('menu_setup'), 'mp6_mdmini_reset_data')
-        self.assertIn('mp6_mdmini_menu_reset();', reset)
-        self.assertIn('mp6_mdmini_particles_reset();', reset)
+        self.assertIn('#define MP6_MD_MINI_CTORS { mp6_mdmini_reset, 0 }', bridge)
+        reset = function_definition_body(self.patched('menu_setup'), 'mp6_mdmini_reset')
+        self.assertIn('mp6_mdmini_menu_setup_reset();', reset)
+        self.assertIn('mp6_mdmini_particle_effects_reset();', reset)
 
     def test_real_data_owners_reload_and_host_endian_neighbors(self):
         decomp = Path(apply_patches.require_pinned_decomp())
-        for unit, prefix, reset in [('menu_setup', 'MP6_MDMINI_MENU', 'mp6_mdmini_menu_reset'),
-                                    ('particle_effects', 'MP6_MDMINI_PARTICLES', 'mp6_mdmini_particles_reset')]:
+        for unit, prefix, reset in [('menu_setup', 'MP6_MDMINI_MENU_SETUP', 'mp6_mdmini_menu_setup_reset'),
+                                    ('particle_effects', 'MP6_MDMINI_PARTICLE_EFFECTS', 'mp6_mdmini_particle_effects_reset')]:
             source = self.patched(unit)
             owners = set(re.findall(r'^(?!extern\b|static\b|const\b)[A-Za-z_]\w*(?:\s+|\s*\*\s*)'
                                    r'(lbl_1_(?:bss|data)_\w+)\s*(?:\[[^;\n]*\])?\s*[;=]', source, re.M))

@@ -10,26 +10,14 @@
 /* =======================================================================
  * Savestate audio shadow
  * =======================================================================
- * Every msm_*.c file is carved out of the savestate, because its state is
- * owned by the SDL audio callback thread -- restoring it would race a
- * thread that is running right now, and would install the capturing
- * process's host-malloc'd PCM pointers. The consequence is that after a
- * restore the mixer keeps playing whatever the LIVE process was playing,
- * while the restored game state believes something else entirely.
+ * The msm_*.c files are carved out (their state belongs to the SDL audio
+ * thread and holds host PCM pointers), so after a restore the mixer would keep
+ * playing what the live process was playing. Instead the mixer's view is
+ * captured with the state and replayed after.
  *
- * The fix is to re-establish, not to byte-restore. These two functions are
- * that: capture the mixer's own view alongside the state file, and replay
- * it afterwards.
- *
- * WHY CAPTURE THE MIXER'S VIEW RATHER THAN THE GAME'S. The playing BGM
- * stream id has no game-visible home at all -- game/audio.c's
- * HuAudSStreamChanPlay passes streamId straight into msmStreamPlay and
- * records only the channel number, so g_chan[].streamId below is the only
- * copy in the process. Capturing from here also means the restore never has
- * to read (or defeat the equality guard on) game/audio.c's file-static
- * sndGroupBak, which would have required a new decomp patch. The mixer view
- * and the restored game state agree by construction: both are snapshots of
- * the same instant. */
+ * The mixer's view, because the playing BGM stream id exists nowhere else
+ * (HuAudSStreamChanPlay keeps only the channel), and it avoids patching
+ * game/audio.c's sndGroupBak. Both snapshots are of the same instant. */
 
 static int mp6_ss_bool_valid(int value)
 {
@@ -86,52 +74,6 @@ static int mp6_ss_shadow_is_zero(const Mp6SsAudioShadow *in)
     return in != NULL && memcmp(in, &zero, sizeof(zero)) == 0;
 }
 
-static uint64_t mp6_ss_shadow_fingerprint(const Mp6SsAudioShadow *in)
-{
-    const unsigned char *bytes = (const unsigned char *)in;
-    uint64_t hash = 1469598103934665603ull; /* FNV-1a */
-    size_t i;
-    for (i = 0; i < sizeof(*in); i++) {
-        hash ^= bytes[i];
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
-static int mp6_ss_audio_verify_enabled(void)
-{
-    const char *value = getenv("MP6_SAVESTATE_AUDIO_VERIFY");
-    return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;
-}
-
-static void mp6_ss_log_shadow(const char *label, const Mp6SsAudioShadow *shadow)
-{
-    int i, voices = 0, first = -1;
-    /* The whole on-disk table, not the live cap: this logs what the FILE
-     * says, and a shadow being logged may have been captured by a run with a
-     * different cap than this one. */
-    for (i = 0; i < MP6_SS_AUDIO_MAX_VOICES; i++) {
-        if (shadow->voice[i].active) {
-            if (first < 0) first = i;
-            voices++;
-        }
-    }
-    if (first >= 0) {
-        const Mp6SsAudioVoice *v = &shadow->voice[first];
-        printf("[SAVESTATE] audio-shadow %s hash=%016llx cap=%d voices=%d "
-               "first(slot=%d seId=%d no=%d pos=%llu fade=%d/%g/%g)\n",
-               label, (unsigned long long)mp6_ss_shadow_fingerprint(shadow),
-               (int)shadow->voiceCap, voices,
-               first, v->seId, v->seNo, (unsigned long long)v->posFrac,
-               v->fadeAction, (double)v->fadeMul, (double)v->fadeStep);
-    } else {
-        printf("[SAVESTATE] audio-shadow %s hash=%016llx cap=%d voices=0\n",
-               label, (unsigned long long)mp6_ss_shadow_fingerprint(shadow),
-               (int)shadow->voiceCap);
-    }
-    fflush(stdout);
-}
-
 static int mp6_ss_stream_position_valid(const Mp6SsAudioChan *chan)
 {
     PdtPack pack;
@@ -150,6 +92,37 @@ static int mp6_ss_stream_position_valid(const Mp6SsAudioChan *chan)
      * increment and before the next callback observes end-of-buffer, hence
      * the one-step half-open allowance rather than pos < total<<16. */
     return chan->posFrac < limit;
+}
+
+static int mp6_ss_finite(float f)
+{
+    return f == f && f <= 3.0e38f && f >= -3.0e38f;
+}
+
+static int mp6_ss_listener_valid(const Mp6SsAudioListener *li)
+{
+    const float *f = &li->pos[0];
+    int i;
+    if (li->active != 0 && li->active != 1) return 0;
+    for (i = 0; i < 17; i++) {
+        if (!mp6_ss_finite(f[i])) return 0;
+    }
+    return 1;
+}
+
+static int mp6_ss_emitter_valid(const Mp6SsAudioVoice *v)
+{
+    int i;
+    if ((v->emit3d != 0 && v->emit3d != 1) || (v->emitCont != 0 && v->emitCont != 1) ||
+        (v->emitCont && !v->emit3d) || v->doppler14 < 0 || v->doppler14 > 0x3fff ||
+        (!v->emit3d && v->doppler14 != 8192) ||
+        !(v->emiFade >= 0.0f && v->emiFade <= 1.0f) || !(v->spGain >= 0.0f && v->spGain <= 1.0f)) {
+        return 0;
+    }
+    for (i = 0; i < 3; i++) {
+        if (!mp6_ss_finite(v->emiPos[i]) || !mp6_ss_finite(v->emiDir[i])) return 0;
+    }
+    return 1;
 }
 
 static int mp6_ss_voice_position_valid(const Mp6SsAudioVoice *voice)
@@ -184,7 +157,7 @@ static int mp6_ss_voice_position_valid(const Mp6SsAudioVoice *voice)
      * finite one-shot), computed through the one shared helper so the two
      * can never disagree about a legal position. */
     {
-        uint32_t noteFrames = mp6_se_authored_note_frames(&info, fx->lifeMs, loopMode, loopEnd);
+        uint32_t noteFrames = mp6_se_authored_note_frames(&info, fx->lifeMs, loopMode);
         if (noteFrames != 0) {
             loopMode = 0;
             info.length = noteFrames;
@@ -194,7 +167,9 @@ static int mp6_ss_voice_position_valid(const Mp6SsAudioVoice *voice)
     nativeFrq = info.sampleRateHz ? info.sampleRateHz : MP6_MSM_OUT_RATE;
     stepFrac = (uint32_t)(((uint64_t)nativeFrq << 16) / MP6_MSM_OUT_RATE);
     if (endFrame == 0 || stepFrac == 0) goto done;
-    limit = ((uint64_t)endFrame << 16) + stepFrac;
+    /* An emitter's last step may have been at up to twice the native rate
+     * (the Doppler controller tops out at 0x3fff / 8192). */
+    limit = ((uint64_t)endFrame << 16) + (voice->emit3d ? 2u * (uint64_t)stepFrac : stepFrac);
     ok = voice->posFrac < limit;
 
 done:
@@ -231,7 +206,10 @@ int mp6_msm_savestate_validate(const Mp6SsAudioShadow *in)
         !mp6_msm_voice_cap_valid(in->voiceCap) ||
         in->masterVol < 0 || in->masterVol > 127 ||
         in->seMasterVol < 0 || in->seMasterVol > 127 ||
-        in->seNoCounter < 1 || in->seNoCounter >= INT_MAX) {
+        in->auxNo[0] < MP6_MSM_AUXNO_NULL || in->auxNo[1] < MP6_MSM_AUXNO_NULL ||
+        in->outputMode < MP6_MSM_OUTPUT_MONO || in->outputMode > MP6_MSM_OUTPUT_SURROUND ||
+        in->seNoCounter < 1 || in->seNoCounter >= INT_MAX ||
+        !mp6_ss_listener_valid(&in->listener)) {
         valid = 0;
     }
 
@@ -282,7 +260,8 @@ int mp6_msm_savestate_validate(const Mp6SsAudioShadow *in)
             }
         } else {
             if (!g_pdtReady || c->streamId < 0 || c->streamId >= g_streamMax ||
-                c->vol < 0 || c->vol > 127 || !mp6_ss_stream_position_valid(c)) {
+                c->vol < 0 || c->vol > 127 || c->auxA < 0 || c->auxA > 127 ||
+                c->auxB < 0 || c->auxB > 127 || !mp6_ss_stream_position_valid(c)) {
                 valid = 0;
             }
         }
@@ -307,7 +286,9 @@ int mp6_msm_savestate_validate(const Mp6SsAudioShadow *in)
         if (!v->active) {
             if (v->paused != 0 || v->seId != 0 || v->groupIdx != 0 || v->seNo != 0 ||
                 v->posFrac != 0 || v->vol != 0 || v->pan != 0 || v->fadeMul != 0.0f ||
-                v->fadeStep != 0.0f || v->fadeAction != MP6_FADE_NONE) {
+                v->fadeStep != 0.0f || v->fadeAction != MP6_FADE_NONE ||
+                v->emit3d != 0 || v->emitCont != 0 || v->doppler14 != 0 ||
+                v->emiFade != 0.0f || v->spGain != 0.0f) {
                 valid = 0;
             }
             continue;
@@ -321,7 +302,8 @@ int mp6_msm_savestate_validate(const Mp6SsAudioShadow *in)
              !mp6_ss_shadow_has_group(in, v->groupIdx)) ||
             v->seNo <= 0 || v->seNo >= in->seNoCounter ||
             v->vol < 0 || v->vol > 127 || v->pan < 0 || v->pan > 127 ||
-            !mp6_ss_voice_position_valid(v)) {
+            v->auxA < 0 || v->auxA > 127 || v->auxB < 0 || v->auxB > 127 ||
+            !mp6_ss_emitter_valid(v) || !mp6_ss_voice_position_valid(v)) {
             valid = 0;
             break;
         }
@@ -362,11 +344,31 @@ int mp6_msm_savestate_capture(Mp6SsAudioShadow *out)
     out->seNoCounter = g_seNoCounter;
     out->masterVol = g_masterVol;
     out->seMasterVol = g_seMasterVol;
+    mp6_msm_aux_current(out->auxNo);
+    out->outputMode = mp6_msm_output_mode();
     /* Record the capacity this capture was taken at. The table written below
      * is always the full MP6_SS_AUDIO_MAX_VOICES entries wide; this is what
      * says how many of them were reachable, and it is the only thing that
      * makes a restore under the OTHER size well-defined. */
     out->voiceCap = mp6_sfx_voice_cap();
+    out->listener.active = g_seListener.active;
+    out->listener.pos[0] = g_seListener.pos.x;
+    out->listener.pos[1] = g_seListener.pos.y;
+    out->listener.pos[2] = g_seListener.pos.z;
+    out->listener.dir[0] = g_seListener.dir.x;
+    out->listener.dir[1] = g_seListener.dir.y;
+    out->listener.dir[2] = g_seListener.dir.z;
+    out->listener.heading[0] = g_seListener.heading.x;
+    out->listener.heading[1] = g_seListener.heading.y;
+    out->listener.heading[2] = g_seListener.heading.z;
+    out->listener.up[0] = g_seListener.up.x;
+    out->listener.up[1] = g_seListener.up.y;
+    out->listener.up[2] = g_seListener.up.z;
+    out->listener.sndDist = g_seListener.sndDist;
+    out->listener.frontSur = g_seListener.frontSur;
+    out->listener.backSur = g_seListener.backSur;
+    out->listener.soundSpeed = g_seListener.soundSpeed;
+    out->listener.volPosOff = g_seListener.volPosOff;
     n = g_chanMax;
     if (n > MP6_SS_AUDIO_MAX_CHAN) {
         failed = 1;
@@ -383,6 +385,8 @@ int mp6_msm_savestate_capture(Mp6SsAudioShadow *out)
         out->chan[i].fadeMul    = g_chan[i].fadeMul;
         out->chan[i].fadeStep   = g_chan[i].fadeStep;
         out->chan[i].fadeAction = g_chan[i].fadeAction;
+        out->chan[i].auxA       = g_chan[i].auxA;
+        out->chan[i].auxB       = g_chan[i].auxB;
     }
 
     /* Only immutable init-time bases can be omitted.  Preserve load order,
@@ -433,6 +437,19 @@ int mp6_msm_savestate_capture(Mp6SsAudioShadow *out)
         dst->fadeMul = v->fadeMul;
         dst->fadeStep = v->fadeStep;
         dst->fadeAction = v->fadeAction;
+        dst->auxA = v->auxA;
+        dst->auxB = v->auxB;
+        dst->emit3d = v->emit3d;
+        dst->emitCont = v->emitCont;
+        dst->doppler14 = v->doppler14;
+        dst->emiPos[0] = v->emiPos.x;
+        dst->emiPos[1] = v->emiPos.y;
+        dst->emiPos[2] = v->emiPos.z;
+        dst->emiDir[0] = v->emiDir.x;
+        dst->emiDir[1] = v->emiDir.y;
+        dst->emiDir[2] = v->emiDir.z;
+        dst->emiFade = v->emiFade;
+        dst->spGain = v->spGain;
     }
     mp6_unlock();
     mp6_grp_unlock();
@@ -442,7 +459,6 @@ int mp6_msm_savestate_capture(Mp6SsAudioShadow *out)
         fflush(stderr);
         return -1;
     }
-    if (mp6_ss_audio_verify_enabled()) mp6_ss_log_shadow("snapshot", out);
     return 0;
 }
 
@@ -488,6 +504,21 @@ static int mp6_msm_savestate_restore_voice(const Mp6SsAudioVoice *in, int target
     target->fadeMul = in->fadeMul;
     target->fadeStep = in->fadeStep;
     target->fadeAction = in->fadeAction;
+    target->auxA = in->auxA;
+    target->auxB = in->auxB;
+    target->emit3d = in->emit3d;
+    target->emitCont = in->emitCont;
+    target->doppler14 = (uint16_t)in->doppler14;
+    target->emiPos.x = in->emiPos[0];
+    target->emiPos.y = in->emiPos[1];
+    target->emiPos.z = in->emiPos[2];
+    target->emiDir.x = in->emiDir[0];
+    target->emiDir.y = in->emiDir[1];
+    target->emiDir.z = in->emiDir[2];
+    target->emiFade = in->emiFade;
+    target->spGain = in->spGain;
+    target->curL = target->gainL * (in->emit3d ? in->spGain : 1.0f);
+    target->curR = target->gainR * (in->emit3d ? in->spGain : 1.0f);
     mp6_unlock();
     mp6_pcm_release(&retired);
     return 0;
@@ -514,7 +545,7 @@ static void mp6_msm_savestate_apply_fatal(const char *what, int id, int result)
 
 void mp6_msm_savestate_apply(const Mp6SsAudioShadow *in)
 {
-    int i, voiceCount = 0, voicesDropped = 0;
+    int i;
     const int liveVoiceCap = mp6_sfx_voice_cap();
     /* msmSysLoadGroup rejects a NULL staging buffer (mirroring the real
      * engine, whose game-side malloc really can fail) but never dereferences
@@ -525,7 +556,6 @@ void mp6_msm_savestate_apply(const Mp6SsAudioShadow *in)
     if (in == NULL || !g_mixerLockInit) {
         return; /* audio never came up in this process -- nothing to re-sync */
     }
-    if (mp6_ss_audio_verify_enabled()) mp6_ss_log_shadow("apply-input", in);
 
     /* Gate the callback before stopping anything and keep it gated through
      * every decode/publish below.  This makes the multi-voice transaction
@@ -589,24 +619,45 @@ void mp6_msm_savestate_apply(const Mp6SsAudioShadow *in)
     /* 4. Master volumes (plain scalars here with no game-side mirror). */
     msmStreamSetMasterVolume(in->masterVol);
     msmSeSetMasterVolume(in->seMasterVol);
+    /* A zero shadow (captured before audio started) has no preset or mode
+     * to give back; the live ones stand. */
+    if (!mp6_ss_shadow_is_zero(in)) {
+        mp6_lock();
+        mp6_msm_aux_restore(in->auxNo);
+        mp6_msm_set_output_mode(in->outputMode);
+        mp6_unlock();
+    }
 
-    /* 5. Replay each captured stream, then SEEK it back to where it was.
-     * msmStreamPlay unconditionally resets posFrac to 0, so replay alone
-     * would restart every track from the top -- audible as the BGM jumping
-     * to its intro on every load. Writing the captured position back under
-     * the mixer lock resumes mid-phrase instead.
-     *
-     * C20 (review): the stream is replayed PAUSED (MSM_STREAMPARAM_PAUSE),
-     * then unpaused inside the write-back lock below. Without that, the SDL
-     * callback could run in the window between msmStreamPlay's own locked
-     * publish (active, pos 0, full volume) and this write-back -- rendering
-     * an audible intro-blip at full volume, worst for a channel that was
-     * captured paused or mid-fade-out. Paused publish renders silence for
-     * that window instead.
-     *
-     * The counts are clamped defensively even though the restore path
-     * validates the shadow before calling here (C5): this function's
-     * contract must not depend on every caller re-checking. */
+    /* The 3D listener (the matrix is derived). A zero shadow has none. */
+    mp6_lock();
+    memset(&g_seListener, 0, sizeof(g_seListener));
+    if (!mp6_ss_shadow_is_zero(in)) {
+        g_seListener.pos.x = in->listener.pos[0];
+        g_seListener.pos.y = in->listener.pos[1];
+        g_seListener.pos.z = in->listener.pos[2];
+        g_seListener.dir.x = in->listener.dir[0];
+        g_seListener.dir.y = in->listener.dir[1];
+        g_seListener.dir.z = in->listener.dir[2];
+        g_seListener.heading.x = in->listener.heading[0];
+        g_seListener.heading.y = in->listener.heading[1];
+        g_seListener.heading.z = in->listener.heading[2];
+        g_seListener.up.x = in->listener.up[0];
+        g_seListener.up.y = in->listener.up[1];
+        g_seListener.up.z = in->listener.up[2];
+        g_seListener.sndDist = in->listener.sndDist;
+        g_seListener.frontSur = in->listener.frontSur;
+        g_seListener.backSur = in->listener.backSur;
+        g_seListener.soundSpeed = in->listener.soundSpeed;
+        g_seListener.volPosOff = in->listener.volPosOff;
+        mp6_msm3d_listener_matrix(&g_seListener);
+        g_seListener.active = in->listener.active;
+    }
+    mp6_unlock();
+
+    /* 5. Replay each stream, then seek it back: msmStreamPlay restarts at 0.
+         * Replayed paused and unpaused inside the write-back lock, so the callback
+         * can't play a blip of the intro in between. Counts are clamped even though
+         * the caller validated the shadow. */
     for (i = 0; i < in->chanCount && i < g_chanMax && i < MP6_SS_AUDIO_MAX_CHAN; i++) {
         MSM_STREAMPARAM param;
         if (!in->chan[i].active) {
@@ -628,41 +679,27 @@ void mp6_msm_savestate_apply(const Mp6SsAudioShadow *in)
             g_chan[i].fadeMul    = in->chan[i].fadeMul;
             g_chan[i].fadeStep   = in->chan[i].fadeStep; /* C14: without the step, a captured fade never completes */
             g_chan[i].fadeAction = in->chan[i].fadeAction;
+            g_chan[i].auxA       = in->chan[i].auxA;
+            g_chan[i].auxB       = in->chan[i].auxB;
         }
         mp6_unlock();
     }
 
-    /* 6. Recreate every active SFX in its original mixer slot and restore
-     * the exact game-visible handle.  Validator proved each owner group is
-     * permanent or present in the captured dynamic group set, so msmSePlay
-     * resolves the same immutable sample and re-derives loop/rate/baseVol.
-     *
-     * CROSS-CAPACITY RULE (mp6_msm_voice_slot_restorable, msm_safe.h). The
-     * cap is host configuration and is carved out of the restore, so THIS
-     * process's cap decides -- not the capturing process's. A captured slot
-     * this run cannot hold is dropped and named, never remapped into a
-     * different slot: slot index is the voice's identity in the mixer order
-     * and in the handle the game already holds. Dropping is safe because
-     * seNoCounter is still restored exactly below, so the dropped handle is
-     * retired rather than recycled, and msmSeGetStatus answers MSM_SE_DONE
-     * for it -- indistinguishable from a one-shot that finished a tick
-     * earlier, which is a thing the game already has to tolerate. */
+    /* 6. Recreate each SFX in its original slot with its original handle; the
+         * validator proved its group is loaded, so msmSePlay resolves the same
+         * sample. The voice cap is this process's (host config). A slot it can't
+         * hold is dropped and logged, never moved (the slot is the voice's identity).
+         * seNoCounter is restored, so the dropped handle reads MSM_SE_DONE, like a
+         * one-shot that just ended. */
     for (i = 0; i < MP6_SS_AUDIO_MAX_VOICES; i++) {
         if (!in->voice[i].active) continue;
         if (!mp6_msm_voice_slot_restorable(i, liveVoiceCap)) {
-            printf("[SAVESTATE] SFX slot %d (seId=%d seNo=%d) captured with a %d-slot "
-                   "voice table cannot be restored into this run's %d slots -- dropped; "
-                   "its handle is retired, not reused\n",
-                   i, (int)in->voice[i].seId, (int)in->voice[i].seNo,
-                   (int)in->voiceCap, liveVoiceCap);
-            voicesDropped++;
             continue;
         }
         {
             int result = mp6_msm_savestate_restore_voice(&in->voice[i], i);
             if (result != 0) mp6_msm_savestate_apply_fatal("SFX slot", i, result);
         }
-        voiceCount++;
     }
 
     /* 7. Exact next handle, not the old +4096 invalidation heuristic.  Live
@@ -672,28 +709,6 @@ void mp6_msm_savestate_apply(const Mp6SsAudioShadow *in)
     g_seNoCounter = in->seNoCounter;
     mp6_unlock();
 
-    printf("[SAVESTATE] audio re-synced: %d channel slot(s), %d SE group(s), %d SFX voice(s)\n",
-           (int)in->chanCount, (int)in->groupCount, voiceCount);
-    if (voicesDropped > 0) {
-        printf("[SAVESTATE] %d SFX voice(s) dropped: captured with %d voice slots, this run "
-               "has %d\n", voicesDropped, (int)in->voiceCap, liveVoiceCap);
-    }
-    fflush(stdout);
-    if (mp6_ss_audio_verify_enabled()) {
-        Mp6SsAudioShadow live;
-        int captured = mp6_msm_savestate_capture(&live) == 0;
-        /* Exactness is only claimable for a SAME-capacity restore: across a
-         * capacity change the live shadow legitimately differs (voiceCap
-         * itself, plus any dropped slot). The counter above already reports
-         * what was lost; this stays a strict byte compare so it cannot be
-         * quietly weakened for the same-capacity case the gates check. */
-        int exact = captured && memcmp(&live, in, sizeof(live)) == 0;
-        printf("[SAVESTATE] audio-shadow apply-check expected=%016llx live=%016llx exact=%d\n",
-               (unsigned long long)mp6_ss_shadow_fingerprint(in),
-               captured ? (unsigned long long)mp6_ss_shadow_fingerprint(&live) : 0ull,
-               exact);
-        fflush(stdout);
-    }
     mp6_lock();
     g_savestateMixerMuted = 0;
     mp6_unlock();

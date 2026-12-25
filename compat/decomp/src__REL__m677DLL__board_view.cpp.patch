@@ -1,0 +1,72 @@
+--- a/src/REL/m677DLL/board_view.cpp
++++ b/src/REL/m677DLL/board_view.cpp
+@@ -31,0 +32 @@
++    MP6_REL_ALLOCATORS
+@@ -37 +38,2 @@
+-    unsigned long result;
++    std::unique_ptr<MessageSequenceWindow> message;
++    u32 result;
+@@ -137,8 +139,7 @@
+-    std::vector<u32> sequence(2);
+-    sequence.clear();
+-    sequence.push_back(MESSNUM(MESS_MESSAGE_677, 0));
+-    sequence.push_back(MESSNUM(MESS_MESSAGE_677, 1));
+-    MessageSequenceWindow message(sequence);
+-    while (message.run()) {
+-        suspend(0);
+-    }
++    resources->message.reset(new MessageSequenceWindow({
++        MESSNUM(MESS_MESSAGE_677, 0), MESSNUM(MESS_MESSAGE_677, 1)
++    }));
++    while (resources->message->run()) {
++        suspend(0);
++    }
++    resources->message.reset();
+@@ -158,6 +159,5 @@
+-    {
+-        MessageSequenceWindow message(MESSNUM(MESS_MESSAGE_677, 2));
+-        while (message.run()) {
+-            suspend(0);
+-        }
+-    }
++    resources->message.reset(new MessageSequenceWindow(MESSNUM(MESS_MESSAGE_677, 2)));
++    while (resources->message->run()) {
++        suspend(0);
++    }
++    resources->message.reset();
+@@ -182,8 +182,6 @@
+-    std::vector<u32> sequence(2);
+-    sequence.clear();
+-    sequence.push_back(MESSNUM(MESS_MESSAGE_677, 3));
+-    sequence.push_back(MESSNUM(MESS_MESSAGE_677, 4));
+-    MessageSequenceWindow message(sequence);
+-    int remaining = sequence.size();
+-    while (message.run()) {
+-        int next = message.queuedMessageCount();
++    resources->message.reset(new MessageSequenceWindow({
++        MESSNUM(MESS_MESSAGE_677, 3), MESSNUM(MESS_MESSAGE_677, 4)
++    }));
++    int remaining = resources->message->queuedMessageCount();
++    while (resources->message->run()) {
++        int next = resources->message->queuedMessageCount();
+@@ -195,0 +194 @@
++    resources->message.reset();
+@@ -213,8 +212,5 @@
+-    {
+-        MessageSequenceWindow message(resources->result);
+-        s32 frames = 0;
+-        while (message.run()) {
+-            if (++frames > secondsToFrames<long>(10)) {
+-                message.beginClosing();
+-            }
+-            suspend(0);
++    resources->message.reset(new MessageSequenceWindow(resources->result));
++    s32 frames = 0;
++    while (resources->message->run()) {
++        if (++frames > secondsToFrames<long>(10)) {
++            resources->message->beginClosing();
+@@ -222 +218,3 @@
+-    }
++        suspend(0);
++    }
++    resources->message.reset();

@@ -1,0 +1,17 @@
+--- a/src/REL/m620Dll/text_49F8.c
++++ b/src/REL/m620Dll/text_49F8.c
+@@ -378,3 +378,3 @@
+-s32 fn_1_110C(s32 actionId);
+-
+-s32 fn_1_112C(void);
++void fn_1_110C(unsigned int playerIndex);
++
++int fn_1_112C(void);
+@@ -605 +605 @@
+-s32 fn_1_1018(u32 playerId);
++u32 fn_1_1018(u32 playerId);
+@@ -618 +618,3 @@
+-        if (fn_1_1018(state->playerId) > 0) {
++        /* Port: fn_1_1018 is u32 to match its definition; the original call
++         * site compared signed, so a loser's -1 must not count as a win. */
++        if ((s32)fn_1_1018(state->playerId) > 0) {

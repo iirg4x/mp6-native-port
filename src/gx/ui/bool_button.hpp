@@ -7,11 +7,10 @@
 
 namespace mp6::ui {
 
-class BoolButton : public BaseControlledSelectButton {
+class BoolButton final : public SelectButton {
 public:
     struct Props {
         Rml::String key;
-        Rml::String icon;
         std::function<bool()> getValue;
         std::function<void(bool)> setValue;
         std::function<bool()> isDisabled;
@@ -20,21 +19,22 @@ public:
 
     BoolButton(Rml::Element *parent, Props props);
 
+    void update() override;
     bool modified() const override;
     bool disabled() const override;
-    void update() override;
-    bool can_step(int direction) const override { return !disabled() && (direction < 0 ? mGetValue()!=0 : mGetValue()==0); }
+    bool can_step(int direction) const override { return !disabled() && mGetValue() == (direction < 0); }
+    bool reset() override;
+    Rml::String step_label(int direction) const override;
 
 protected:
-    Rml::String format_value() override;
+    Rml::String format_value() const override;
     bool handle_nav_command(NavCommand cmd) override;
 
 private:
-    std::function<int()> mGetValue;
-    std::function<void(int)> mSetValue;
+    std::function<bool()> mGetValue;
+    std::function<void(bool)> mSetValue;
     std::function<bool()> mIsDisabled;
     std::function<bool()> mIsModified;
-    Rml::Element *mSwitch = nullptr;
 };
 
 } // namespace mp6::ui

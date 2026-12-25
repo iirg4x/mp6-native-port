@@ -18,7 +18,7 @@ FILES = {
     "sound/MP6_SND.msm": b"msm!",
     "sound/MP6_Str.pdt": b"pdt!!",
     "opening.bnr": b"banner",
-    "dll/bootDll.rel": b"rel-data",
+    "dll/bootDll.rel": bytes(nod_ffi.DISC_BOOT_REL_MIN_BYTES),
 }
 
 
@@ -114,8 +114,14 @@ def main():
         with open(os.path.join(root, "sys", "fst.bin"), "wb") as out:
             out.write(fst)
         with open(os.path.join(root, "sys", "main.dol"), "wb") as out:
-            out.write(b"dol")
+            out.truncate(nod_ffi.DISC_DOL_MIN_BYTES - 1)
+        expect_error(lambda: nod_ffi.validate_extracted_root(root, require_build_files=True), "incomplete disc graphics")
+        with open(os.path.join(root, "sys", "main.dol"), "wb") as out:
+            out.truncate(nod_ffi.DISC_DOL_MIN_BYTES)
         assert nod_ffi.validate_extracted_root(root, require_build_files=True)
+        with open(os.path.join(root, "files", "dll", "bootDll.rel"), "wb") as out:
+            out.truncate(nod_ffi.DISC_BOOT_REL_MIN_BYTES - 1)
+        expect_error(lambda: nod_ffi.validate_extracted_root(root, require_build_files=True), "missing/truncated")
         with open(os.path.join(root, "files", "mic", "voice.bin"), "wb") as out:
             out.write(b"bad")
         expect_error(lambda: nod_ffi.validate_extracted_root(root), "missing/truncated")

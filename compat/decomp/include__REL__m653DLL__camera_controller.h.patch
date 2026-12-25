@@ -1,0 +1,4 @@
+--- a/include/REL/m653DLL/camera_controller.h
++++ b/include/REL/m653DLL/camera_controller.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS

@@ -47,7 +47,6 @@ constexpr float GX_LARGE_NUMBER = -1048576.0f;
 namespace aurora::gx {
 constexpr bool EnableNormalVisualization = false;
 constexpr bool EnableDebugPrints = false;
-constexpr bool UsePerPixelLighting = false;
 constexpr bool UseReversedZ = true;
 
 constexpr u32 MaxTextures = GX_MAX_TEXMAP;
@@ -67,7 +66,7 @@ constexpr u32 MaxVtxFmt = GX_MAX_VTXFMT;
 constexpr u32 MaxPnMtx = (GX_PNMTX9 / 3) + 1;
 constexpr u32 MaxIndexAttr = 12; // VA_POS -> VA_TEX7
 // Covers the ubershader block (ubershader.hpp UberUniformSize), the largest.
-constexpr u32 MaxUniformSize = 5376;
+constexpr u32 MaxUniformSize = 5888; // [MP6] ubershader + motion-vector block
 
 extern wgpu::BindGroup g_emptyTextureBindGroup;
 
@@ -277,11 +276,30 @@ struct AttrArray {
   u8 stride;
   bool le = true;
   gfx::Range cachedRange;
+  // [MP6] Where the array's bytes are read from. `data` stays the array's
+  // identity (what the game bound); a source set with
+  // aurora_gx_set_array_source() can stand in for its contents.
+  const void* bytes = nullptr;
+  const void* source() const noexcept { return bytes != nullptr ? bytes : data; }
 };
 inline bool operator==(const AttrArray& lhs, const AttrArray& rhs) {
   return lhs.data == rhs.data && lhs.size == rhs.size && lhs.stride == rhs.stride && lhs.le == rhs.le;
 }
 inline bool operator!=(const AttrArray& lhs, const AttrArray& rhs) { return !(lhs == rhs); }
+
+struct CertifiedPositionBounds {
+  std::array<float, 3> min{}, max{};
+  uint32_t count = 0;
+  bool operator==(const CertifiedPositionBounds&) const = default;
+};
+
+// [MP6] Why a box was rejected: planes in the box's own (model) space, each
+// a, b, c, d with a*x + b*y + c*z + d > 0 for every point of the box. A box
+// beyond all of them under the same matrices is rejected for the same reason.
+struct RejectPlanes {
+  std::array<std::array<double, 4>, 2> plane{};
+  uint32_t count = 0;
+};
 
 struct GXState {
   struct CopyTextureRef {
@@ -303,6 +321,10 @@ struct GXState {
   bool lineHalfAspect = false;
   GXBlendMode blendMode = GX_BM_NONE;
   GXBlendFactor blendFacSrc = GX_BL_SRCALPHA;
+  bool coverageBlendAlpha = false;
+  u16 materialOutput = 0; // [MP6] GX2SetMaterialOutput bits
+  u8 waterProfile = 0;
+  std::array<float, GX2_WATER_FLOATS> water{}; // [MP6] GX2_BEGIN_WATER
   GXBlendFactor blendFacDst = GX_BL_INVSRCALPHA;
   GXLogicOp blendOp = GX_LO_CLEAR;
   GXCompare depthFunc = GX_LEQUAL;
@@ -344,6 +366,7 @@ struct GXState {
   std::array<IndStage, MaxIndStages> indStages;
   std::array<IndTexMtxInfo, MaxIndTexMtxs> indTexMtxs;
   std::array<AttrArray, MaxVtxAttr> arrays;
+  CertifiedPositionBounds positionBounds;
   gfx::ClipRect texCopySrc;
   GXTexFmt texCopyFmt;
   u32 texCopyDstWidth = 0;
@@ -353,6 +376,9 @@ struct GXState {
   // that carries a renderer-generated full mip chain. Default off keeps every
   // existing copy single-level, bit-for-bit.
   bool texCopyMipGen = false;
+  // [MP6] GXSetTexCopyFilter: blur radius (destination texels) applied to
+  // level 0 of each resolve before its mip chain. 0 = untouched.
+  u8 texCopySoften = 0;
   const void* texCopyDest = nullptr;
   struct CopyTextureKey {
     const void* dest = nullptr;
@@ -387,7 +413,7 @@ struct GXState {
     regs[0xFE] = 0x00FFFFFF;
     return regs;
   }();
-  std::array<u32, 0x1A> xfRegCache;
+  std::array<u32, 0x2A> xfRegCache{}; // 0x1A low registers and 8 texgen pairs
 
   // GX2 state
   f32 frontOffset = 0.0f;
@@ -399,7 +425,7 @@ struct GXState {
   // VCD low/high and VAT A/B/C for all eight vertex formats.
   std::array<u32, 26> vertexFormatRegs{};
   u32 vertexFormatRegsValid = 0;
-  u32 xfRegCacheValid = 0;
+  uint64_t xfRegCacheValid = 0;
 
   void clearVtxSizeCache() { lastVtxFmt = GX_MAX_VTXFMT; }
 };
@@ -416,17 +442,20 @@ void clear_copy_texture_cache() noexcept;
 void sweep_idle_textures() noexcept; // once per frame: drops textures no draw has used recently
 void evict_copy_texture(const void* dest) noexcept;
 void note_copy_texture(const void* dest) noexcept; // a copy this frame keeps dest alive past a release
+// [MP6] EFB copies written so far (decode thread): a retained recording that
+// sampled copy textures is not reused once one was written again.
+extern uint64_t g_copyTextureWrites;
 void evict_texture_object(u32 texObjId) noexcept;
 void evict_tlut_object(u32 tlutObjId) noexcept;
 Vec2<uint32_t> logical_fb_size() noexcept;
-gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport) noexcept;
+gfx::Viewport map_logical_viewport(const gfx::Viewport& logicalViewport, bool useEfbLogicalSize = false) noexcept;
 /* [MP6] The projection for the current draw. On the web a viewport that
  * overhangs the target is clipped (gfx apply_viewport, for Safari); this
  * remaps clip-space X/Y so geometry still lands where the full viewport
  * would have put it, instead of being squeezed into the clipped one (a
  * split view whose camera viewport starts left of the screen, m632). */
 Mat4x4<float> viewport_clip_projection(const Mat4x4<float>& proj) noexcept;
-gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor) noexcept;
+gfx::ClipRect map_logical_scissor(const gfx::ClipRect& logicalScissor, bool useEfbLogicalSize = false) noexcept;
 /* WS16 (mp6-native port, black-bar/boxing live-resize fix): proportionally
  * rescales g_gxState.logicalViewport/logicalScissor from oldLogicalSize to
  * newLogicalSize -- see lib/dolphin/vi/vi.cpp's configure() (the sole
@@ -478,8 +507,23 @@ struct ShaderConfig {
   u8 fogType = GX_FOG_NONE;
   u8 vtxStride = 0;
   u8 lineMode : 2 = 0; // 1 = GX_LINES, 2 = GX_LINESTRIP, 3 = GX_POINTS
-  u8 pad1 : 6 = 0;
-  u8 pad2 = 0;
+  // [MP6] Also writes motion vectors to color target 1 (temporal upscalers).
+  // Zero otherwise, so every existing config and pipeline key is unchanged.
+  u8 motionVectors : 1 = 0;
+  // [MP6] Lit color channels evaluate the GX lighting equation per fragment
+  // (aurora_set_per_pixel_lighting). Set only on configs with a lit channel,
+  // so unlit configs and every per-vertex key stay unchanged.
+  u8 perPixelLighting : 1 = 0;
+  // [MP6] The pass has a material target (ray-traced lighting reads the
+  // unlit color of the visible receiver from it). 0 = no such target,
+  // 1 = erase, 2 = unlit TEV result, 3 = this draw's color before fog.
+  // All of these stay zero outside such a pass, so other keys are unchanged.
+  u8 materialMode : 2 = 0;
+  u8 materialTag254 : 1 = 0;
+  u8 materialUnitStage0 : 1 = 0;
+  u8 materialSkipFirst : 4 = 0;
+  u8 materialSkipCount : 2 = 0;
+  u8 pad2 : 2 = 0;
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;
   std::array<TevStage, MaxTevStages> tevStages;
@@ -488,7 +532,10 @@ struct ShaderConfig {
   std::array<TcgConfig, MaxTexCoord> tcgs;
   AlphaCompare alphaCompare;
   std::array<IndStage, MaxIndStages> indStages{};
-  u32 numIndStages = 0;
+  // [MP6] Indirect stage counts fit in one byte. Use the high half of
+  // the same little-endian word so non-water pipeline keys are unchanged.
+  u16 numIndStages = 0;
+  u16 waterProfile = 0;
 
   bool operator==(const ShaderConfig& rhs) const { return memcmp(this, &rhs, sizeof(*this)) == 0; }
 };
@@ -517,7 +564,9 @@ struct ShaderInfo {
   bool usesFog : 1 = false;
   bool lightingEnabled : 1 = false;
   bool compactMatrices : 1 = false;
+  bool motionVectors : 1 = false;
   u8 lineMode : 2 = 0;
+  u8 waterFloats = 0;
   template <size_t N>
   static u32 matrix_slot(const std::bitset<N>& used, u32 index) {
     return static_cast<u32>(std::bitset<N>(used.to_ullong() & ((1ULL << index) - 1)).count());
@@ -527,6 +576,12 @@ struct BindGroupRanges {
   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
 };
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;
+// [MP6] Per-pixel lighting switch (aurora_set_per_pixel_lighting). The
+// variant helper sets ShaderConfig::perPixelLighting from the switch for a
+// config with a lit channel and clears it otherwise; draws and prewarmed
+// cache rows both go through it so they agree on the key.
+bool per_pixel_lighting() noexcept;
+void apply_lighting_variant(ShaderConfig& config) noexcept;
 wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                     wgpu::ShaderModule shader, const char* label) noexcept;
 std::string build_shader_source(const ShaderConfig& config) noexcept;

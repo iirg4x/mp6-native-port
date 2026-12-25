@@ -1,0 +1,7 @@
+--- a/include/REL/m653DLL/allocation.h
++++ b/include/REL/m653DLL/allocation.h
+@@ -4,2 +4,2 @@
+-void *operator new(unsigned long byteCount);
+-void operator delete(void *allocation);
++/* PC: the REL classes allocate through their MP6_REL_ALLOCATORS members; the
++ * executable's global operator new/delete stay the host's. */

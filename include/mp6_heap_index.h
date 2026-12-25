@@ -28,6 +28,7 @@
 #ifndef MP6_HEAP_INDEX_H
 #define MP6_HEAP_INDEX_H
 
+#include "mp6_build.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -36,6 +37,13 @@ extern "C" {
 
 #define MP6_HEAP_INDEX_MAX 128
 #define MP6_HEAP_FREE_MAX 1024
+#define MP6_HEAP_TAG_MAX 1024 /* power of two */
+
+/* Live allocated blocks of one allocation tag. */
+typedef struct Mp6HeapTagCount {
+    uint32_t tag;
+    int32_t count; /* 0: empty slot */
+} Mp6HeapTagCount;
 
 typedef struct Mp6HeapIndex {
     void *head;
@@ -43,6 +51,14 @@ typedef struct Mp6HeapIndex {
     int indexed;                        /* 0 once the free list overflowed */
     int32_t freeCount;
     void *freeBlocks[MP6_HEAP_FREE_MAX]; /* this heap's free blocks, by address */
+    /* HuMemDirectFreeNum walked the whole heap on every call; minigames that
+     * kill models each frame paid a full walk per kill. With a count per tag
+     * the walk is skipped when no block carries the tag and stops after the
+     * last one. tagsValid drops to 0 if the table fills (the walk then runs
+     * to the end, as before). */
+    int tagsValid;
+    int32_t tagSlots;
+    Mp6HeapTagCount tags[MP6_HEAP_TAG_MAX];
 } Mp6HeapIndex;
 
 /* The index of the heap starting at heapHead, or NULL to use the walk. */
@@ -57,8 +73,11 @@ void mp6_heap_index_register(void *head, int32_t heapSize);
  * heap unindexed rather than trusting the index. */
 void mp6_heap_index_insert(Mp6HeapIndex *index, void *block);
 void mp6_heap_index_remove(Mp6HeapIndex *index, void *block);
-/* MP6_HEAP_HINT_VERIFY=1. */
-int mp6_heap_index_verify(void);
+/* A block of this tag was allocated (+1) or freed (-1) in the heap. */
+void mp6_heap_index_tag_add(Mp6HeapIndex *index, uint32_t tag, int32_t delta);
+/* Live blocks of the tag, or -1 when unknown (no index, table full). */
+int32_t mp6_heap_index_tag_count(const Mp6HeapIndex *index, uint32_t tag);
+static inline int mp6_heap_index_verify(void) { return 0; }
 
 #ifdef __cplusplus
 }

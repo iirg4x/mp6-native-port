@@ -1,22 +1,8 @@
-/* MP6 native port -- debug lever: MP6_SHADOW_DUMP. See include/
- * mp6_shadow_dump.h for the full contract and the citation of what this
- * proves and why it's needed (aurora's shadow-copy resolve is GPU-only,
- * so a CPU texdump of Hu3DShadow->buf reads stale heap garbage).
- *
- * Lives in src/gx/ (not src/hsf/, where mp6_shadow_quality.c
- * lives -- this is debug/verification tooling, not a gameplay-affecting
- * origin-site helper) but still needs game/hu3d.h for Hu3DShadow, exactly
- * like mp6_freecam.c/mp6_shadow_quality.c do for their own decomp structs
- * -- COMMON_FLAGS' decomp -I's make that available in BOTH build modes,
- * so this one TU (tools/build.py's PLATFORM_SOURCES_COMMON) covers both,
- * split internally by #ifdef MP6_HEADLESS_BUILD.
- *
- * HOST STATICS (carved): the env-latch and dump counter below describe
- * the RUNNING process, not game state, and must not ride a savestate --
- * same category src/gx/framescope.c's own header comment documents
- * for its arming state (tools/build.py's HOST_STATE_SECTION_SOURCES lists
- * this file for exactly that reason). */
-#include "mp6_shadow_dump.h"
+/* MP6_SHADOW_DUMP debug lever (contract in include/mp6_diag.h): Aurora
+ * resolves the shadow copy on the GPU, so reading Hu3DShadow->buf on the CPU
+ * gives stale memory; this dumps the resolved copy instead. Needs game/hu3d.h;
+ * one TU for both builds. Its statics are carved out of savestates. */
+#include "mp6_diag.h"
 
 #include "game/hu3d.h" /* HU3D_SHADOW, extern HU3D_SHADOW *Hu3DShadow; */
 
@@ -27,44 +13,22 @@
 
 #if defined(MP6_HEADLESS_BUILD) || defined(__ANDROID__)
 
-/* No-op in two builds:
- *  - headless: no renderer, no GPU, no copy texture to read back.
- *  - Android: MP6_SHADOW_DUMP is a DESKTOP verification lever only (you
- *    inspect the dumped PNGs on a dev box, never on a phone), and the
- *    Android aurora backend archive does not carry aurora-patches/0016's
- *    aurora_gx_debug_dump_copy_png (that readback capability is desktop-
- *    only) -- referencing it here would be an undefined symbol at the
- *    Android link. Same reasoning applies to any desktop-debug lever that
- *    calls an aurora debug-patch symbol; keep them out of the Android TU.
- * See the header's "windowed (Aurora) build only" note. */
+/* No-op headless (no GPU) and on Android: it's a desktop check, and the
+ * Android Aurora build lacks aurora_gx_debug_dump_copy_png. */
 void mp6_shadow_dump_tick(void) {}
 
 #else
 
 extern long mp6_tick_count;
 
-/* Aurora extension entry point (external_refs/repos/aurora,
- * aurora-patches/0016): declared locally instead of including any aurora
- * header -- same C-linkage seam mp6_shadow_quality.c's GXCreateFrameBuffer/
- * GXRestoreFrameBuffer/GXSetTexCopyMipGen already use (this TU compiles
- * with the decomp's own dolphin headers, not aurora's). Looks up the
- * resolved copy texture at `dest` (aurora::gx::g_gxState.copyTextures,
- * keyed by that exact pointer -- the same map a later GXInitTexObj bind of
- * it consults) and writes an 8-bit grayscale PNG to `path`, using aurora's
- * own libpng-backed writer. Returns nonzero (true) on success -- false if
- * `dest` has no resolved copy (yet), or the PNG write failed. */
+/* Aurora debug extension, declared locally (this TU uses the decomp's
+ * headers). Writes the resolved copy texture at `dest` as an 8-bit grayscale
+ * PNG; returns 0 if there is no resolved copy yet or the write failed. */
 extern int aurora_gx_debug_dump_copy_png(const void *dest, const char *path);
 
-/* Spread dumps across the WHOLE armed run instead of clustering all of them
- * in the first few ticks after Hu3DShadow appears: the map's content at the
- * very first tick it exists (e.g. before a character/tag has settled into
- * view) is not necessarily representative, and the verification schedule
- * this lever is meant for (docs reference: file-select navigation via
- * MP6_AUTO_START_TICKS) spans thousands of ticks. One dump every
- * MP6_SHADOW_DUMP_INTERVAL ticks, capped at MP6_SHADOW_DUMP_MAX total so an
- * accidentally-long run never spams build/ with megabyte grayscale PNGs (a
- * 16x/3072-square dump is ~9.4MB uncompressed) -- 30 dumps 180 ticks (3s at
- * 60Hz) apart covers 90s of run time from Hu3DShadow's first appearance. */
+/* One dump every MP6_SHADOW_DUMP_INTERVAL ticks, up to MP6_SHADOW_DUMP_MAX
+ * (a 16x dump is ~9 MB): the first ticks aren't representative, and 30 dumps
+ * 3 s apart cover 90 s from the shadow's first appearance. */
 #define MP6_SHADOW_DUMP_INTERVAL 180
 #define MP6_SHADOW_DUMP_MAX 30
 
@@ -96,7 +60,7 @@ void mp6_shadow_dump_tick(void)
     }
     if (Hu3DShadow == NULL || Hu3DShadow->buf == NULL) {
         return; /* no shadow map on this screen (yet) -- file select is the
-                  * earliest screen that creates one, see mp6_shadow_dump.h */
+                  * earliest screen that creates one, see mp6_diag.h */
     }
     if (mp6_tick_count - mp6ShadowDumpLastTick < MP6_SHADOW_DUMP_INTERVAL) {
         return; /* sampled recently enough -- see the interval/spread comment above */

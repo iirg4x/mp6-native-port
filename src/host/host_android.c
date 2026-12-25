@@ -1,47 +1,23 @@
-/* MP6 native port -- the Android (bionic/posix) host backend (see
- * src/host/host.h for the seam contract; win32 backend:
- * host_win32.c).
+/* Android host backend (seam contract in host.h; Windows: host_win32.c).
  *
- * Replacement mechanisms: clock_gettime(CLOCK_MONOTONIC), nanosleep,
- * localtime_r, an mmap candidate-base loop mirroring the win32
- * VirtualAlloc loop byte-for-byte in policy (same bases, same order, same
- * [WARN] fallback text), dl_iterate_phdr for the image-below-4GB
- * invariant, pthread mutex/thread, and /proc/self/statm for RSS.
+ * The arena reservation tries the same bases in the same order as the win32
+ * VirtualAlloc loop. Coroutines use the shared coro_arena.c (no fiber
+ * fallback here, so -DMP6_CORO_FIBERS fails to link rather than silently
+ * picking a wrong backend).
  *
- * The COROUTINE backend is deliberately NOT here: Android always uses the
- * shared arena-backed minicoro backend (src/host/coro_arena.c --
- * MCO_USE_ASM covers aarch64), the same file and mechanism Windows ships
- * as its default. The win32 FIBER fallback does not exist on this
- * platform, so a -DMP6_CORO_FIBERS android build is a link error by
- * construction (no mp6_coro_* provider) rather than a silent wrong
- * backend.
+ * Crashes: a SIGSEGV/SIGBUS/SIGILL/SIGFPE handler on its own sigaltstack prints
+ * [MP6-CRASH], names the pc with dladdr, calls backtrace() when libc has it
+ * (looked up at runtime, API 33+), then re-raises so debuggerd still writes a
+ * tombstone.
  *
- * Crash reporting: a sigaction(SIGSEGV/SIGBUS/SIGILL/SIGFPE) handler on
- * its own sigaltstack that prints the [MP6-CRASH] header (fault pc +
- * si_addr), dladdr-resolves the pc (every extern function in
- * libmp6game.so is a dynamic symbol, so this genuinely names game
- * functions), best-effort calls bionic's backtrace()/
- * backtrace_symbols_fd() when the device's libc has them (API 33+;
- * resolved at RUNTIME via dlsym so the artifact can still target older
- * API levels), then re-raises with the default disposition so debuggerd
- * still writes its full tombstone.
- *
- * Paths: the launcher (src/android/mp6launcher.c) publishes the
- * on-device base directory as the MP6_HOST_BASE env var before dlopen'ing
- * the game .so -- mp6_host_disc_root/save_dir/pref_dir all resolve under
- * it. The disc root contract matches host_win32.c's exactly: return 0
- * only with the "<root>/sys/fst.bin" openability probe passing, so
- * dvd_files.c's fallback path stays the same honest degradation.
- *
- * Compiled with COMMON_FLAGS like host_win32.c (dolphin_compat.h is
- * force-included; nothing here depends on it) in the android target row
- * only (tools/build.py --target aarch64-android). No SDL, no aurora, no
- * windows.h -- exactly the headless TU set.
- */
+ * Paths resolve under MP6_HOST_BASE, which the launcher (mp6launcher.c) sets
+ * before loading the game .so. As on Windows the disc root succeeds only when
+ * <root>/sys/fst.bin opens. */
 #include "host.h"
 #include "mp6_path.h"
 #include "host_file_posix.h"
 #include "host_precise_sleep.h"
+#include "mp6_exit.h"
 
 #include "mp6_boot.h" /* mp6_symbolize_addr's declaration (extra exported
                        * backend symbol, same as host_win32.c) */
@@ -51,6 +27,9 @@
 #include <fcntl.h>
 #include <link.h>
 #include <pthread.h>
+#include <sys/syscall.h>
+#include <sys/resource.h>
+#include <stdatomic.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -154,14 +133,10 @@ void mp6_host_wallclock(Mp6DateTime *out)
  * Memory: mp6_host_arena_reserve / mp6_host_image_below_4gb
  * ======================================================================= */
 
-/* One non-clobbering fixed-base attempt: MAP_FIXED_NOREPLACE where the
- * kernel knows it, a verified plain-hint attempt where it doesn't
- * (pre-4.17 kernels ignore unknown mmap flags, so a "success" at the
- * WRONG address must be undone and treated as unavailable, never used).
- * PROT_READ|PROT_WRITE up front -- the win32 backend commits rw in the
- * same call (MEM_RESERVE|MEM_COMMIT); MAP_NORESERVE keeps the arena and
- * coro pool as lazy commit charge, so RSS stays touched-pages-only
- * exactly like VirtualAlloc's demand-zero pages. */
+/* One fixed-base attempt that never clobbers: MAP_FIXED_NOREPLACE, or on
+ * kernels before 4.17 (which ignore the flag) a plain hint whose result is
+ * unmapped if it lands elsewhere. Read/write from the start like win32's
+ * MEM_COMMIT; MAP_NORESERVE keeps RSS to touched pages. */
 static void *mp6_try_fixed_low(uintptr_t base, size_t size)
 {
     void *want = (void *)base;
@@ -292,14 +267,11 @@ int mp6_host_image_below_4gb(void)
     return q.found && q.below4g;
 }
 
-/* Savestates: the game's own statics, as ranges of this image. The .so links
- * SDL, Aurora and libc++ statically, so its writable segments hold their
- * state beside the game's, and restoring theirs from another process would
- * corrupt the running one. tools/build.py writes the data and bss of the
- * port's own objects (minus the carve-out, include/mp6_host_section.h) from
- * the link map into this table, image-relative; the fill pattern reads as
- * "no table" (fail closed) if it was not patched. The image itself sits at
- * the fixed low address mp6shell.c reserves, which a restore re-checks. */
+/* Savestate ranges: the game's own statics, image-relative. The .so links SDL,
+ * Aurora and libc++ statically, whose state must not be restored, so
+ * tools/build.py patches in the data/bss of the port's own objects (minus the
+ * mp6_host_section.h carve-out) from the link map. Unpatched, the fill pattern
+ * means "no table" and restores refuse. */
 #define MP6_ANDROID_STATE_RANGES_MAX 32
 #define MP6_FILL4 0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u, 0xA5A5A5A5u
 #define MP6_FILL16 MP6_FILL4, MP6_FILL4, MP6_FILL4, MP6_FILL4
@@ -497,8 +469,15 @@ typedef char mp6_host_sem_size_check[
 int mp6_host_sem_init(Mp6Sem *s)
 {
     Mp6HostSem *h = (Mp6HostSem *)s->opaque;
+    pthread_condattr_t attr;
+    int ok;
     h->count = 0;
-    return pthread_mutex_init(&h->lock, NULL) == 0 && pthread_cond_init(&h->ready, NULL) == 0;
+    /* Timed waits are given times on the monotonic clock (sem_wait_until). */
+    if (pthread_condattr_init(&attr) != 0) return 0;
+    ok = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 && pthread_mutex_init(&h->lock, NULL) == 0 &&
+         pthread_cond_init(&h->ready, &attr) == 0;
+    pthread_condattr_destroy(&attr);
+    return ok;
 }
 
 void mp6_host_sem_post(Mp6Sem *s)
@@ -519,6 +498,25 @@ void mp6_host_sem_wait(Mp6Sem *s)
     pthread_mutex_unlock(&h->lock);
 }
 
+int mp6_host_sem_wait_until_ns(Mp6Sem *s, uint64_t deadlineNs)
+{
+    Mp6HostSem *h = (Mp6HostSem *)s->opaque;
+    struct timespec ts;
+    int taken = 0;
+    ts.tv_sec = (time_t)(deadlineNs / 1000000000ull);
+    ts.tv_nsec = (long)(deadlineNs % 1000000000ull);
+    pthread_mutex_lock(&h->lock);
+    while (h->count == 0) {
+        if (pthread_cond_timedwait(&h->ready, &h->lock, &ts) == ETIMEDOUT) break;
+    }
+    if (h->count != 0) {
+        h->count--;
+        taken = 1;
+    }
+    pthread_mutex_unlock(&h->lock);
+    return taken;
+}
+
 int mp6_host_cpu_count(void)
 {
     int n = (int)sysconf(_SC_NPROCESSORS_ONLN);
@@ -536,6 +534,82 @@ static void *mp6_host_thread_entry(void *param)
     free(param);
     t.fn(t.arg);
     return NULL;
+}
+
+int mp6_host_thread_start(void (*fn)(void *), void *arg);
+
+void mp6_host_thread_frame_priority(void)
+{
+    /* The display thread's level (android.os.Process.THREAD_PRIORITY_DISPLAY):
+     * above ordinary work, so the scheduler keeps it on the fast cores. A
+     * refusal leaves the thread as it was. */
+    (void)setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), -4);
+}
+
+/* ---- The display's refresh clock (mp6_host_display_vsync_ns) ----
+ * A thread of its own with a looper takes the compositor's frame callback and
+ * keeps the time of the last one. It asks for the next callback only while
+ * somebody has read the clock in the last half second, so an idle or
+ * backgrounded game is not woken 120 times a second for nothing.
+ * libandroid's functions are looked up by name: one of them is newer than
+ * the oldest Android this builds for. */
+typedef void (*Mp6FrameCallback)(long frameTimeNanos, void *data);
+static void *(*s_vsGetInstance)(void);
+static void (*s_vsPost)(void *choreographer, Mp6FrameCallback callback, void *data);
+static void *(*s_vsLooperPrepare)(int opts);
+static int (*s_vsLooperPoll)(int timeoutMillis, int *outFd, int *outEvents, void **outData);
+static void *s_vsChoreographer;
+static _Atomic int64_t s_vsLastNs, s_vsReadNs;
+static _Atomic int s_vsPosted;
+
+static void mp6_vsync_callback(long frameTimeNanos, void *data)
+{
+    (void)data;
+    atomic_store(&s_vsLastNs, (int64_t)frameTimeNanos);
+    if ((int64_t)mp6_host_monotonic_ns() - atomic_load(&s_vsReadNs) < 500000000ll) {
+        s_vsPost(s_vsChoreographer, mp6_vsync_callback, NULL);
+    } else {
+        atomic_store(&s_vsPosted, 0);
+    }
+}
+
+static void mp6_vsync_thread(void *unused)
+{
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    (void)unused;
+    if (lib == NULL) return;
+    s_vsGetInstance = (void *(*)(void))dlsym(lib, "AChoreographer_getInstance");
+    s_vsPost = (void (*)(void *, Mp6FrameCallback, void *))dlsym(lib, "AChoreographer_postFrameCallback");
+    s_vsLooperPrepare = (void *(*)(int))dlsym(lib, "ALooper_prepare");
+    s_vsLooperPoll = (int (*)(int, int *, int *, void **))dlsym(lib, "ALooper_pollOnce");
+    if (!s_vsGetInstance || !s_vsPost || !s_vsLooperPrepare || !s_vsLooperPoll) return;
+    if (s_vsLooperPrepare(0) == NULL) return;
+    s_vsChoreographer = s_vsGetInstance();
+    if (s_vsChoreographer == NULL) return;
+    for (;;) {
+        if (!atomic_load(&s_vsPosted) &&
+            (int64_t)mp6_host_monotonic_ns() - atomic_load(&s_vsReadNs) < 500000000ll) {
+            atomic_store(&s_vsPosted, 1);
+            s_vsPost(s_vsChoreographer, mp6_vsync_callback, NULL);
+        }
+        (void)s_vsLooperPoll(100, NULL, NULL, NULL);
+    }
+}
+
+int64_t mp6_host_display_vsync_ns(void)
+{
+    static _Atomic int s_started;
+    int expected = 0;
+    atomic_store(&s_vsReadNs, (int64_t)mp6_host_monotonic_ns());
+    if (atomic_compare_exchange_strong(&s_started, &expected, 1)) {
+        if (mp6_host_thread_start(mp6_vsync_thread, NULL) != 0) return 0;
+    }
+    return atomic_load(&s_vsLastNs);
+}
+
+void mp6_host_thread_name(const char *name)
+{
+    pthread_setname_np(pthread_self(), name);
 }
 
 int mp6_host_thread_start(void (*fn)(void *), void *arg)
@@ -606,322 +680,18 @@ int mp6_host_file_prefetch(const char *utf8Path, uint64_t offset, uint64_t len)
     return 0; /* app storage: the kernel page cache already reads ahead */
 }
 
-/* =======================================================================
- * Diagnostics: mp6_host_rss_bytes -- /proc/self/statm field 2 (resident
- * pages) * pagesize. 0 = "can't sample" (callers fail open). NOT
- * threshold-comparable to the win32 working-set numbers; leak gates
- * compare growth only.
- * ======================================================================= */
 
-size_t mp6_host_rss_bytes(void)
-{
-    FILE *f = fopen("/proc/self/statm", "r");
-    unsigned long long vm_pages = 0, rss_pages = 0;
-    if (!f) {
-        return 0;
-    }
-    if (fscanf(f, "%llu %llu", &vm_pages, &rss_pages) != 2) {
-        fclose(f);
-        return 0;
-    }
-    fclose(f);
-    return (size_t)rss_pages * (size_t)sysconf(_SC_PAGESIZE);
-}
 
-/* =======================================================================
- * Crash reporting -- see this file's header comment for the design.
- * ======================================================================= */
-
-/* bionic gained backtrace(3)/backtrace_symbols_fd(3) in API 33; the
- * artifact targets android28, so resolve them at runtime -- used where
- * present, honestly skipped on anything older. */
-typedef int (*Mp6BacktraceFn)(void **, int);
-typedef void (*Mp6BacktraceSymbolsFdFn)(void *const *, int, int);
-
-static void mp6_crash_print_addr(const char *label, const void *addr)
-{
-    Dl_info di;
-    if (addr && dladdr(addr, &di) && di.dli_sname) {
-        fprintf(stderr, "  %s %p: %s+0x%llx (%s)\n", label, addr, di.dli_sname,
-                (unsigned long long)((uintptr_t)addr - (uintptr_t)di.dli_saddr),
-                di.dli_fname ? di.dli_fname : "?");
-    } else if (addr && dladdr(addr, &di) && di.dli_fname) {
-        fprintf(stderr, "  %s %p: <no symbol> (%s+0x%llx)\n", label, addr, di.dli_fname,
-                (unsigned long long)((uintptr_t)addr - (uintptr_t)di.dli_fbase));
-    } else {
-        fprintf(stderr, "  %s %p: <no symbol>\n", label, addr);
-    }
-    fflush(stderr);
-}
-
-static void mp6_crash_sigaction(int sig, siginfo_t *si, void *uctx)
-{
-    const void *pc = NULL;
-#if defined(__aarch64__)
-    if (uctx) {
-        pc = (const void *)(uintptr_t)((ucontext_t *)uctx)->uc_mcontext.pc;
-    }
-#endif
-    fprintf(stderr, "\n[MP6-CRASH] fatal signal %d (%s) fault addr %p\n",
-            sig, strsignal(sig), si ? si->si_addr : NULL);
-    fflush(stderr);
-    mp6_crash_print_addr("fault pc @", pc);
-
-    /* Best-effort libc backtrace (runtime-resolved; see typedef comment). */
-    {
-        Mp6BacktraceFn bt = (Mp6BacktraceFn)dlsym(RTLD_DEFAULT, "backtrace");
-        Mp6BacktraceSymbolsFdFn btfd =
-            (Mp6BacktraceSymbolsFdFn)dlsym(RTLD_DEFAULT, "backtrace_symbols_fd");
-        if (bt && btfd) {
-            void *frames[32];
-            int n = bt(frames, 32);
-            fprintf(stderr, "[MP6-CRASH] backtrace (%d frames):\n", n);
-            fflush(stderr);
-            btfd(frames, n, fileno(stderr));
-        } else {
-            fprintf(stderr, "[MP6-CRASH] (no in-process backtrace on this libc -- "
-                            "see the debuggerd tombstone / logcat for the full stack)\n");
-        }
-        fflush(stderr);
-    }
-
-    /* Re-raise with the default disposition so the process still dies with
-     * the real signal and debuggerd writes its full tombstone. */
-    signal(sig, SIG_DFL);
-    raise(sig);
-}
-
-/* =======================================================================
- * Game-thread sampling profiler (MP6_SAMPLE_PROFILE=<firstTick>-<lastTick>),
- * the Android side of host_win32.c's. simpleperf cannot open perf events on
- * the S22+, so a 1 ms SIGPROF timer aimed at the game thread records the
- * interrupted pc and a frame-pointer walk of its callers. When the window
- * ends a helper thread prints, per library, the most frequent frames as
- * library-relative offsets; tools/android_sample_report.py turns those into
- * function names with the unstripped libmp6game.so. Unset, nothing starts.
- * ======================================================================= */
-#include <dlfcn.h>
-#include <sys/syscall.h>
-#include <time.h>
-#include <ucontext.h>
-
-#define MP6_ASAMPLE_MAX (1 << 18)
-#define MP6_ASAMPLE_FRAMES 8
-
-typedef struct {
-    uintptr_t pc[MP6_ASAMPLE_FRAMES];
-    long tick;
-} Mp6AndroidSample;
-
-extern long mp6_tick_count;
-static Mp6AndroidSample *g_asamples;
-static volatile int g_asampleCount;
-static long g_asampleFirst, g_asampleLast;
-static timer_t g_asampleTimer;
-
-static void mp6_asample_handler(int sig, siginfo_t *info, void *uctx)
-{
-    const ucontext_t *uc = (const ucontext_t *)uctx;
-    long tick = mp6_tick_count;
-    Mp6AndroidSample *sample;
-    uintptr_t fp, sp;
-    int f;
-    (void)sig;
-    (void)info;
-    if (tick < g_asampleFirst || tick > g_asampleLast || g_asampleCount >= MP6_ASAMPLE_MAX) return;
-    sample = &g_asamples[g_asampleCount];
-    memset(sample, 0, sizeof(*sample));
-    sample->tick = tick;
-#if defined(__aarch64__)
-    sample->pc[0] = (uintptr_t)uc->uc_mcontext.pc;
-    sample->pc[1] = (uintptr_t)uc->uc_mcontext.regs[30]; /* lr: the caller of a leaf */
-    fp = (uintptr_t)uc->uc_mcontext.regs[29];
-    sp = (uintptr_t)uc->uc_mcontext.sp;
-    /* Walk saved {fp, lr} pairs, only upward and within 1 MB of sp (game
-     * code runs on coroutine stacks, so there is no fixed stack range). */
-    for (f = 2; f < MP6_ASAMPLE_FRAMES && fp >= sp && fp < sp + (1u << 20) && !(fp & 15); f++) {
-        uintptr_t next = ((const uintptr_t *)fp)[0];
-        sample->pc[f] = ((const uintptr_t *)fp)[1];
-        if (next <= fp) break;
-        fp = next;
-    }
-#else
-    (void)uc; (void)fp; (void)sp; (void)f;
-#endif
-    g_asampleCount++;
-}
-
-typedef struct {
-    uintptr_t pc;
-    int count;
-} Mp6AsampleCount;
-
-static int mp6_asample_cmp(const void *a, const void *b)
-{
-    int ca = ((const Mp6AsampleCount *)a)->count, cb = ((const Mp6AsampleCount *)b)->count;
-    return (ca < cb) - (ca > cb);
-}
-
-/* Prints the 200 most frequent pcs at frame depth 0 ("self") and, for
- * time spent outside libmp6game.so, the first frame inside it ("game"). */
-static void mp6_asample_print(const char *kind, int game)
-{
-    static Mp6AsampleCount counts[16384];
-    Dl_info self;
-    int n = 0, i, k;
-    dladdr((void *)mp6_asample_print, &self);
-    for (i = 0; i < g_asampleCount; i++) {
-        uintptr_t pc = g_asamples[i].pc[0];
-        if (game) {
-            int f;
-            Dl_info info;
-            if (dladdr((void *)pc, &info) && info.dli_fbase == self.dli_fbase) continue;
-            pc = 0;
-            for (f = 1; f < MP6_ASAMPLE_FRAMES && g_asamples[i].pc[f]; f++) {
-                if (dladdr((void *)g_asamples[i].pc[f], &info) && info.dli_fbase == self.dli_fbase) {
-                    pc = g_asamples[i].pc[f] - 4; /* the call, not the return address */
-                    break;
-                }
-            }
-            if (!pc) continue;
-        }
-        for (k = 0; k < n && counts[k].pc != pc; k++) {}
-        if (k == n) {
-            if (n == (int)(sizeof(counts) / sizeof(counts[0]))) continue;
-            counts[n].pc = pc;
-            counts[n++].count = 0;
-        }
-        counts[k].count++;
-    }
-    qsort(counts, (size_t)n, sizeof(counts[0]), mp6_asample_cmp);
-    for (k = 0; k < n && k < 200; k++) {
-        Dl_info info;
-        const char *lib = "?";
-        uintptr_t ofs = counts[k].pc;
-        if (dladdr((void *)counts[k].pc, &info) && info.dli_fname) {
-            const char *slash = strrchr(info.dli_fname, '/');
-            lib = slash ? slash + 1 : info.dli_fname;
-            ofs = counts[k].pc - (uintptr_t)info.dli_fbase;
-        }
-        printf("[MP6-SAMPLE] %s %d %s 0x%lx\n", kind, counts[k].count, lib, (unsigned long)ofs);
-    }
-}
-
-/* MP6_SAMPLE_THREAD=render samples Aurora's render worker instead: its
- * thread id exists only once the renderer has started. */
-static int g_asampleRender;
-
-/* Aurora's (render_worker.cpp) when linked; the headless build has none. */
-__attribute__((weak)) int aurora_render_worker_tid(void) { return 0; }
-
-static int mp6_asample_arm(pid_t tid)
-{
-    struct sigevent sev;
-    struct itimerspec its;
-    memset(&sev, 0, sizeof(sev));
-    sev.sigev_notify = SIGEV_THREAD_ID;
-    sev.sigev_signo = SIGPROF;
-    sev.sigev_notify_thread_id = tid;
-    if (timer_create(CLOCK_MONOTONIC, &sev, &g_asampleTimer) != 0) {
-        fprintf(stderr, "[MP6-SAMPLE] could not create the sampling timer\n");
-        return 0;
-    }
-    memset(&its, 0, sizeof(its));
-    its.it_value.tv_nsec = its.it_interval.tv_nsec = 1000000;
-    timer_settime(g_asampleTimer, 0, &its, NULL);
-    return 1;
-}
-
-static void mp6_asample_reporter(void *unused)
-{
-    (void)unused;
-    if (g_asampleRender) {
-        int tid;
-        while ((tid = aurora_render_worker_tid()) == 0 && mp6_tick_count <= g_asampleLast) usleep(10000);
-        if (tid == 0 || !mp6_asample_arm((pid_t)tid)) return;
-    }
-    while (mp6_tick_count <= g_asampleLast) usleep(100000);
-    timer_delete(g_asampleTimer);
-    usleep(10000);
-    printf("[MP6-SAMPLE] ticks %ld-%ld: %d samples (1 ms each)\n", g_asampleFirst, g_asampleLast,
-           g_asampleCount);
-    {
-        /* Ticks that took more than 25 ms of game-thread time, as on Windows. */
-        long span = g_asampleLast - g_asampleFirst + 1, t;
-        int *perTick = (int *)calloc((size_t)span, sizeof(int));
-        int i;
-        if (perTick) {
-            for (i = 0; i < g_asampleCount; i++) perTick[g_asamples[i].tick - g_asampleFirst]++;
-            for (t = 0; t < span; t++) {
-                if (perTick[t] > 25) printf("[MP6-SAMPLE] hitch tick %ld ~%d ms\n", g_asampleFirst + t, perTick[t]);
-            }
-            free(perTick);
-        }
-    }
-    mp6_asample_print("self", 0);
-    mp6_asample_print("game", 1);
-    printf("[MP6-SAMPLE] end\n");
-    fflush(stdout);
-}
-
-static void mp6_asample_start(void)
-{
-    const char *e = getenv("MP6_SAMPLE_PROFILE");
-    const char *which = getenv("MP6_SAMPLE_THREAD");
-    struct sigaction sa;
-    if (!e || !e[0]) return;
-    if (sscanf(e, "%ld-%ld", &g_asampleFirst, &g_asampleLast) != 2 || g_asampleLast < g_asampleFirst) {
-        fprintf(stderr, "[MP6-SAMPLE] MP6_SAMPLE_PROFILE must be <firstTick>-<lastTick>\n");
-        return;
-    }
-    g_asamples = (Mp6AndroidSample *)calloc(MP6_ASAMPLE_MAX, sizeof(Mp6AndroidSample));
-    if (!g_asamples) return;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = mp6_asample_handler;
-    sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGPROF, &sa, NULL);
-    g_asampleRender = which != NULL && strcmp(which, "render") == 0;
-    if (!g_asampleRender && !mp6_asample_arm((pid_t)syscall(SYS_gettid))) return; /* the game thread */
-    mp6_host_thread_start(mp6_asample_reporter, NULL);
-    printf("[MP6-SAMPLE] sampling the %s thread for ticks %ld-%ld\n",
-           g_asampleRender ? "render worker" : "game", g_asampleFirst, g_asampleLast);
-}
 
 void mp6_host_crash_install(void)
 {
-    /* An overflowed coroutine/process stack is the likeliest crash shape
-     * this handler will ever see -- run on a dedicated sigaltstack so the
-     * report still prints from a dead stack. */
-    static char altstack[64 * 1024];
-    stack_t ss;
-    struct sigaction sa;
-    int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
-    size_t i;
-
-    memset(&ss, 0, sizeof(ss));
-    ss.ss_sp = altstack;
-    ss.ss_size = sizeof(altstack);
-    sigaltstack(&ss, NULL);
-
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = mp6_crash_sigaction;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    for (i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
-        sigaction(sigs[i], &sa, NULL);
-    }
-    /* Both mains call this first thing on the game thread. */
-    mp6_asample_start();
+    /* Let Android handle fatal signals without a private signal stack. */
 }
 
 /* ---------------------------------------------------------------------
- * mp6_symbolize_addr -- the extra exported backend symbol (not one of
- * the seam functions; declared in mp6_boot.h; consumers:
- * malloc_direct.c's opt-in alloc census, aurora_bridge.c's framescope
- * labels -- the latter never links on this target). dladdr genuinely
- * names game functions here since every extern function in libmp6game.so
- * is a dynamic symbol.
+ * mp6_symbolize_addr (mp6_boot.h): names an address with dladdr; every extern
+ * function in libmp6game.so is a dynamic symbol. Used by malloc_direct.c's
+ * alloc census.
  * --------------------------------------------------------------------- */
 void mp6_symbolize_addr(void *addr, char *outBuf, size_t outBufSz)
 {
@@ -935,5 +705,35 @@ void mp6_symbolize_addr(void *addr, char *outBuf, size_t outBufSz)
                  (unsigned long long)((uintptr_t)addr - (uintptr_t)di.dli_saddr));
     } else {
         snprintf(outBuf, outBufSz, "<no symbol for %p>", addr);
+    }
+}
+
+/* =======================================================================
+ * The port's exit work (include/mp6_exit.h): the Android clean shutdown
+ * runs it and then _exit()s, so the vendor graphics libraries are never
+ * destroyed under the platform's UI render thread.
+ * ======================================================================= */
+#define MP6_EXIT_WORK_MAX 32
+static void (*s_exitWork[MP6_EXIT_WORK_MAX])(void);
+static int s_exitWorkCount;
+static pthread_mutex_t s_exitWorkLock = PTHREAD_MUTEX_INITIALIZER;
+
+int mp6_at_exit(void (*fn)(void))
+{
+    pthread_mutex_lock(&s_exitWorkLock);
+    if (s_exitWorkCount < MP6_EXIT_WORK_MAX) s_exitWork[s_exitWorkCount++] = fn;
+    pthread_mutex_unlock(&s_exitWorkLock);
+    return atexit(fn); /* any other exit() path still runs it */
+}
+
+void mp6_exit_work_run(void)
+{
+    for (;;) {
+        void (*fn)(void) = NULL;
+        pthread_mutex_lock(&s_exitWorkLock);
+        if (s_exitWorkCount > 0) fn = s_exitWork[--s_exitWorkCount];
+        pthread_mutex_unlock(&s_exitWorkLock);
+        if (!fn) break;
+        fn();
     }
 }

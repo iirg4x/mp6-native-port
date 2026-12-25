@@ -15,6 +15,7 @@
 
 namespace mp6::ui {
 class StorybookView;
+class SettingsWindow;
 
 class Prelaunch : public Document {
 public:
@@ -35,6 +36,8 @@ private:
     bool mWordmark=false, mPlayOnClose=false, mQuitOnClose=false;
     int mSelected=0;
     StorybookView *mStorybook=nullptr;
+    SettingsWindow *mSettings=nullptr; // owned by the document stack until Play or Quit
+    bool mReturningFromSettings=false;
     bool mRestartSuppressed = false;
     std::vector<std::unique_ptr<Button>> mMenuButtons;
     Rml::Element *mRoot = nullptr;

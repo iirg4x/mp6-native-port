@@ -61,12 +61,17 @@ def declaration(source: str, marker: str) -> str:
 
 def write_subjects(directory: Path, before: str, after: str) -> None:
     helper = function(after, "static u32 skip_nop_padding(")
+    upload_start = after.index("struct ArrayUpload {")
+    upload_end = after.index("static void invalidate_vertex_cache() {", upload_start)
+    upload_cache = after[upload_start:upload_end]
+    invalidate = function(after, "static void invalidate_vertex_cache()")
     original_process = function(before, "void process(const u8* data, u32 size, bool bigEndian)")
     candidate_process = function(after, "void process(const u8* data, u32 size, bool bigEndian)")
     original_process = original_process.replace("void process(", "void process_original(", 1)
+    original_process = original_process.replace("invalidate_vertex_cache()", "invalidate_vertex_cache_original()")
     candidate_process = candidate_process.replace("void process(", "void process_candidate(", 1)
     (directory / "dispatch.inc").write_text(
-        helper + "\n" + original_process + "\n\n" + candidate_process + "\n",
+        "\n\n".join((upload_cache, invalidate, helper, original_process, candidate_process)),
         encoding="utf-8",
     )
 

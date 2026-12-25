@@ -1,0 +1,8 @@
+--- a/include/REL/m648DLL/managers.h
++++ b/include/REL/m648DLL/managers.h
+@@ -14,0 +15 @@
++    MP6_REL_ALLOCATORS
+@@ -21,0 +23 @@
++    MP6_REL_ALLOCATORS
+@@ -45,0 +48 @@
++    MP6_REL_ALLOCATORS

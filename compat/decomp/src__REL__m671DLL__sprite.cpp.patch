@@ -1,0 +1,4 @@
+--- a/src/REL/m671DLL/sprite.cpp
++++ b/src/REL/m671DLL/sprite.cpp
+@@ -102,0 +103 @@
++    GXEnd(); /* PC: close the immediate-mode batch for Aurora. */

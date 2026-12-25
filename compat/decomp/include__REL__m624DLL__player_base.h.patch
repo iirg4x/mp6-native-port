@@ -1,0 +1,10 @@
+--- a/include/REL/m624DLL/player_base.h
++++ b/include/REL/m624DLL/player_base.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS
+@@ -30 +31 @@
+-    std::vector<s16> m_motion_id;
++    RelVector<s16> m_motion_id;
+@@ -49 +50 @@
+-extern ListRoot<Player> lbl_1_bss_9C;
++extern ListRoot<Player> &lbl_1_bss_9C; /* PC: MP6_REL_OBJECT storage */

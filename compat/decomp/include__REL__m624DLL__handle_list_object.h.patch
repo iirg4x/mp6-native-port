@@ -1,0 +1,5 @@
+--- a/include/REL/m624DLL/handle_list_object.h
++++ b/include/REL/m624DLL/handle_list_object.h
+@@ -21 +21 @@
+-    unsigned long registryId;
++    u32 registryId;

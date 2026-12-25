@@ -1,0 +1,29 @@
+--- a/src/REL/mikeactdll/ground_collision.c
++++ b/src/REL/mikeactdll/ground_collision.c
+@@ -6,0 +7 @@
++#include <string.h>
+@@ -20 +21 @@
+-#include "include/game/gamework.h"
++#include "game/gamework.h"
+@@ -25,0 +27,2 @@
++void fn_1_1F94(void);
++
+@@ -34,5 +37,5 @@
+-#include "include/game/mg/actman.h"
+-
+-#include "include/game/audio.h"
+-
+-#include "include/game/gamemes.h"
++#include "game/mg/actman.h"
++
++#include "game/audio.h"
++
++#include "game/gamemes.h"
+@@ -228 +231 @@
+-        return;
++        return 0;
+@@ -268,0 +272 @@
++    return 0;
+@@ -703 +707 @@
+-        object->data = HuMemDirectMallocNum(HEAP_HEAP, 0x28,
++        object->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(MikeActRiseActorWork),

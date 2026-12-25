@@ -1,0 +1,6 @@
+--- a/include/REL/m648DLL/kuribo_motion_owner.h
++++ b/include/REL/m648DLL/kuribo_motion_owner.h
+@@ -17 +17,2 @@
+-    std::vector<HU3D_MOTIONID> m_mot_id;
++    MP6_REL_ALLOCATORS
++    RelVector<HU3D_MOTIONID> m_mot_id;

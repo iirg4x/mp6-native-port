@@ -24,7 +24,7 @@ void operator delete(void* p, size_t) noexcept { std::free(p); }
 namespace wgpu { using RenderPipeline = uint32_t; }
 using PipelineRef = uint64_t;
 using HashType = uint64_t;
-enum class ShaderType { GX, Rml, Clear };
+enum class ShaderType { GX, Rml, Clear, Custom };
 enum class PipelinePriority { Background, Normal, Blocking, Fallback };
 static uint32_t uniformAlignment = 256, layoutBuilds = 0;
 static uint32_t align_uniform(uint32_t value) {
@@ -67,8 +67,10 @@ struct PendingPipeline {
   uint32_t firstFrameUsed;
   std::function<wgpu::RenderPipeline()> create;
   bool prewarm = false;
+  bool sharedPrewarm = false;
   bool warmup = false;
   bool transient = false;
+  bool ahead = false;
 };
 struct PipelineCacheWrite { uint32_t firstFrame; };
 static std::unordered_map<PipelineRef, CachedPipeline> g_pipelines;
@@ -131,6 +133,8 @@ static void finish_pipeline_build(PipelineRef hash, uint32_t first, bool, wgpu::
   notify_pipeline_ready(queued);
 }
 #define ZoneScoped
+// The GPU draw timer's pipeline names (MP6_GPU_DRAW_TIMES) are not under test.
+template <typename C> static void note_pipeline_config(PipelineRef, ShaderType, const C&) {}
 #include "lazy_pipeline_subject.inc"
 static void tag_pipeline_scene(ShaderType, PipelineRef, bool) {}
 
@@ -221,6 +225,31 @@ int main() {
   find_gx_pipeline(config, info);
   assert(info == gx::layout_oracle(config.shaderConfig) && layoutBuilds == queuedLayouts + 1);
   assert(g_pendingPipelines.empty());
+
+  // Frame decode may request custom pipelines while the draw memo belongs
+  // to a different thread. A request that happens to match the memo must
+  // still queue work, retain a private config and defer first-use recording.
+  config.key = 92;
+  config.payload[0] = 100;
+  const auto customHash = xxh3_hash(config, static_cast<HashType>(ShaderType::Custom));
+  const auto oldCreates = creates, oldWrites = writes;
+  for (const auto memo : {customHash, PipelineRef{321}}) {
+    g_lastPipelineRef = memo;
+    assert(find_pipeline_impl(ShaderType::Custom, config, ::create_pipeline, PipelinePriority::Background,
+                              UINT32_MAX, nullptr, Prewarm::Shared) == customHash);
+    assert(g_lastPipelineRef == memo);
+    assert(g_backgroundPipelineQueue.size() == 1 && g_backgroundPipelineQueue.front().prewarm);
+    assert(g_backgroundPipelineQueue.front().sharedPrewarm);
+    assert(writes == oldWrites && creates == oldCreates);
+  }
+  config.payload[0] = 0;
+  drain_worker();
+  assert(g_pipelines.at(customHash).pipeline == 192 && creates == oldCreates + 1);
+  assert(g_pipelines.at(customHash).firstFrameUsed == UINT32_MAX && writes == oldWrites);
+  config.payload[0] = 100;
+  find_pipeline_impl(ShaderType::Custom, config, ::create_pipeline, PipelinePriority::Blocking);
+  assert(g_pipelines.at(customHash).firstFrameUsed == current_frame());
+  assert(creates == oldCreates + 1 && writes == oldWrites + 1);
 
   // The threadless consumption branch must publish layout too.
   config.key = 93; config.shaderConfig.seed = 25;

@@ -1,0 +1,5 @@
+#include "mp6_rel_state.h"
+#define MP6_M661_PLAYER_PATHS_BSS(X) \
+    X(lbl_1_bss_31D0)
+#define MP6_M661_PLAYER_PATHS_DATA(X)
+MP6_REL_RESET_DEFINE(mp6_m661_player_paths_reset, MP6_M661_PLAYER_PATHS_BSS, MP6_M661_PLAYER_PATHS_DATA)

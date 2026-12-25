@@ -1,0 +1,45 @@
+--- a/src/REL/mgmbattledll/stage.c
++++ b/src/REL/mgmbattledll/stage.c
+@@ -352 +352,2 @@
+-    lbl_1_bss_3D4->data = HuMemDirectMallocNum(HEAP_HEAP, 24, 0x10000000);
++    lbl_1_bss_3D4->data = HuMemDirectMallocNum(
++        HEAP_HEAP, sizeof(Point3d) * 2, 0x10000000);
+@@ -356 +357 @@
+-    memset(lbl_1_bss_3D4->data, 0, 24);
++    memset(lbl_1_bss_3D4->data, 0, sizeof(Point3d) * 2);
+@@ -937 +938 @@
+-    s16 outputSize;
++    u32 outputSize;
+@@ -1130,0 +1132 @@
++    hasDuplicate = 1;
+@@ -1783,0 +1786,11 @@
++/* Motion state for one model in the stage particle pool. */
++typedef struct {
++    /* Negative values delay emission; nonnegative values count active frames. */
++    s16 state;
++    /* Velocity along each stage axis, in units per update. */
++    f32 horizontalVelocity;
++    f32 verticalVelocity;
++    f32 depthVelocity;
++    /* Rotation about the model's Z axis, in degrees. */
++    f32 rotation;
++} MgBattleParticle;
+@@ -1791,2 +1804,3 @@
+-    lbl_1_bss_290->data = HuMemDirectMallocNum(HEAP_HEAP, 640, 0x10000000);
+-    memset(lbl_1_bss_290->data, 0, 640);
++    lbl_1_bss_290->data = HuMemDirectMallocNum(
++        HEAP_HEAP, sizeof(MgBattleParticle) * 32, 0x10000000);
++    memset(lbl_1_bss_290->data, 0, sizeof(MgBattleParticle) * 32);
+@@ -1840,12 +1853,0 @@
+-
+-/* Motion state for one model in the stage particle pool. */
+-typedef struct {
+-    /* Negative values delay emission; nonnegative values count active frames. */
+-    s16 state;
+-    /* Velocity along each stage axis, in units per update. */
+-    f32 horizontalVelocity;
+-    f32 verticalVelocity;
+-    f32 depthVelocity;
+-    /* Rotation about the model's Z axis, in degrees. */
+-    f32 rotation;
+-} MgBattleParticle;

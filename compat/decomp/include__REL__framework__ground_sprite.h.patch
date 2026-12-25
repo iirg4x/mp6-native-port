@@ -1,0 +1,6 @@
+--- a/include/REL/framework/ground_sprite.h
++++ b/include/REL/framework/ground_sprite.h
+@@ -14,2 +14,3 @@
+ struct GroundSprite : GameObject, OwnedModel {
++    MP6_REL_ALLOCATORS
+     ANIMDATA *animation;

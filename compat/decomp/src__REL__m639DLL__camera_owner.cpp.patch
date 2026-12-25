@@ -1,0 +1,8 @@
+--- a/src/REL/m639DLL/camera_owner.cpp
++++ b/src/REL/m639DLL/camera_owner.cpp
+@@ -10,0 +11 @@
++#include "mp6_widescreen.h"
+@@ -25,0 +27,3 @@
++    /* The extended bay covers three 16:9 screens side by side.
++     * Only limit vertical framing beyond the end of the new shore. */
++    mp6_widescreen_camera_max_scale(1, 4.0f);

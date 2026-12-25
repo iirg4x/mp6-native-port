@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_modes
+from tools import apply_patches, build, native_overlays
 from tests.test_native_modes import execute_reset_owners, function_body
 
 
@@ -22,12 +22,12 @@ class NativeTTWars(unittest.TestCase):
         cls.source = apply_patches.generated_source(cls.decomp, rel)
 
     def test_explicit_source_and_storage_ownership(self):
-        self.assertEqual(native_modes.MODULES[MODULE], ("game", "prolog"))
+        self.assertEqual(native_overlays.modes.MODULES[MODULE], ("game", "prolog"))
         globals_ = re.findall(
             r"(?m)^\w[\w *]+(lbl_1_(?:bss|data)_\w+)(?:\[[^;=]*\])?\s*[;=]",
             self.original,
         )
-        self.assertEqual(len(globals_), 45)
+        self.assertEqual(len(globals_), 28)
         for name in globals_:
             self.assertEqual(self.source.count(f"X({name})"), 1, name)
         execute_reset_owners(self, self.decomp, MODULE, ("game",), "game")
@@ -35,8 +35,8 @@ class NativeTTWars(unittest.TestCase):
     def test_real_setup_clears_all_native_pointer_slots(self):
         setup = function_body(self.source, "fn_1_344")
         piece = function_body(self.source, "fn_1_25E0")
-        record = re.search(r"typedef struct TTWarsObjectData_s.*?} TTWarsObjectData;",
-                           self.source, re.S).group()
+        record = re.search(r"\btypedef struct\s*\{[^{}]*\}\s*TTWarsObjectData;",
+                           self.source).group()
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
             temporary = Path(temporary)
             source = temporary / "table.c"
@@ -66,17 +66,17 @@ static void *lbl_1_bss_1870;
 enum { DATA_ttwars, HU_MEMNUM_OVL, HEAP_MODEL, HU3D_ATTR_DISPOFF, HU3D_ATTR_NONE };
 #define DATANUM(d, n) (n)
 static int modelCreates;
-static void *HuDataSelHeapReadNum(int n, int owner, int heap) { return &sentinel; }
-static HU3D_MODELID Hu3DModelCreate(void *data) { return (HU3D_MODELID)modelCreates++; }
-static void Hu3DModelAttrSet(HU3D_MODELID id, unsigned attr) {}
-static void Hu3DModelRotSet(HU3D_MODELID id, float x, float y, float z) {}
+static void *fn_80008DD0(int n, int owner, int heap) { return &sentinel; }
+static HU3D_MODELID fn_80025A04(void *data) { return (HU3D_MODELID)modelCreates++; }
+static void fn_800269E8(HU3D_MODELID id, unsigned attr) {}
+static void fn_80026808(HU3D_MODELID id, float x, float y, float z) {}
 static void omMakeGroupEx(OMOBJMAN *manager, int group, int count) { assert(count == 256); }
 static void *omGetGroupMemberListEx(OMOBJMAN *manager, int group) { return NULL; }
 static void WipeCreate(int mode, int type, int frames) { assert(frames == 20); }
 static void fn_1_5BC(OMOBJ *obj) {}
 static OMOBJ *lbl_1_bss_1864 = &sentinel;
 static int lbl_1_bss_142C, lbl_1_bss_141C[4];
-static unsigned HuPadDStkRep[4], HuPadBtnDown[4];
+static unsigned lbl_802BFFE0[4], lbl_802C0008[4];
 enum { PAD_BUTTON_A = 256, PAD_BUTTON_Y = 2048 };
 static int deleted, transformed;
 static int fn_1_2E80(int column, int row) { return 0; }

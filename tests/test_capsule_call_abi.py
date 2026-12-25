@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def patched(name):
     relative = 'src/board/' + name + '.c'
     source = (Path(build.DECOMP) / relative).read_text(encoding='utf-8')
-    patch = ROOT / 'compat/decomp' / (relative + '.patch')
+    patch = ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')
     return apply_patches.apply_unified_diff(source, patch.read_text()) if patch.exists() else source
 
 
@@ -37,10 +37,14 @@ class CapsuleCallAbi(unittest.TestCase):
             if definition:
                 names.append(name)
                 declarations.extend((declaration, definition[0][:-1].strip()+';'))
-        self.assertGreaterEqual(len(names), 60)
-        self.assertIn('squishCount = mbev_CapPlayerSquishVoiceSet(ids, masuId, FALSE);', caller)
-        self.assertRegex(owner, r'void mbev_CapPlayerSquishSet\([^;]+?\)\s*\{\s*'
-                         r'mbev_CapPlayerSquishVoiceSet\(playerNo, masuId, FALSE\);\s*\}')
+        # Upstream declares the board API in the shared headers now; only the
+        # guide helpers are still local externs. Each must match its owner.
+        self.assertGreaterEqual(len(names), 3)
+        self.assertNotRegex(caller, r'^extern\s+void\s+mbev_\w+\(', 'local void externs are back')
+        # The squish forwarder returns the squished count, so callers may use it.
+        self.assertIn('squishCount = mbev_CapPlayerSquishSet(ids, masuId);', caller)
+        self.assertRegex(owner, r'int mbev_CapPlayerSquishSet\([^;]+?\)\s*\{\s*'
+                         r'return mbev_CapPlayerSquishVoiceSet\(playerNo, masuId, FALSE\);\s*\}')
         prelude = '''typedef int BOOL;
 typedef short s16;
 typedef signed char s8;

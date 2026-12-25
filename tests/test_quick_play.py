@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def patched(rel):
     original=(Path(build.DECOMP)/rel).read_text(encoding='utf-8',errors='surrogateescape')
-    patch=(ROOT/'compat/decomp'/(rel+'.patch')).read_text(encoding='utf-8',errors='surrogateescape')
+    patch=(ROOT/'compat/decomp'/(rel.replace('/', '__')+'.patch')).read_text(encoding='utf-8',errors='surrogateescape')
     return apply_unified_diff(original,patch,rel)
 
 
@@ -24,16 +24,27 @@ class QuickPlay(unittest.TestCase):
             exe=Path(temp)/'test.exe'
             result=subprocess.run([build.ZIG,'cc',*build.COMMON_FLAGS,'-O2','-UNDEBUG',
                 '-Dgetenv=mp6_test_getenv','tests/native/quick_play_selftest.c',
-                'src/os/quick_play.c','-o',str(exe)],
+                'src/mods/quick_play.c','-o',str(exe)],
                 cwd=ROOT,capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stderr)
             result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_range_goes_up_to_10x_from_one_definition(self):
+        header=(ROOT/'include/mp6_mods.h').read_text()
+        self.assertRegex(header,r'#define MP6_QUICK_PLAY_MAX 10\b')
+        self.assertRegex(header,r'#define MP6_QUICK_PLAY_OFF 1\b')
+        # Config validation and the Settings dropdown both follow the macro, so
+        # no other copy of the old maximum exists.
+        launcher=(ROOT/'src/gx/ui/launcher_core.cpp').read_text()
+        self.assertIn('v <= MP6_QUICK_PLAY_MAX',launcher)
+        settings=(ROOT/'src/gx/ui/settings.cpp').read_text()
+        self.assertIn('speed <= MP6_QUICK_PLAY_MAX',settings)
+
     def test_store_is_host_owned_and_linked_everywhere(self):
-        self.assertIn('src/os/quick_play.c',build.HOST_STATE_SECTION_SOURCES)
-        self.assertIn('src/os/quick_play.c',build.PLATFORM_SOURCES_COMMON)
-        store=(ROOT/'src/os/quick_play.c').read_text()
+        self.assertIn('src/mods/quick_play.c',build.HOST_STATE_SECTION_SOURCES)
+        self.assertIn('src/mods/quick_play.c',build.PLATFORM_SOURCES_COMMON)
+        store=(ROOT/'src/mods/quick_play.c').read_text()
         self.assertLess(store.index('#include "mp6_host_section.h"'),store.index('static int g_setting'))
 
     def test_setting_is_persisted_and_settled_every_tick(self):
@@ -47,7 +58,7 @@ class QuickPlay(unittest.TestCase):
         # free-runs) gets paced extra ticks too.
         self.assertIn('if (!mp6_tick_quick_play_apply()) {',wait)
         self.assertIn('mp6_quick_play_set_achieved(',bridge)
-        self.assertEqual(bridge.count('mp6_tick_quick_play_hide()) aurora_hide_next_frame();'),2)
+        self.assertEqual(bridge.count('mp6_tick_quick_play_hide())) aurora_hide_next_frame();'),2)
         sleep=(ROOT/'src/os/process_native.c').read_text()
         self.assertIn('process->sleep = mp6_quick_play_scale_sleep(time);',sleep)
 
@@ -74,7 +85,7 @@ class QuickPlay(unittest.TestCase):
         boot=patched('src/REL/bootDll/boot.c')
         skip=boot.index('if (mp6_quick_play_skip_intro() && getenv("MP6_BOOT_TO") == NULL)')
         self.assertLess(skip,boot.index('omOvlCallEx(DLL_fileseldll, TRUE, 0, 0);'))
-        self.assertIn('if (omovlevtno == 0 && !mp6_quick_play_skip_intro())',boot)
+        self.assertIn('if (lbl_802C0248 == 0 && !mp6_quick_play_skip_intro())',boot)
 
     def test_text_shortcut_uses_the_computers_queued_press(self):
         # A computer's pause has its A press scripted in the shared key queue.

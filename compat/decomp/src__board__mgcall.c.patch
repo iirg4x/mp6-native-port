@@ -1,0 +1,22 @@
+--- a/src/board/mgcall.c
++++ b/src/board/mgcall.c
+@@ -3 +3 @@
+-#include "game/board/window.h"
++#include "mp6_board.h"
+@@ -33,0 +34,4 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
++#include "mp6_rt_scene.h"
++
++HU3D_MODELID mbObjModelIDGet(MBMODELID modelId);
+@@ -1850 +1854 @@
+-    mbWinTopInsertMesSet((u32)str, 0);
++    mp6_board_window_top_insert_text(str, 0);
+@@ -2108,0 +2113,2 @@
++                    /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++                    mp6_quick_play_hold("minigame pick");
+@@ -2768,0 +2775,2 @@
++    /* The burst replaces the versus banner in screen space. */
++    mp6_rt_scene_mark_ui(mbObjModelIDGet(workP->sprId[3]), TRUE);
+@@ -2807 +2815 @@
+-        if ((u32)mgListObj[i] != 0) {
++        if (mgListObj[i] != NULL) {

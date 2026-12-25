@@ -17,8 +17,10 @@ SOURCE = ROOT / 'third_party/aurora'
 def subjects(folder, old_policy=False):
     cp = (SOURCE / 'lib/gx/command_processor.cpp').read_text()
     header = (SOURCE / 'lib/gx/gx.hpp').read_text()
+    scissor = cp[cp.index('static inline gfx::ClipRect bp_scissor('):
+                 cp.index('// Raw-register equality')]
     helpers = cp[cp.index('static inline bool repeated_bp_register('):
-                 cp.index('// BP register handler')]
+                 cp.index('// Only changed BP words')]
     if old_policy:
         helpers = '''static inline bool repeated_bp_register(u32 reg, u32 value) {
             return g_gxState.bpRegCache[reg] == value && reg != 0x52;
@@ -29,32 +31,29 @@ def subjects(folder, old_policy=False):
             return false;
         }
         '''
-    bp = cp[cp.index('static void handle_bp(u32 value, bool bigEndian) {'):
+    bp = cp[cp.index('static void decode_bp(u32 regId, u32 value, bool bigEndian);'):
             cp.index('  // TEV color combiner stages')]
     bp += 'switch (regId) {\n'
     bp += cp[cp.index('  // genMode (0x00)'):cp.index('  // BP mask (0x0F)')]
+    bp += cp[cp.index('  // Scissor registers (0x20, 0x21)'):cp.index('  // Line/point size (0x22)')]
     bp += cp[cp.index('  // Texture copy\n'):cp.index('  // Alpha compare (0xF3)')]
+    bp += cp[cp.index('  // TEV color registers / K color registers'):cp.index('  // Indirect texture matrices (0x06-0x0E)')]
     bp += 'default: break;\n}\n}\n'
-    start = cp.index('      if (repeated_xf_register(reg, val))')
-    xf = 'static void handle_scalar_xf(u32 reg, u32 val) { do {\n'
-    xf += cp[start:cp.index('      case 0x1A:', start)]
-    start = cp.index('      case 0x3F:', start)
-    xf += cp[start:cp.index('      default:', start)]
-    xf += 'default: break;\n}\n} while(false);\n}\n'
+    xf = cp[cp.index('static void decode_scalar_xf('):cp.index('// XF register handler')]
     start = cp.index('  // Matrix index A (0x30)')
     matrix = 'static void handle_matrix_cp(u32 value) { switch(0x30) {\n'
     matrix += cp[start:cp.index('  // Matrix index B', start)]
     matrix += '}\n}\n'
     subject = bp + xf + matrix
     reference = subject.replace('if (repeated_bp_register(regId, value))', 'if (false)')
-    reference = reference.replace('if (repeated_xf_register(reg, val))', 'if (false)')
-    assert 'if (repeated_' not in reference
-    (folder / 'register_subject.inc').write_text(helpers + subject)
-    (folder / 'register_reference.inc').write_text(reference)
+    reference = reference.replace('if (!repeated_xf_register(reg, val))', 'if (true)')
+    assert 'repeated_' not in reference
+    (folder / 'register_subject.inc').write_text(scissor + helpers + subject)
+    (folder / 'register_reference.inc').write_text(scissor + reference)
     start = header.index('struct ColorChannelConfig {')
     (folder / 'register_types.inc').write_text(header[start:header.index('struct FogState {', start)])
     for field in ('xfRegCache', 'xfRegCacheValid'):
-        declaration = re.search(r'^  (?:std::array<u32, 0x1A>|u32) ' + field + r'[^\n]*', header, re.M)
+        declaration = re.search(r'^  (?:std::array<u32, 0x2A>|uint64_t) ' + field + r'[^\n]*', header, re.M)
         assert declaration, field
         (folder / (field + '.inc')).write_text(declaration[0])
 
@@ -81,7 +80,7 @@ class RegisterCacheCoherence(unittest.TestCase):
     def test_old_policy_fails_each_regression(self):
         with tempfile.TemporaryDirectory(prefix='register-coherence-old-', dir=ROOT / 'build') as tmp:
             exe = compile_subject(Path(tmp), old_policy=True)
-            for case in ('zero_xf', 'zero_bp', 'matrix', 'channels', 'genmode', 'tlut'):
+            for case in ('zero_xf', 'zero_bp', 'matrix', 'channels', 'genmode', 'tlut', 'scissor'):
                 with self.subTest(case=case):
                     result = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

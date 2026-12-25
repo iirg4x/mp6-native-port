@@ -1,0 +1,10 @@
+--- a/src/REL/m652DLL/man_map.cpp
++++ b/src/REL/m652DLL/man_map.cpp
+@@ -21,0 +22 @@
++#include "mp6_widescreen.h"
+@@ -65,0 +67,5 @@
++    /* Widescreen: the shaft's side walls stop level with the start platform,
++     * and a wide pane looking down on the platform sees their ends and the
++     * dark past them. Build the walls on toward the camera, a section at a
++     * time. */
++    mp6_widescreen_extend_tiled_sloped_rim(layer0, "bg", 2, 258.8889f, 6000.0f, 0.5f);

@@ -1,0 +1,17 @@
+--- a/include/REL/m673DLL/player_actor.h
++++ b/include/REL/m673DLL/player_actor.h
+@@ -47 +47 @@
+-    std::auto_ptr<PlayerController> controller; // Input controller for this player.
++    std::unique_ptr<PlayerController> controller; // Input controller for this player.
+@@ -56 +56 @@
+-    std::auto_ptr<FollowEffect> followEffect; // Quad drawn at the player effect position.
++    std::unique_ptr<FollowEffect> followEffect; // Quad drawn at the player effect position.
+@@ -72 +72 @@
+-    std::vector<short> motionRecords; // Loaded engine motion IDs.
++    RelVector<short> motionRecords; // Loaded engine motion IDs.
+@@ -146,2 +145,0 @@
+-struct ColNarrowParam_s;
+-
+@@ -149 +147 @@
+-int fn_1_10D0C(ColNarrowParam_s *otherContact, ColNarrowParam_s *contact);
++int fn_1_10D0C(COL_NARROW_PARAM *otherContact, COL_NARROW_PARAM *contact);

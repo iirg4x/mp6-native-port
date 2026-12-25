@@ -1,0 +1,9 @@
+--- a/include/REL/m677DLL/material_colors.h
++++ b/include/REL/m677DLL/material_colors.h
+@@ -21,0 +22 @@
++    MP6_REL_ALLOCATORS
+@@ -23,2 +24,2 @@
+-    std::vector<const char *> names;
+-    std::vector<MaterialColor> colors;
++    RelVector<const char *> names;
++    RelVector<MaterialColor> colors;

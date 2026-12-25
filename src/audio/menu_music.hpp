@@ -14,9 +14,11 @@ public:
     MenuMusic& operator=(const MenuMusic&)=delete;
     void update(const char* validatedFilesRoot,float masterGain);
     bool playing() const;
+#ifdef MP6_SETTINGS_QA
     size_t track_count() const;
     int current_track() const;
     uint64_t queued_frames() const;
+#endif
 private:
     struct Impl;
     std::unique_ptr<Impl> m;

@@ -1,0 +1,45 @@
+--- a/src/REL/m655DLL/screen_sprite_work.cpp
++++ b/src/REL/m655DLL/screen_sprite_work.cpp
+@@ -10,0 +11 @@
++#include "mp6_widescreen.h"
+@@ -57 +58 @@
+-Vec lbl_1_bss_8;
++Vec lbl_1_bss_8 = {}; /* PC: aggregate zero-init, no C++ construction */
+@@ -113 +114 @@
+-        GXInitTexObj(&texture, captureBuffer.begin(), 0x280, 0x1E0, GX_TF_RGB565, GX_CLAMP,
++        GXInitTexObj(&texture, captureBuffer.data(), 0x280, 0x1E0, GX_TF_RGB565, GX_CLAMP,
+@@ -145,2 +146,2 @@
+-    std::list<ScreenParticle>::iterator current = motions.begin();
+-    std::list<ScreenParticle>::iterator end = motions.end();
++    std::list<ScreenParticle, RelAllocator<ScreenParticle> >::iterator current = motions.begin();
++    std::list<ScreenParticle, RelAllocator<ScreenParticle> >::iterator end = motions.end();
+@@ -147,0 +149,3 @@
++        /* PC: step before erase; GC stepped through the freed node, which the REL heap may reuse */
++        std::list<ScreenParticle, RelAllocator<ScreenParticle> >::iterator next = current;
++        ++next;
+@@ -151 +155 @@
+-        ++current;
++        current = next;
+@@ -210 +214 @@
+-    GXSetTexCopySrc(0, 0, 0x280, 0x1E0);
++    GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), 0x1E0); /* PC: the whole wide frame (view only, as m622) */
+@@ -213 +217 @@
+-        GXCopyTex(work->captureBuffer.begin(), 0);
++        GXCopyTex(work->captureBuffer.data(), 0);
+@@ -265 +269 @@
+-    halfWidth = 1.2f * tangent;
++    halfWidth = 1.2f * mp6_widescreen_scale_factor() * tangent; /* PC: the camera's wide aspect, so the quad fills the viewport */
+@@ -275,0 +280 @@
++    GXEnd(); /* PC: Aurora needs the draw closed */
+@@ -288 +293 @@
+-    C_MTXLightPerspective(lightMatrix, work->perspective, 1.2f,
++    C_MTXLightPerspective(lightMatrix, work->perspective, 1.2f * mp6_widescreen_scale_factor(),
+@@ -313,2 +318,2 @@
+-    std::list<ScreenParticle>::iterator entry = work->motions.begin();
+-    std::list<ScreenParticle>::iterator end = work->motions.end();
++    std::list<ScreenParticle, RelAllocator<ScreenParticle> >::iterator entry = work->motions.begin();
++    std::list<ScreenParticle, RelAllocator<ScreenParticle> >::iterator end = work->motions.end();
+@@ -378 +383,2 @@
+-}
++    GXEnd(); /* PC: Aurora needs the draw closed */
++}

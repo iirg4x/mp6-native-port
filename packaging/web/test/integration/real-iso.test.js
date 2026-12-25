@@ -9,12 +9,8 @@
 // Following this project's own convention (tools/mp6scene/README.md /
 // catalog.py's --disc flag both honor $MP6_ISO for the same purpose).
 //
-// The expected numbers below (961 FST entries, 527 wanted files,
-// 418572707 wanted bytes) were measured against the real USA disc while
-// building this feature -- see the feature report for the exact commands.
-// The task brief's own estimate ("819-ish total FST entries") undershoots
-// what this disc actually contains (945 files + 16 directories including
-// root = 961); this test asserts the measured truth.
+// The USA disc contains 945 files and 16 directories including the root.
+// Its import set includes 127 instruction movies totaling 351,184,808 bytes.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -27,8 +23,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ISO_PATH = process.env.MP6_ISO;
 
 const EXPECTED_NUM_ENTRIES = 961; // 945 files + 16 directories (incl. root)
-const EXPECTED_WANTED_FILES = 527;
-const EXPECTED_WANTED_BYTES = 418572707; // ~399.1 MiB / ~418.6 MB
+const EXPECTED_WANTED_FILES = 646;
+const EXPECTED_WANTED_BYTES = 769757297;
 
 async function fileExists(p) {
     try {
@@ -81,6 +77,15 @@ testIf(
             if (refRoot) {
                 const refFst = new Uint8Array(await fs.readFile(path.join(refRoot, "sys", "fst.bin")));
                 assertBytesEqual(source.fstBytes, refFst, "sys/fst.bin vs reference tree");
+
+                const dol = await fs.readFile(path.join(refRoot, "sys", "main.dol"));
+                const rel = await fs.readFile(path.join(refRoot, "files", "dll", "bootDll.rel"));
+                const expectedGraphics = Buffer.concat([
+                    dol.subarray(2202624, 2210816), dol.subarray(2213088, 2258080),
+                    dol.subarray(2260359, 2262407), dol.subarray(2292752, 2322728),
+                    rel.subarray(36608, 70928),
+                ]);
+                assertBytesEqual(source.visuals, expectedGraphics, "disc graphics vs reference tree");
 
                 const refBanner = new Uint8Array(await fs.readFile(path.join(refRoot, "files", "opening.bnr")));
                 const openingEntry = source.wantedFiles.find((f) => f.path === "opening.bnr");

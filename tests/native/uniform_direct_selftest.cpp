@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <vector>
 #include <aurora/math.hpp>
+#include <aurora/gx_water.h>
 #include <dolphin/gx/GXEnum.h>
 #include "selftest_assert.h"
 
@@ -72,6 +73,7 @@ struct State {
   std::array<ColorChannelConfig, 4> colorChannelConfig;
   std::array<ColorChannelState, 4> colorChannelState;
   FogState fog;
+  std::array<float, GX2_WATER_FLOATS> water{};
   std::array<TexCoordScale, 8> texCoordScales;
   std::array<IndTexMtxInfo, 3> indTexMtxs;
 } g_gxState;
@@ -81,11 +83,29 @@ static std::array<gfx::TextureRef, 8> textureRefs;
 static const gfx::TextureBind& get_texture(GXTexMapID index) { return textures[static_cast<size_t>(index)]; }
 // Native builds draw with the projection unchanged; the web viewport clip is not under test.
 static Mat4x4<float> viewport_clip_projection(const Mat4x4<float>& proj) noexcept { return proj; }
+// Temporal-upscaler jitter and motion block: off, as in every non-upscaled frame.
+namespace motion {
+static Mat4x4<float> jitter_projection(const Mat4x4<float>& proj, Mat4x4<float>& plain) noexcept {
+  plain = proj;
+  return proj;
+}
+template <class Buffer> // the writer, or the reference's scratch ByteBuffer
+static void write_uniform(Buffer&, const Mat4x4<float>&, bool) noexcept {}
+}
 #include "helpers.inc"
 // Retained-replay matrix notes are not under test here.
 namespace fifo {
 static bool g_retainRecording = false;
+static size_t phaseOffset;
+static float water_phase(float seconds, size_t offset) noexcept {
+  phaseOffset = offset;
+  return seconds + 0.125f;
+}
 static void retained_note_matrix(size_t, u32, bool) {}
+static void retained_note_texture_matrix(size_t, u32) {}
+// The readable copy is checked against the written block below.
+static std::vector<u8> shadowCopy;
+static uint8_t* uniform_shadow(u32 capacity) { shadowCopy.assign(capacity, 0xA5); return shadowCopy.data(); }
 }
 static ByteBuffer* referenceFrame = nullptr;
 static uint64_t copiedBytes = 0;
@@ -133,6 +153,15 @@ static aurora::gx::ShaderInfo configure(u32 iteration) {
   s.lineTexOffset = static_cast<GXTexOffset>((iteration / 6) % 6);
   floats(s.pnMtx); floats(s.texMtxs); floats(s.ptTexMtxs); floats(s.lights);
   floats(s.colorRegs); floats(s.kcolors); floats(s.proj); floats(s.fog.color);
+  if constexpr (!UseReversedZ) {
+    // The projection adds rows 2 and 3. If both operands are NaNs, two
+    // compilations can propagate different payloads independently of the writer.
+    for (int lane = 0; lane < 4; ++lane) {
+      if (std::isnan(s.proj.m2[lane]) && std::isnan(s.proj.m3[lane])) {
+        s.proj.m3[lane] = s.proj.m2[lane];
+      }
+    }
+  }
   s.fog.a = value(); s.fog.b = value(); s.fog.c = value();
   s.renderViewport = {static_cast<float>(1 + next() % 4096), static_cast<float>(1 + next() % 4096)};
   s.logicalViewport = {static_cast<float>(next() % 1024), static_cast<float>(next() % 1024)};
@@ -147,6 +176,10 @@ static aurora::gx::ShaderInfo configure(u32 iteration) {
     textures[i].ref = (next() & 1) ? &textureRefs[i] : nullptr;
   }
   ShaderInfo info;
+  const unsigned profile = iteration % MP6_WATER_COUNT;
+  info.waterFloats = GX2WaterFloatCount(profile | ((iteration & 0x20) ? GX2_WATER_BANK : 0u));
+  for (unsigned i = 0; i < info.waterFloats; ++i) s.water[i] = float(iteration + i);
+  if (iteration & 0x40) s.water[18] = -1.f; // Frozen clock.
   info.uniformSize = 8192; // First pass measures actual raw length; then tighten.
   info.compactMatrices = iteration & 1; info.lightingEnabled = iteration & 2;
   info.usesFog = iteration & 4; info.lineMode = (iteration >> 3) & 3;
@@ -181,7 +214,17 @@ static void oracle(bool negative) {
     info.uniformSize = gfx::alignment ? (a.size + gfx::alignment - 1) & ~(gfx::alignment - 1) : a.size;
     g_gxState.stateDirty = true;
     testPhase = "subject";
+    fifo::phaseOffset = SIZE_MAX;
     auto b = subject::build_uniform(info, vertex, ranges);
+    if (info.waterFloats && g_gxState.water[18] >= 0.f) {
+      const size_t first = b.offset + b.size - info.waterFloats * sizeof(float);
+      assert(fifo::phaseOffset == first + 15 * sizeof(float));
+      float seconds;
+      std::memcpy(&seconds, out.data() + fifo::phaseOffset, sizeof(seconds));
+      assert(seconds == g_gxState.water[15] + 0.125f);
+    } else {
+      assert(fifo::phaseOffset == SIZE_MAX);
+    }
     assert(!g_gxState.stateDirty);
     assert(a == b && ref.size() == out.size());
     if (negative && i == 3) out.data()[b.offset + 80] ^= 1;
@@ -201,6 +244,24 @@ static void oracle(bool negative) {
   g_gxState.stateDirty = true;
   assert(subject::build_uniform(info, 0, ranges) == gfx::Range{});
   assert(!g_gxState.stateDirty);
+  // Host tails use absolute offsets for alignment, retained patch points
+  // and the published range, including when the mapped prefix is unaligned.
+  for (size_t base : {1u, 13u, 255u, 256u, 1052673u}) {
+    ByteBuffer tail;
+    for (u32 i = 0; i < 128; ++i) {
+      const auto logical = base + tail.size();
+      const auto aligned = (logical + 255) & ~size_t(255);
+      gfx::UniformWriter writer(tail, 512, 256, base);
+      assert(writer.offset() == aligned);
+      writer.append(i);
+      assert(writer.offset() == aligned + sizeof(i));
+      const auto range = writer.finish();
+      assert(range.offset == aligned && range.size == sizeof(i));
+      u32 serialized;
+      std::memcpy(&serialized, tail.data() + range.offset - base, sizeof(i));
+      assert(serialized == i);
+    }
+  }
   // Owned buffers may grow: committed contents must survive reallocations.
   ByteBuffer owned;
   testPhase = "owned growth";

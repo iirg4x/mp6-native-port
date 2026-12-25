@@ -1,0 +1,92 @@
+--- a/src/REL/m699Dll/m699effect.c
++++ b/src/REL/m699Dll/m699effect.c
+@@ -3 +3 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
+@@ -88,19 +88,4 @@
+-typedef struct M699EffectRecord {
+-    s16 active;
+-    u8 unk_2[6]; /* No code names this field. */
+-    f32 unknown_008;
+-    f32 unknown_00C;
+-    f32 unknown_010;
+-    Vec previousPosition;
+-    s32 unknown_020;
+-    u8 unk_24[0x14]; /* No code names this field. */
+-    Vec position;
+-    u8 unk_44[4]; /* No code names this field. */
+-} M699EffectRecord;
+-
+-typedef struct M699EffectHookWork {
+-    u8 unk_0[0x30]; /* No code names this field. */
+-    s16 count;
+-    u8 unk_32[0x16]; /* No code names this field. */
+-    M699EffectRecord *records;
+-} M699EffectHookWork;
++/* These pools are created by Hu3DParticleCreate. Use the engine owner so its
++ * work/animation pointers move maxCnt and data together on native targets. */
++typedef HU3D_PARTICLE_DATA M699EffectRecord;
++typedef HU3D_PARTICLE M699EffectHookWork;
+@@ -410,4 +395,4 @@
+-            outerColor.packed = display->color;
+-            outerColor.channels.a = (u8)(63.0 * (f64)display->opacity);
+-            innerColor.packed = display->color;
+-            innerColor.channels.a = (u8)(255.0 * (f64)display->opacity);
++            outerColor.packed = (display->color & 0xFFFFFF00U) |
++                (u8)(63.0 * (f64)display->opacity);
++            innerColor.packed = (display->color & 0xFFFFFF00U) |
++                (u8)(255.0 * (f64)display->opacity);
+@@ -444,0 +430 @@
++                GXEnd();
+@@ -576 +562 @@
+-    GXWGFifo.u16 = 0xA514;
++    GXColor1u16(0xA514);
+@@ -578 +564 @@
+-    GXWGFifo.u16 = 0xA514;
++    GXColor1u16(0xA514);
+@@ -580 +566 @@
+-    GXWGFifo.u16 = 0xDEFB;
++    GXColor1u16(0xDEFB);
+@@ -582 +568 @@
+-    GXWGFifo.u16 = 0xDEFB;
++    GXColor1u16(0xDEFB);
+@@ -584 +570 @@
+-    GXWGFifo.u16 = 0xA514;
++    GXColor1u16(0xA514);
+@@ -586 +572,2 @@
+-    GXWGFifo.u16 = 0xA514;
++    GXColor1u16(0xA514);
++    GXEnd();
+@@ -703 +690 @@
+-    work = HuMemDirectMallocNum(HEAP_HEAP, 0x1A70, 0x10000000);
++    work = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M699RingWork), 0x10000000);
+@@ -952,0 +940 @@
++        GXEnd();
+@@ -1060,0 +1049 @@
++        GXEnd();
+@@ -1083,6 +1072,6 @@
+-    record = work->records;
+-    for (index = 0; index < work->count; index++, record++) {
+-        if (record->active < 0) {
+-            record->active = 0;
+-            record->position = *position;
+-            record->previousPosition = *previousPosition;
++    record = work->data;
++    for (index = 0; index < work->maxCnt; index++, record++) {
++        if (record->time < 0) {
++            record->time = 0;
++            record->pos = *position;
++            record->accel = *previousPosition;
+@@ -1111,6 +1100,6 @@
+-    record = work->records;
+-    for (index = 0; index < work->count; index++, record++) {
+-        if (record->active < 0) {
+-            record->active = 0;
+-            record->position = *position;
+-            record->previousPosition = *previousPosition;
++    record = work->data;
++    for (index = 0; index < work->maxCnt; index++, record++) {
++        if (record->time < 0) {
++            record->time = 0;
++            record->pos = *position;
++            record->accel = *previousPosition;

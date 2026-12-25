@@ -1,0 +1,5 @@
+--- a/src/REL/m655DLL/sequence.cpp
++++ b/src/REL/m655DLL/sequence.cpp
+@@ -25 +25 @@
+-void RandomSeed(unsigned long seed);
++void RandomSeed(u32 seed); /* PC: framework random.h takes u32 */

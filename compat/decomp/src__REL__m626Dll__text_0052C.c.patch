@@ -1,0 +1,8 @@
+--- a/src/REL/m626Dll/text_0052C.c
++++ b/src/REL/m626Dll/text_0052C.c
+@@ -116 +116 @@
+-void fn_1_86C(void)
++s32 fn_1_86C(void)
+@@ -118 +118 @@
+-    fn_80071B58();
++    return fn_80071B58();

@@ -1,0 +1,140 @@
+--- a/src/game/data.c
++++ b/src/game/data.c
+@@ -4,0 +5 @@
++#include "be.h"
+@@ -100,0 +102 @@
++    if(!archivePtr) return NULL;
+@@ -102,9 +104,6 @@
+-        if(ReadDataStat[statusIndex].dirP == archivePtr) {
+-            break;
+-        }
+-    }
+-    // The strict comparison leaves an unmatched pointer referring past the pool.
+-    if(statusIndex > DATA_MAX_READSTAT) {
+-        return NULL;
+-    }
+-    return &ReadDataStat[statusIndex];
++        if(ReadDataStat[statusIndex].dirId != -1 &&
++           ReadDataStat[statusIndex].dirP == archivePtr) {
++            return &ReadDataStat[statusIndex];
++        }
++    }
++    return NULL;
+@@ -130 +129 @@
+-    if(DataDirMax <= dirId) {
++    if(dirId < 0 || DataDirMax <= dirId) {
+@@ -137,2 +136,4 @@
+-        if(aramArchiveAddress = HuARDirCheck(dataNum)) {
+-            fn_80055D40(aramArchiveAddress);
++        if((aramArchiveAddress = HuARDirCheck(dataNum)) != 0) {
++            if(fn_80055D40(aramArchiveAddress) == NULL) {
++                return NULL;
++            }
+@@ -140,0 +142,3 @@
++            if(statId < 0) {
++                return NULL;
++            }
+@@ -169 +173 @@
+-    if(DataDirMax <= dirId) {
++    if(dirId < 0 || DataDirMax <= dirId) {
+@@ -205,3 +209,2 @@
+-// The ARAM completion callback registers its copied archive in the read-status pool.
+-// Its close test uses the pointer's existing record's dirId, but the close call uses dataNum;
+-// an untracked pointer follows HuDataGetStatus's one-past-pool path before a slot is chosen.
++// A completed ARAM transfer normally introduces a new buffer. Register
++// it once, never dereference a missing status or close a resident archive.
+@@ -210,14 +213,21 @@
+-    HUDATASTAT *readStat = fn_800077AC(archivePtr);
+-    s32 statId;
+-    if((statId = fn_80007738(readStat->dirId << 16)) >= 0) {
+-        fn_800097F4(dataNum);
+-    }
+-    if((statId = HuDataReadStatusGet()) == -1) {
+-        OSReport("data.c: Data Work Max Error\n");
+-        return NULL;
+-    } else {
+-        readStat = &ReadDataStat[statId];
+-        readStat->dirP = archivePtr;
+-        readStat->dirId = dataNum >>16;
+-        return readStat;
+-    }
++    s32 index;
++    s32 directory = dataNum >> 16;
++    HUDATASTAT *available = NULL;
++    if(!archivePtr || directory < 0 || directory >= DataDirMax) return NULL;
++
++    for(index = 0; index < DATA_MAX_READSTAT; index++) {
++        HUDATASTAT *entry = &ReadDataStat[index];
++        if(entry->dirId == -1) {
++            if(!available) available = entry;
++        } else if(entry->dirP == archivePtr || entry->dirId == directory) {
++            if(entry->dirP == archivePtr && entry->dirId == directory && entry->status != 1)
++                return entry;
++            return NULL;
++        }
++    }
++    if(!available) return NULL;
++    available->dirP = archivePtr;
++    available->dirId = directory;
++    available->status = 0;
++    available->used = FALSE;
++    return available;
+@@ -295 +305 @@
+-    if(DataDirMax <= dirId) {
++    if(dirId < 0 || DataDirMax <= dirId) {
+@@ -301 +311 @@
+-        if(aramArchiveAddress = HuARDirCheck(dataNum)) {
++        if((aramArchiveAddress = HuARDirCheck(dataNum)) != 0) {
+@@ -303 +313,3 @@
+-            fn_80055D40(aramArchiveAddress);
++            if(fn_80055D40(aramArchiveAddress) == NULL) {
++                return HU_DATA_STAT_NONE;
++            }
+@@ -330 +342 @@
+-    if(DataDirMax <= dirId) {
++    if(dirId < 0 || DataDirMax <= dirId) {
+@@ -365,0 +378,3 @@
++    /* dirP's own directory/index table and the per-file rawLen/decodeType
++     * header are both big-endian-packed -- read via be32() rather than a
++     * native u32 dereference. */
+@@ -368 +383 @@
+-    readStat->fileDataP = PTR_OFFSET(readStat->dirP, *entryOffset);
++    readStat->fileDataP = PTR_OFFSET(readStat->dirP, be32(entryOffset));
+@@ -370,2 +385,2 @@
+-    readStat->rawLen = *entryOffset++;
+-    readStat->decodeType = *entryOffset++;
++    readStat->rawLen = be32(entryOffset); entryOffset++;
++    readStat->decodeType = be32(entryOffset); entryOffset++;
+@@ -518 +533 @@
+-        if(DataDirMax <= archiveId) {
++        if(archiveId < 0 || DataDirMax <= archiveId) {
+@@ -681 +696 @@
+-	if(archiveId >= (s32)DataDirMax) {
++	if(archiveId < 0 || archiveId >= (s32)DataDirMax) {
+@@ -686,2 +701,2 @@
+-		char panicMessage[48];
+-		sprintf(panicMessage, "HuDataDVDdirDirectOpen: File Open Error(%08x)", dataNum);
++		char panicMessage[64];
++		snprintf(panicMessage, sizeof(panicMessage), "HuDataDVDdirDirectOpen: File Open Error(%08x)", dataNum);
+@@ -722 +737 @@
+-    if((u32)entryHeader & 0x3) {
++    if((uintptr_t)entryHeader & 0x3) {
+@@ -735,2 +750,2 @@
+-        decodedSize = *headerWord++;
+-        decodeType = *headerWord++;
++        decodedSize = (s32)be32(headerWord); headerWord++;
++        decodeType = (s32)be32(headerWord); headerWord++;
+@@ -798 +813,3 @@
+-	archiveFileCount = *archiveHeader;
++	/* The direct/short reader sees the same big-endian archive index as
++	 * HuDataFileRead. Native word loads corrupt counts and DVD offsets. */
++	archiveFileCount = (s32)be32(archiveHeader);
+@@ -807 +824 @@
+-	entryOffsetBytes = *entryOffset;
++	entryOffsetBytes = (s32)be32(entryOffset);
+@@ -809 +825,0 @@
+-	// DVD reads begin at a 32-byte boundary and extend to the next entry or archive end.
+@@ -815,2 +831 @@
+-		entrySpanOrOffsetBytes = (*entryOffset)-dvdReadOffsetBytes;
+-		// This file-length assignment is overwritten by the rounded span below.
++		entrySpanOrOffsetBytes = (s32)be32(entryOffset)-dvdReadOffsetBytes;

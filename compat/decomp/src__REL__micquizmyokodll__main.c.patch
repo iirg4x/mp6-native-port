@@ -1,0 +1,14 @@
+--- a/src/REL/micquizmyokodll/main.c
++++ b/src/REL/micquizmyokodll/main.c
+@@ -6,0 +7 @@
++#include "mp6_widescreen.h"
+@@ -301,5 +302 @@
+-        for (animationIndex = 0;
+-             animationIndex < lbl_1_data_3FC[lbl_1_bss_10A.mode];
+-             animationIndex++) {
+-            HuSprAnimKill(lbl_1_bss_54.spriteAnimations[animationIndex]);
+-        }
++        /* Release snapshot references once, after the wipe in fn_1_148. */
+@@ -481,0 +479,2 @@
++    /* The hint copies a fixed 192 x 164 picture from the origin. */
++    mp6_widescreen_camera_native_target(1, 1);

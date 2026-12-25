@@ -1,0 +1,4 @@
+--- a/include/REL/m605DLL/owner_callback.h
++++ b/include/REL/m605DLL/owner_callback.h
+@@ -25,0 +26 @@
++    MP6_REL_ALLOCATORS

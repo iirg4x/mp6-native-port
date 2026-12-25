@@ -14,6 +14,7 @@
  * holds the talk button for the whole run ("hold" alone keeps the real
  * recognizer); "silence" says nothing usable. */
 
+#include "mp6_build.h"
 #include "mp6_mic.h"
 #include "mic_internal.h"
 #include "host.h"
@@ -60,7 +61,6 @@ static MicHostEvent g_queue[MIC_QUEUE_SIZE];
 static int g_queueSerial[MIC_QUEUE_SIZE];
 static int g_queueHead, g_queueCount;
 
-static char g_status[128];
 static int g_failed;
 
 static int16_t g_pcm[MIC_PCM_RING];
@@ -96,8 +96,6 @@ void mp6_mic_set_enabled(int enabled)
 {
     enabled = enabled ? 1 : 0;
     if (enabled != g_setting) {
-        printf("[MIC] Microphone: %s\n", enabled ? "on" : "off");
-        fflush(stdout);
     }
     g_setting = enabled;
 }
@@ -106,7 +104,9 @@ int mp6_mic_enabled(void)
 {
     const int env = mic_env();
     if (env >= 0) return env;
+#if MP6_INPUT_SCRIPTS
     if (getenv("MP6_MIC_SCRIPT") != NULL) return 1;
+#endif
     return g_setting;
 }
 
@@ -135,11 +135,6 @@ int mp6_mic_in_use(void)
 {
     if (!g_inUse) return 0;
     return g_want.serial != 0 ? 2 : 1;
-}
-
-const char *mp6_mic_status_text(void)
-{
-    return g_status;
 }
 
 int mic_host_failed(void)
@@ -261,11 +256,6 @@ void mp6_mic_post_result(const char *const *alternatives, const float *confidenc
         event.confidence[i] = confidences != NULL ? confidences[i] : 0.0f;
     }
     event.count = i;
-    if (final) {
-        printf("[MIC] heard \"%s\"%s\n", event.count > 0 ? event.alt[0] : "",
-               event.count > 1 ? " (+alternatives)" : "");
-        fflush(stdout);
-    }
     mic_queue_push(&event);
 }
 
@@ -274,19 +264,14 @@ void mp6_mic_post_stopped(const char *reason)
     MicHostEvent event;
     memset(&event, 0, sizeof(event));
     event.type = MIC_HOST_EVENT_STOPPED;
-    printf("[MIC] listening stopped: %s\n", reason != NULL ? reason : "");
-    fflush(stdout);
     mic_queue_push(&event);
 }
 
 void mp6_mic_post_error(const char *message)
 {
     mic_lock();
-    snprintf(g_status, sizeof(g_status), "%s", message != NULL ? message : "");
     g_failed = 1;
     mic_unlock();
-    printf("[MIC] error: %s\n", g_status);
-    fflush(stdout);
 }
 
 /* ---------------------------------------------------------------------
@@ -311,6 +296,7 @@ __attribute__((weak)) int mp6_mic_pcm_read(int16_t *dst, int maxSamples)
 }
 __attribute__((weak)) void mp6_mic_pcm_close(void) {}
 
+#if MP6_INPUT_SCRIPTS
 /* ---------------------------------------------------------------------
  * Scripted backend (MP6_MIC_SCRIPT)
  * --------------------------------------------------------------------- */
@@ -396,6 +382,13 @@ static void backend_poll(void)
         if (g_scriptContinuous) g_scriptDelay = 30;
     }
 }
+#else
+#define backend_available mp6_mic_backend_available
+#define backend_start mp6_mic_backend_start
+#define backend_finish mp6_mic_backend_finish
+#define backend_stop mp6_mic_backend_stop
+#define backend_poll mp6_mic_backend_poll
+#endif
 
 /* -1 = not asked yet. Asked once: a recognizer does not come and go. */
 static int g_backendAvailable = -1;

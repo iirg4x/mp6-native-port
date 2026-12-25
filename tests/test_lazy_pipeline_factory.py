@@ -24,8 +24,9 @@ class LazyPipelineFactory(unittest.TestCase):
         self.assertIn('PipelinePriority::Blocking', entry)
         subject += entry
         command = (base.parent/'gx/command_processor.cpp').read_text()
-        self.assertIn('gfx::find_gx_pipeline(config, info, uber)', command)
-        self.assertNotIn('build_shader_info(config.shaderConfig)', command)
+        draw = re.search(r'PipelineRef find_draw_pipeline\(.*?^}', command, re.S | re.M).group()
+        self.assertIn('gfx::find_gx_pipeline(config, info, uber)', draw)
+        self.assertNotIn('build_shader_info(config.shaderConfig)', draw)
         self.assertEqual(command, (ROOT/'third_party/aurora/lib/gx/command_processor.cpp').read_text())
         self.assertIn('g_pipelines.clear();', source[source.index('void shutdown_pipeline_cache()'):])
         for kind in ('clear', 'gx', 'rmlui'):

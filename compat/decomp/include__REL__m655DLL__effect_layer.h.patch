@@ -1,0 +1,4 @@
+--- a/include/REL/m655DLL/effect_layer.h
++++ b/include/REL/m655DLL/effect_layer.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS

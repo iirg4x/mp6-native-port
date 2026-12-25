@@ -1,0 +1,4 @@
+--- a/include/REL/m611DLL/effect_model.h
++++ b/include/REL/m611DLL/effect_model.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS

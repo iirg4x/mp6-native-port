@@ -10,16 +10,8 @@ The disc image itself is NEVER copied into any repository -- only the
 (gitignored) decomp orig/ tree receives the extracted bytes, and nothing
 here ever writes back to the source path.
 
-After extraction, this step also runs the decomp's OWN `dtk dol split`
-(via its existing configure.py + ninja -- no functionality re-implemented)
-just far enough to materialize build/GP6E01/include/*.inc -- small data
-blobs (font bitmaps, the boot-warning screens, ...) that several game/ and
-REL source files #include directly, and which tools/build.py's own
-DECOMP_INC_DATA search path assumes already exist. This does NOT require
-MWCC/binutils/sjiswrap (those are for the decomp's OWN byte-matching gate,
-never something the native port needs) -- only the `dtk` binary, which the
-decomp's tooling fetches itself from its GitHub release the first time it's
-needed, the same way it always has for every decomp contributor.
+The player reads the required graphics from this local tree at runtime.
+There is no generated disc-data include directory in the compiler path.
 """
 import os
 import shutil
@@ -137,13 +129,13 @@ def _directory_has_entries(path):
         return next(entries, None) is not None
 
 
-def ensure_disc(decomp_dir, disc_arg=None, include_movies=True, force=False, assume_yes=False):
+def ensure_disc(decomp_dir, disc_arg=None, force=False, assume_yes=False):
     orig_root = os.path.join(decomp_dir, "orig", "GP6E01")
     incoming, _previous = _tree_paths(orig_root)
     _recover_tree(orig_root)
 
     movies_ready = _directory_has_entries(os.path.join(orig_root, "files", "movie"))
-    if not force and _looks_extracted(decomp_dir) and (not include_movies or movies_ready):
+    if not force and _looks_extracted(decomp_dir) and movies_ready:
         rel_count = len([f for f in os.listdir(os.path.join(orig_root, "files", REL_DIR))
                           if f.lower().endswith(".rel")])
         common.ok(f"disc already extracted at {orig_root} ({rel_count} .rel modules, sys/main.dol present) "
@@ -180,7 +172,7 @@ def ensure_disc(decomp_dir, disc_arg=None, include_movies=True, force=False, ass
         if os.path.isdir(disc_arg):
             common.info(f"treating {disc_arg} as an already-extracted disc folder")
             summary = nod_ffi.extract_disc_folder(
-                disc_arg, incoming, include_movies=include_movies, progress=_progress_cb()
+                disc_arg, incoming, progress=_progress_cb()
             )
         else:
             nod_dll = nod_ffi.find_nod_dll(os.path.join(common.TOOLCHAIN_DIR, "nod"))
@@ -195,7 +187,7 @@ def ensure_disc(decomp_dir, disc_arg=None, include_movies=True, force=False, ass
                 common.warn(f"only {common.human_size(free)} free near {orig_root}; a full extraction "
                             "needs roughly 750MB-1.1GB")
             summary = nod_ffi.extract_disc_image(
-                disc_arg, incoming, nod_dll, include_movies=include_movies, progress=_progress_cb()
+                disc_arg, incoming, nod_dll, progress=_progress_cb()
             )
         _publish_tree(incoming, orig_root)
     except BaseException:
@@ -205,9 +197,6 @@ def ensure_disc(decomp_dir, disc_arg=None, include_movies=True, force=False, ass
 
     common.ok(f"extracted {summary['files']} files ({common.human_size(summary['bytes'])}), "
               f"game ID {summary['game_id']}")
-    if summary.get("skipped_dirs"):
-        common.info(f"skipped (not needed to build/boot the menu slice): {', '.join(summary['skipped_dirs'])} "
-                    "-- pass --include-movies to also extract these")
 
     if not _looks_extracted(decomp_dir):
         raise common.SetupError(
@@ -215,40 +204,3 @@ def ensure_disc(decomp_dir, disc_arg=None, include_movies=True, force=False, ass
             f"(expected sys/main.dol, sys/fst.bin, files/{REL_DIR}/*.rel under {orig_root})"
         )
     return orig_root
-
-
-def run_decomp_split(decomp_dir):
-    """Runs just enough of the decomp's OWN build (its configure.py + a
-    narrow ninja target) to materialize build/GP6E01/include/*.inc and the
-    other dtk-split-derived state tools/build.py's compile step reads.
-    Deliberately targets ONE ninja output (the split step's sentinel file)
-    instead of the default `ninja` target, which would chase the full
-    MWCC-matching gate build (docs on that: HANDOFF.md's "137 files OK"
-    gate) -- something this port has never needed and won't attempt here.
-    """
-    ninja = common.which("ninja")
-    if not ninja:
-        raise common.SetupError("ninja not found on PATH", hint="see the prerequisite check output above")
-
-    common.info(f"configuring the decomp build ({decomp_dir}) ...")
-    common.run([common_python(), "configure.py"], cwd=decomp_dir)
-
-    split_target = os.path.join("build", "GP6E01", "config.json")
-    common.info(f"running `ninja {split_target}` -- dtk's disc-split step only "
-                "(fetches the small `dtk` CLI from its GitHub release on first use; "
-                "no MWCC/binutils/sjiswrap needed for this)")
-    common.run([ninja, split_target], cwd=decomp_dir)
-
-    inc_dir = os.path.join(decomp_dir, "build", "GP6E01", "include")
-    if not os.path.isdir(inc_dir) or not os.listdir(inc_dir):
-        raise common.SetupError(
-            f"expected {inc_dir} to be populated after the split step, but it's missing/empty",
-            hint="check the ninja output above for a dtk error (often a build.sha1/config.yml hash "
-                 "mismatch -- make sure the disc that was extracted really is an unmodified GP6E01)",
-        )
-    common.ok(f"decomp split-derived assets ready: {inc_dir} ({len(os.listdir(inc_dir))} files)")
-
-
-def common_python():
-    import sys
-    return sys.executable

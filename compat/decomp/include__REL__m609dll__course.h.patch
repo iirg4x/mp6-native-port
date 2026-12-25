@@ -1,0 +1,5 @@
+--- a/include/REL/m609dll/course.h
++++ b/include/REL/m609dll/course.h
+@@ -13 +13 @@
+-void fn_1_CA6C(MGACTOR *actor, int hookParameter);
++void fn_1_CA6C(MGACTOR *actor, intptr_t hookParameter);

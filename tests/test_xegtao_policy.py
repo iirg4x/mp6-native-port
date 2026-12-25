@@ -56,8 +56,7 @@ int main() {
     const auto baseline = parse_policy(nullptr, nullptr);
     assert(baseline.policy.quality == Quality::High);
     assert(baseline.policy.denoisePasses == 2);
-    assert(baseline.policy.resolution == Resolution::Full);
-    assert(!baseline.invalidQuality && !baseline.invalidDenoise && !baseline.invalidResolution);
+    assert(!baseline.invalidQuality && !baseline.invalidDenoise);
     const char *names[] = {"low", "medium", "high", "ultra"};
     const char *labels[] = {"Low", "Medium", "High", "Ultra"};
     const char *entries[] = {"CSGTAOLow", "CSGTAOMedium", "CSGTAOHigh", "CSGTAOUltra"};
@@ -68,7 +67,6 @@ int main() {
             assert(valid_policy(parsed.policy));
             assert(parsed.policy.quality == qualities[q]);
             assert(parsed.policy.denoisePasses == passes);
-            assert(parsed.policy.resolution == Resolution::Full);
             assert(!parsed.invalidQuality && !parsed.invalidDenoise);
             assert(std::strcmp(quality_name(parsed.policy.quality), labels[q]) == 0);
             assert(std::strcmp(main_entry_point(parsed.policy.quality), entries[q]) == 0);
@@ -100,56 +98,6 @@ int main() {
     assert(!valid_policy({Quality::High, 0}));
     assert(!valid_policy({Quality::High, 4}));
     assert(!valid_policy({static_cast<Quality>(4), 2}));
-    assert(!valid_policy({Quality::High, 2, static_cast<Resolution>(2)}));
-}
-''')
-
-    def test_resolution_selector_and_overflow_safe_dimensions(self):
-        run_cpp(r'''
-#include <cassert>
-#include <cstdint>
-#include <initializer_list>
-#include "gx/xegtao/policy.hpp"
-
-int main() {
-    using namespace mp6::xegtao;
-    for (const char *quality : {"low", "medium", "high", "ultra"}) {
-        for (const char *denoise : {"1", "2", "3"}) {
-            const auto full = parse_policy(quality, denoise, "full");
-            const auto half = parse_policy(quality, denoise, "half");
-            assert(valid_policy(full.policy) && valid_policy(half.policy));
-            assert(full.policy.resolution == Resolution::Full);
-            assert(half.policy.resolution == Resolution::Half);
-            assert(full.policy.quality == half.policy.quality);
-            assert(full.policy.denoisePasses == half.policy.denoisePasses);
-            assert(!full.invalidResolution && !half.invalidResolution);
-        }
-    }
-    const char *invalid[] = {"", "Half", "FULL", " half", "half ", "0.5", "2", "quarter"};
-    for (const char *resolution : invalid) {
-        const auto parsed = parse_policy("low", "1", resolution);
-        assert(parsed.invalidResolution && !parsed.invalidQuality && !parsed.invalidDenoise);
-        assert(parsed.policy.resolution == Resolution::Full);
-        assert(parsed.policy.quality == Quality::Low && parsed.policy.denoisePasses == 1);
-    }
-    const auto independent = parse_policy("invalid", "invalid", "half");
-    assert(independent.invalidQuality && independent.invalidDenoise && !independent.invalidResolution);
-    assert(independent.policy.quality == Quality::High && independent.policy.denoisePasses == 2);
-    assert(independent.policy.resolution == Resolution::Half);
-    constexpr auto full = working_size(2341, 1081, Resolution::Full);
-    static_assert(full.width == 2341 && full.height == 1081);
-    constexpr auto half = working_size(2341, 1081, Resolution::Half);
-    static_assert(half.width == 1171 && half.height == 541);
-    constexpr auto even = working_size(2340, 1080, Resolution::Half);
-    static_assert(even.width == 1170 && even.height == 540);
-    constexpr auto small = working_size(0, 1, Resolution::Half);
-    static_assert(small.width == 1 && small.height == 1);
-    constexpr auto zeroFull = working_size(0, 0, Resolution::Full);
-    static_assert(zeroFull.width == 1 && zeroFull.height == 1);
-    constexpr auto largest = working_size(UINT32_MAX, UINT32_MAX - 1, Resolution::Half);
-    static_assert(largest.width == UINT32_C(2147483648) && largest.height == UINT32_C(2147483647));
-    constexpr auto largestFull = working_size(UINT32_MAX, UINT32_MAX, Resolution::Full);
-    static_assert(largestFull.width == UINT32_MAX && largestFull.height == UINT32_MAX);
 }
 ''')
 
@@ -157,29 +105,69 @@ int main() {
         # These source contracts cover the actual native path; the isolated GPU
         # harness uses its own resource scheduler and cannot prove this wiring.
         source = (ROOT / "src/gx/ambient_occlusion.cpp").read_text()
-        init = source.split("void init_worker(", 1)[1].split("void init_depth_path(", 1)[0]
-        for name in ("MP6_AO_XEGTAO_QUALITY", "MP6_AO_XEGTAO_DENOISE", "MP6_AO_XEGTAO_RESOLUTION"):
-            expression = f'std::getenv("{name}")'
-            self.assertEqual(source.count(expression), 1)
-            self.assertIn(expression, init.split("if (g_xegtaoRequested)", 1)[1])
-        self.assertIn("if (g_shader) return;", init)
-        self.assertIn("if (parsed.invalidQuality)", init)
-        self.assertIn("if (parsed.invalidDenoise)", init)
-        self.assertIn("if (parsed.invalidResolution)", init)
-        self.assertIn("mp6::xegtao::working_size(ctx.targetWidth, ctx.targetHeight, g_xegtaoPolicy.resolution)", source)
-        self.assertIn("std::max(upstreamSize.width, upstreamSize.height) >= 16", source)
-        self.assertIn("mp6::xegtao::fill_parameters(upstreamSize.width, upstreamSize.height,", source)
+        init = source.split("void init_worker(", 1)[1].split("void init_signal_pipelines(", 1)[0]
+        self.assertIn("constexpr bool g_xegtaoRequested = mp6::xegtao::default_enabled;", source)
+        self.assertIn("if (g_aoLayout) return;", init)
+        self.assertNotIn("CreateShaderModule", init)
+        self.assertIn("std::max(upstreamWidth, upstreamHeight) >= 16", source)
+        self.assertIn("mp6::xegtao::fill_parameters(upstreamWidth, upstreamHeight,", source)
         self.assertIn("upstreamConstants, 64.0f, g_xegtaoPolicy)", source)
         self.assertIn("g_xegtao.initialize(ctx.device, g_xegtaoPolicy)", source)
         self.assertIn("job.upstream.scratch->aoViews[job.upstream.finalAoIndex]", source)
-        self.assertIn(".binding = 3, .textureView = job.upstream.scratch->mipViews[0]", source)
-        self.assertIn(".entryCount = half ? 5u : 4u", source)
-        self.assertIn("make_layout(device, half ? 5 : 4)", source)
-        self.assertIn("half ? std::string(mp6::xegtao::HalfCompositeShader)", source)
-        self.assertIn("mp6::xegtao::composite_shader(canonicalDepth)", source)
-        self.assertIn("assert(!canonicalDepth || !half);", source)
+        self.assertIn("make_layout(device, 4)", source)
+        self.assertIn("mp6::xegtao::composite_shader()", source)
         shutdown = source.split('extern "C" void mp6_ao_shutdown', 1)[1]
-        self.assertIn("g_xegtaoPolicy = {};", shutdown)
+        self.assertIn("if (g_xegtaoRequested) g_xegtao.reset();", shutdown)
+
+    def test_dispatch_covers_denoiser_and_preserves_absolute_coordinates(self):
+        run_cpp(r'''
+#include "gx/xegtao/dispatch_region.hpp"
+#include <cassert>
+
+int main() {
+    using mp6::xegtao::dispatch_region;
+    constexpr uint32_t ox = 128, oy = 64;
+    for (auto width : {1u, 15u, 16u, 17u, 63u, 319u, 891u, 65536u}) {
+        for (auto height : {1u, 7u, 8u, 9u, 127u, 501u, 32768u}) {
+            for (uint32_t x : {0u, width / 4, width / 2, width - 1}) {
+                for (uint32_t y : {0u, height / 4, height / 2, height - 1}) {
+                    for (auto w : {1u, width - x}) {
+                        for (auto h : {1u, height - y}) {
+                            const uint32_t scissor[]{ox + x, oy + y, w, h};
+                            const auto r = dispatch_region(width, height, ox, oy, scissor);
+                            assert((r.x % 16) == 0 && (r.y % 8) == 0);
+                            assert(r.x <= x && r.y <= y);
+                            assert(r.x == 0 || (x - r.x >= 6 && x - r.x < 22));
+                            assert(r.y == 0 || (y - r.y >= 6 && y - r.y < 14));
+                            assert(r.x + r.width == std::min(x + w + 6, width));
+                            assert(r.y + r.height == std::min(y + h + 6, height));
+                            const auto packed = uint32_t(r.packed_origin());
+                            assert((packed & 4095u) * 16 == r.x);
+                            assert((packed >> 12) * 8 == r.y);
+                            assert(r.x + 22 > x && r.y + 14 > y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    const auto full = [](uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch) {
+        const uint32_t scissor[]{x, y, cw, ch};
+        const auto r = dispatch_region(w, h, ox, oy, scissor);
+        assert(!r.x && !r.y && r.width == w && r.height == h);
+    };
+    full(65537, 240, ox + 36, oy, 1, 1);
+    full(320, 32769, ox + 36, oy, 1, 1);
+    full(320, 240, ox - 1, oy, 1, 1);
+    full(320, 240, ox, oy - 1, 1, 1);
+    full(320, 240, ox, oy, 0, 1);
+    full(320, 240, ox, oy, 1, 0);
+    full(320, 240, ox + 320, oy, 1, 1);
+    full(320, 240, ox, oy + 240, 1, 1);
+    full(320, 240, ox + 300, oy, UINT32_MAX, 1);
+    full(320, 240, ox, oy + 220, 1, UINT32_MAX);
+}
+''')
 
     def test_native_compiles_one_main_and_always_runs_final_denoise(self):
         source = (ROOT / "src/gx/xegtao/native.hpp").read_text()
@@ -191,12 +179,14 @@ int main() {
         self.assertIn("main_entry_point(policy.quality), 2, mainLayout", source)
         encode = source.split("    void encode(", 1)[1]
         self.assertIn("r.finalAoIndex = final_ao_index(policy);", encode)
+        self.assertIn("constants.Padding0 = work.packed_origin();", encode)
+        self.assertIn("dispatch(encoder, 0, r, {0, 0, width, height}, s.prefilter", encode)
+        self.assertIn("dispatch(encoder, 1, r, work, s.normal", encode)
+        self.assertIn("dispatch(encoder, 2, r, work, s.main", encode)
         self.assertIn("for (uint32_t i = 0; i + 1 < policy.denoisePasses; ++i)\n"
-                      '            dispatch(encoder, 3, r, s, s.denoise[i % 2], 3, 16, 8, "XeGTAO denoise");', encode)
-        self.assertIn('dispatch(encoder, 4, r, s, s.denoise[1 - r.finalAoIndex], 3, 16, 8, "XeGTAO final denoise");', encode)
+                      '            dispatch(encoder, 3, r, work, s.denoise[i % 2], 3, 16, 8, "XeGTAO denoise");', encode)
+        self.assertIn('dispatch(encoder, 4, r, work, s.denoise[1 - r.finalAoIndex], 3, 16, 8, "XeGTAO final denoise");', encode)
         self.assertIn("std::array<wgpu::Texture, 2> ao;", source)
-        self.assertIn("policy.resolution == Resolution::Half ? HalfAdapterShader : AdapterShader", source)
-        self.assertIn("XeGTAO experimental: half-resolution bilateral uint output", source)
         self.assertIn("XeGTAO %s: full-resolution direct uint output", source)
 
 

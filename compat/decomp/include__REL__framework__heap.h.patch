@@ -1,0 +1,34 @@
+--- a/include/REL/framework/heap.h
++++ b/include/REL/framework/heap.h
+@@ -3,0 +4,3 @@
++
++#include <cstddef>
++#include <cstdint>
+@@ -10 +13 @@
+-    long size; /* Negative while allocated; positive while available. */
++    std::ptrdiff_t size; /* Negative while allocated; positive while available. */
+@@ -11,0 +15,3 @@
++
++/* Retail pads its 16-byte node to the heap's 32-byte payload alignment. */
++static const std::size_t heapBlockHeaderBytes = (sizeof(HeapNode) + 31) & ~std::size_t(31);
+@@ -17 +23 @@
+-    unsigned long count;
++    std::size_t count;
+@@ -20 +26 @@
+-    MemoryManager *initialize(unsigned long byteCount);
++    MemoryManager *initialize(std::size_t byteCount);
+@@ -22 +28 @@
+-    void initializeBlocks(void *memory, unsigned long byteCount);
++    void initializeBlocks(void *memory, std::size_t byteCount);
+@@ -24 +30 @@
+-    void *allocate(unsigned long byteCount);
++    void *allocate(std::size_t byteCount);
+@@ -28 +34 @@
+-    void *allocateBlock(HeapNode *node, unsigned long byteCount);
++    void *allocateBlock(HeapNode *node, std::size_t byteCount);
+@@ -30 +36 @@
+-    HeapNode *findFreeBlock(unsigned long byteCount);
++    HeapNode *findFreeBlock(std::size_t byteCount);
+@@ -38,0 +45,2 @@
++/* Called only after the module's objects, containers and threads are destroyed. */
++void releaseHeapMemory();

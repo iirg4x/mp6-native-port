@@ -1,0 +1,4 @@
+--- a/include/REL/m610DLL/camera_transition.h
++++ b/include/REL/m610DLL/camera_transition.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

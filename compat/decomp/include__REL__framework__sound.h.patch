@@ -1,0 +1,13 @@
+--- a/include/REL/framework/sound.h
++++ b/include/REL/framework/sound.h
+@@ -5,3 +4,0 @@
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+@@ -12 +9 @@
+-typedef struct Hu3DCamera_s Hu3DCamera_s;
++#include "game/hu3d.h"
+@@ -44,3 +40,0 @@
+-#ifdef __cplusplus
+-}
+-#endif

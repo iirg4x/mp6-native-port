@@ -1,0 +1,14 @@
+--- a/src/REL/m677DLL/icon.cpp
++++ b/src/REL/m677DLL/icon.cpp
+@@ -16 +16 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
+@@ -24,4 +24,4 @@
+-    {cmToWorld(-400.0f), cmToWorld(200.0f), cmToWorld(350.0f)},
+-    {cmToWorld(-135.0f), cmToWorld(200.0f), cmToWorld(350.0f)},
+-    {cmToWorld(135.0f), cmToWorld(200.0f), cmToWorld(350.0f)},
+-    {cmToWorld(400.0f), cmToWorld(200.0f), cmToWorld(350.0f)}
++    {-400.0f, 200.0f, 350.0f},
++    {-135.0f, 200.0f, 350.0f},
++    {135.0f, 200.0f, 350.0f},
++    {400.0f, 200.0f, 350.0f}

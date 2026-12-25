@@ -68,15 +68,17 @@ int16_t mp6_widescreen_sprite_band(int16_t group, int nativeCount, int tileMembe
 }
 
 #define SCROLL_FIELDS 2
-#define SCROLL_REPEATS 2
-/* Companions draw only where a margin shows them; 21:9 needs about 90 for
- * resultDll's 80-unit cells, out of a 400-sprite pool. */
-#define SCROLL_POOL 128
+/* One continuous grid of companions over the whole wide view: 21:9 needs
+ * 16 x 8 for resultDll's 80-unit cells, out of a 400-sprite pool. */
+#define SCROLL_POOL 160
 
 typedef struct {
     const int32_t *ids;
-    int count;
-    float span;
+    float cell;
+    float period[2];
+    float last[2];  /* reference tile's previous native position */
+    float phase[2]; /* its unwrapped position, reduced per grid span */
+    HUSPR_GROUPID sourceGroup;
     HUSPR_GROUPID group;
 } ScrollField;
 
@@ -89,33 +91,101 @@ static ScrollField *scroll_find(const int32_t *espIds)
     return NULL;
 }
 
-/* esprite slots are members of one group with member index == slot. */
-static HUSPRID scroll_native(const ScrollField *field, int index)
+/* esprite slots are members of one group with member index == slot.
+ * ids[0] is the reference tile: every native tile moves with it. */
+static HUSPRID scroll_native(const ScrollField *field)
 {
-    HUSPR_GROUP *esp = &HuSprGrpData[espGrpIDGet()];
-    int32_t slot = field->ids[index];
+    if (!HuSprData || (unsigned)field->sourceGroup >= HUSPR_GROUP_MAX ||
+        field->sourceGroup != espGrpIDGet()) return HUSPR_NONE;
+    HUSPR_GROUP *esp = &HuSprGrpData[field->sourceGroup];
+    int32_t slot = field->ids[0];
     if (slot < 0 || slot >= esp->sprNum || !esp->sprId) return HUSPR_NONE;
     return esp->sprId[slot];
 }
 
-/* Horizontal reach of the sprite's current pattern from its position. */
-static float scroll_reach(const HUSPRITE *sprite)
+static HUSPR_GROUP *scroll_pool(const ScrollField *field)
+{
+    if ((unsigned)field->group >= HUSPR_GROUP_MAX) return NULL;
+    HUSPR_GROUP *pool = &HuSprGrpData[field->group];
+    return pool->sprNum == SCROLL_POOL && pool->sprId ? pool : NULL;
+}
+
+void mp6_widescreen_esp_scroll_invalidate(int16_t group)
+{
+    /* A save or overlay change can tear down either group first. A new
+     * allocation may have the exact same ID and size as the retired one. */
+    for (int i = 0; i < SCROLL_FIELDS; ++i) {
+        ScrollField *field = &scrollFields[i];
+        if (!field->ids) continue;
+        if (group == HUSPR_GROUP_NONE || field->group == group)
+            memset(field, 0, sizeof(*field));
+        else if (field->sourceGroup == group)
+            mp6_widescreen_esp_scroll_forget(field->ids);
+    }
+}
+
+/* Reach of the sprite's current pattern from its position on one axis. */
+static float scroll_reach(const HUSPRITE *sprite, int axis)
 {
     const ANIMDATA *anim = sprite->data;
     if (!anim || !anim->pat || anim->patNum < 1) return 0;
     const ANIMPAT *pat = &anim->pat[0];
-    return fmaxf(pat->centerX, pat->sizeX - pat->centerX) * fabsf(sprite->scale.x);
+    float center = axis ? pat->centerY : pat->centerX;
+    float size = axis ? pat->sizeY : pat->sizeX;
+    return fmaxf(center, size - center) * fabsf(axis ? sprite->scale.y : sprite->scale.x);
 }
 
-void mp6_widescreen_esp_scroll_begin(const int32_t *espIds, int count, float span)
+/* The native field wraps after `period` (697 x 601 for 80-unit cells), which
+ * is not a whole number of cells: each wrap leaves a phase seam that travels
+ * across the screen, and copies of that span carry it into the margins.
+ * Instead the companions form their own grid at the reference tile's
+ * unwrapped phase and are drawn over the native field. Each companion keeps
+ * one grid identity and jumps a whole grid span only while it is fully
+ * outside the wide view, and the companion count never changes while the
+ * view does not, so unlocked-FPS blending always pairs a companion with
+ * itself. (Swapping identities or toggling visibility used to blend
+ * companions between different tiles, opening 1-pixel black gaps.) */
+static void scroll_axis(ScrollField *field, int axis, float now, float lo, float hi,
+                        float reach, int *count, float *start, float *span)
 {
-    /* A field left behind by an overlay that never reached its teardown no
-     * longer owns its group: drop it without killing anything. */
-    ScrollField *field = scroll_find(espIds);
+    float delta = now - field->last[axis];
+    if (delta < -0.5f * field->period[axis]) delta += field->period[axis];
+    else if (delta > 0.5f * field->period[axis]) delta -= field->period[axis];
+    field->last[axis] = now;
+    /* A whole-cell window that starts and ends past the view by reach + 1. */
+    *start = floorf((lo - reach - 1) / field->cell) * field->cell;
+    *count = (int)ceilf((hi + reach + 1 - *start) / field->cell);
+    *span = *count * field->cell;
+    field->phase[axis] = fmodf(field->phase[axis] + delta, *span);
+    if (field->phase[axis] < 0) field->phase[axis] += *span;
+}
+
+/* Grid position k: integral inputs stay exact, so neighbours share edges. */
+static float scroll_slot(float phase, float start, float span, float cell, int k)
+{
+    float p = phase + cell * k;
+    return p - span * floorf((p - start) / span);
+}
+
+void mp6_widescreen_esp_scroll_begin(const int32_t *espIds, float cell,
+                                     float periodX, float periodY)
+{
+    if (!espIds || !isfinite(cell) || cell <= 0 || !isfinite(periodX) ||
+        periodX < cell || !isfinite(periodY) || periodY < cell) return;
+    mp6_widescreen_esp_scroll_forget(espIds);
+    ScrollField *field = NULL;
     for (int i = 0; !field && i < SCROLL_FIELDS; ++i)
         if (!scrollFields[i].ids) field = &scrollFields[i];
-    if (!field || count < 1 || !isfinite(span) || span <= 0) return;
-    *field = (ScrollField){espIds, count, span, HUSPR_GROUP_NONE};
+    if (!field) return;
+    *field = (ScrollField){espIds, cell, {periodX, periodY}, {0, 0}, {0, 0},
+                           espGrpIDGet(), HUSPR_GROUP_NONE};
+    HUSPRID source = scroll_native(field);
+    if (source <= 0 || source >= HUSPR_MAX || !HuSprData[source].data) {
+        field->ids = NULL;
+        return;
+    }
+    field->last[0] = field->phase[0] = HuSprData[source].pos.x;
+    field->last[1] = field->phase[1] = HuSprData[source].pos.y;
     mp6_widescreen_esp_scroll_update(espIds);
 }
 
@@ -126,7 +196,20 @@ void mp6_widescreen_esp_scroll_update(const int32_t *espIds)
     int used = 0;
     if (!field) return;
     if (!isfinite(margin) || margin < 0) margin = 0;
-    if (margin <= 0 && field->group == HUSPR_GROUP_NONE) return;
+    HUSPRID source = scroll_native(field);
+    const HUSPRITE *native = source > 0 && source < HUSPR_MAX ? &HuSprData[source] : NULL;
+    if (native && (!native->data || native->bg || native->data3D || native->hook3D ||
+                   (native->attr & (HUSPR_ATTR_FUNC | HUSPR_ATTR_3D)))) native = NULL;
+    int columns = 0, rows = 0;
+    float startX = 0, startY = 0, spanX = 0, spanY = 0;
+    if (native) {
+        /* Track the phase even without margins, so a live widen is in step. */
+        scroll_axis(field, 0, native->pos.x, -margin, HU_DISP_WIDTH + margin,
+                    scroll_reach(native, 0), &columns, &startX, &spanX);
+        scroll_axis(field, 1, native->pos.y, 0, HU_DISP_HEIGHT,
+                    scroll_reach(native, 1), &rows, &startY, &spanY);
+    }
+    if ((!native || margin <= 0) && field->group == HUSPR_GROUP_NONE) return;
     if (field->group == HUSPR_GROUP_NONE) {
         field->group = HuSprGrpCreate(SCROLL_POOL);
         if (field->group == HUSPR_GROUP_NONE) {
@@ -134,41 +217,53 @@ void mp6_widescreen_esp_scroll_update(const int32_t *espIds)
             return;
         }
     }
-    HUSPR_GROUP *group = &HuSprGrpData[field->group];
-    for (int i = 0; margin > 0 && i < field->count; ++i) {
-        HUSPRID source = scroll_native(field, i);
-        if (source <= 0 || source >= HUSPR_MAX) continue;
-        const HUSPRITE *native = &HuSprData[source];
-        if (!native->data || native->bg || native->data3D || native->hook3D ||
-            (native->attr & (HUSPR_ATTR_FUNC | HUSPR_ATTR_3D))) continue;
-        float reach = scroll_reach(native);
-        for (int copy = 0; copy < 2 * SCROLL_REPEATS && used < SCROLL_POOL; ++copy) {
-            float x = native->pos.x + ((copy & 1) ? 1.0f : -1.0f) * (copy / 2 + 1) * field->span;
-            if (x + reach <= -margin || x - reach >= HU_DISP_WIDTH + margin) continue;
-            HUSPRID sprite = group->sprId[used];
-            if (sprite == HUSPR_NONE) {
-                /* Each companion holds its own reference to the shared
-                 * animation, so teardown order against the field is free. */
-                sprite = HuSprCreate(native->data, native->prio, native->bank);
-                if (sprite == HUSPR_NONE) break;
-                HuSprGrpMemberSet(field->group, (s16)used, sprite);
+    HUSPR_GROUP *group = scroll_pool(field);
+    if (!group || !HuSprData) {
+        field->ids = NULL;
+        return;
+    }
+    if (native && margin > 0 && columns > 0 && rows > 0 &&
+        columns <= SCROLL_POOL / rows) {
+        for (int row = 0; row < rows; ++row) {
+            float y = scroll_slot(field->phase[1], startY, spanY, field->cell, row);
+            for (int column = 0; column < columns; ++column, ++used) {
+                HUSPRID sprite = group->sprId[used];
+                if (sprite == HUSPR_NONE) {
+                    /* Each companion holds its own reference to the shared
+                     * animation, so teardown order against the field is free. */
+                    sprite = HuSprCreate(native->data, native->prio, native->bank);
+                    if (sprite == HUSPR_NONE) {
+                        /* Keep the native grid intact if the pool runs out. */
+                        mp6_widescreen_esp_scroll_forget(espIds);
+                        return;
+                    }
+                    HuSprGrpMemberSet(field->group, (s16)used, sprite);
+                }
+                if (sprite <= 0 || sprite >= HUSPR_MAX || !HuSprData[sprite].data) continue;
+                ANIMDATA *data = HuSprData[sprite].data;
+                HuSprData[sprite] = *native;
+                HuSprData[sprite].data = data;
+                HuSprData[sprite].groupMtx = NULL;
+                /* Just above the native tiles, below anything drawn on them. */
+                HuSprData[sprite].prio = native->prio - 1;
+                HuSprData[sprite].pos.x =
+                    scroll_slot(field->phase[0], startX, spanX, field->cell, column);
+                HuSprData[sprite].pos.y = y;
             }
-            ANIMDATA *data = HuSprData[sprite].data;
-            HuSprData[sprite] = *native;
-            HuSprData[sprite].data = data;
-            HuSprData[sprite].groupMtx = NULL;
-            HuSprData[sprite].pos.x = x;
-            ++used;
         }
     }
-    for (int k = used; k < SCROLL_POOL; ++k)
-        if (group->sprId[k] != HUSPR_NONE) HuSprData[group->sprId[k]].attr |= HUSPR_ATTR_DISPOFF;
+    for (int k = used; k < SCROLL_POOL; ++k) {
+        HUSPRID sprite = group->sprId[k];
+        if (sprite > 0 && sprite < HUSPR_MAX && HuSprData[sprite].data)
+            HuSprData[sprite].attr |= HUSPR_ATTR_DISPOFF;
+    }
 }
 
 void mp6_widescreen_esp_scroll_forget(const int32_t *espIds)
 {
     ScrollField *field = scroll_find(espIds);
     if (!field) return;
-    if (field->group != HUSPR_GROUP_NONE) HuSprGrpKill(field->group);
+    HUSPR_GROUPID group = scroll_pool(field) ? field->group : HUSPR_GROUP_NONE;
     memset(field, 0, sizeof(*field));
+    if (group != HUSPR_GROUP_NONE) HuSprGrpKill(group);
 }

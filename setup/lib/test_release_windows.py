@@ -7,35 +7,59 @@ import unittest
 from unittest import mock
 
 from setup.lib import step_aurora
-from tools import apply_patches
+from tools import build
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class WindowsReleaseTests(unittest.TestCase):
-    def test_live_aa_patch_stays_outside_functions_after_full_patch_queue(self):
+    def test_portable_player_uses_only_launcher_content_paths(self):
+        flags = ['-O2', '-DMP6_DVD_FILES_ROOT="C:/build/disc/files"',
+                 '-DMP6_DVD_FST_PATH="C:/build/disc/sys/fst.bin"', '-DMP6_DVD_ROOT_EXPLICIT=1']
+        portable = build.windows_portable_flags(flags)
+        self.assertEqual([f for f in portable if f.startswith('-DMP6_DVD_')], [
+            '-DMP6_DVD_FILES_ROOT="content/GP6E01/files"',
+            '-DMP6_DVD_FST_PATH="content/GP6E01/sys/fst.bin"',
+            '-DMP6_DVD_ROOT_EXPLICIT=0',
+        ])
+        self.assertIn('-DMP6_PORTABLE_PLAYER=1', portable)
+        self.assertIn('-O2', portable)
+        self.assertIn('-DMP6_DVD_ROOT_EXPLICIT=1', flags)
+        for path in (build.NATIVE_ROOT, build.DECOMP, build.PATCHED_SRC_DIR):
+            self.assertIn(f'-fmacro-prefix-map={path}=.', portable)
+        with self.assertRaises(ValueError):
+            build.configure_windows('debug', portable=True)
+        self.assertEqual(build.windows_portable_link_items(
+            ['-ldbghelp', 'tracy-build/libTracyClient.a', '-lpsapi', 'librmlui.a']),
+            ['-lpsapi', 'librmlui.a'])
+
+    def test_player_links_exclude_profilers_and_ui_debugger(self):
+        inputs = ['libaurora.a', 'tracy-build/libTracyClient.a',
+                  'lib/librmlui_debugger.a', 'lib/librmlui.a', '-lz']
+        self.assertEqual(build.player_link_items(inputs),
+                         ['libaurora.a', 'lib/librmlui.a', '-lz'])
+
+    def test_portable_profile_isolates_objects_and_rewrites_both_compiler_profiles(self):
+        portable = self.profile('release', portable=True)
+        self.assertEqual(pathlib.Path(portable['objects']), ROOT / 'build' / 'obj-release-portable')
+        for group in ('common', 'aurora'):
+            self.assertIn('-DMP6_PORTABLE_PLAYER=1', portable[group])
+            self.assertIn('-DMP6_DVD_ROOT_EXPLICIT=0', portable[group])
+            self.assertIn('-DMP6_DVD_FILES_ROOT="content/GP6E01/files"', portable[group])
+            self.assertIn('-DAURORA_PLAYER_BUILD=1', portable[group])
+
+    def test_live_aa_hook_stays_outside_the_vendored_webgpu_namespace(self):
         dependency = pathlib.Path(step_aurora.common.AURORA_DIR)
-        if not (dependency / '.git').exists():
-            self.skipTest('requires the pinned Aurora source checkout')
-        path = 'lib/webgpu/gpu.cpp'
-        source = subprocess.check_output(
-            ['git', '-C', str(dependency), 'show',
-             f'{step_aurora.read_aurora_pin()}:{path}'], text=True)
-        for group in ('base', 'windows'):
-            for patch in sorted((ROOT / 'compat/aurora' / group).glob('*.patch')):
-                for section in step_aurora.split_patch_sections(patch.read_text()):
-                    if (section['new'] or section['old']) == path:
-                        source = apply_patches.apply_unified_diff(
-                            source, section['body'], label=str(patch))
+        source = (dependency / 'lib/webgpu/gpu.cpp').read_text(encoding='utf-8')
         hook = 'extern "C" void mp6_aurora_set_aa('
         self.assertEqual(source.count(hook), 1)
         self.assertGreater(source.index(hook),
                            source.index('} // namespace aurora::webgpu'))
 
-    def profile(self, name):
+    def profile(self, name, *, portable=False):
         script = (
             'import json; from tools import build as b; '
-            f'b.configure_windows({name!r}); '
+            f'b.configure_windows({name!r}, portable={portable!r}); '
             'print(json.dumps(dict(configuration=b.WINDOWS_CONFIGURATION, '
             'objects=b.OBJ_DIR, common=b.COMMON_FLAGS, aurora=b.AURORA_FLAGS, '
             'tree=b.AURORA_BUILD_RMLUI, libs=b._resolve_aurora_link_items(), '
@@ -65,6 +89,27 @@ class WindowsReleaseTests(unittest.TestCase):
         for old_name in ('libpng16d.', 'libfmtd.a', 'libfreetyped.a'):
             self.assertNotIn(old_name, repr(release['libs']) + repr(release['dlls']))
         self.assertNotIn('-O2', debug['common'])
+
+    def test_headless_hsfdraw_uses_a_separate_windows_object(self):
+        source = "src/game/hsfdraw.c"
+        with mock.patch.multiple(
+            build,
+            game_sources=lambda: [(source, [])],
+            board_sources=list,
+            native_rel_sources=list,
+            resolve_source=lambda path: path,
+            verify_host_section_sources=lambda: None,
+        ):
+            def hsfdraw(headless, android=False):
+                return next(unit for unit in build.collect_units(headless, android=android)
+                            if unit[0] == source)
+
+            graphical = (source, [], "game_hsfdraw.o", "common")
+            headless = (source, ["-DMP6_HEADLESS_BUILD"], "game_hsfdraw_headless.o", "common")
+            self.assertEqual(hsfdraw(False), graphical)
+            self.assertEqual(hsfdraw(True), headless)
+            self.assertEqual(hsfdraw(False), graphical)
+            self.assertEqual(hsfdraw(True, android=True), graphical)
 
     def test_debug_stamp_cannot_authorize_release_link(self):
         build = mock.Mock(AURORA_ARTIFACT_STAMP='local-stamp.json', WINDOWS_CONFIGURATION='release')

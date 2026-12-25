@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def patched_masu():
     original = (Path(build.DECOMP) / 'src/board/masu.c').read_text(encoding='utf-8')
-    patch = (ROOT / 'compat/decomp/src/board/masu.c.patch').read_text(encoding='utf-8')
+    patch = (ROOT / 'compat/decomp/src__board__masu.c.patch').read_text(encoding='utf-8')
     return apply_patches.apply_unified_diff(original, patch)
 
 
@@ -98,6 +98,21 @@ int main(void) {
         self.assertEqual(len(loops), 2)
         for loop in loops:
             self.assertLess(loop.index('if (!mp6StableSpaceDraw'), loop.index('GXLoadPosMtxImm'))
+
+    def test_preserves_flat_texture_color_and_capsule_overlay(self):
+        source = ' '.join(patched_masu().split())
+        begin = source.index('mp6_ao_decals(Hu3DCameraNo, FALSE);')
+        end = source.index('mp6_ao_decals(Hu3DCameraNo, TRUE);')
+        draw = source[begin:end]
+        self.assertIn('GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL,', draw)
+        self.assertNotIn('GX_VA_NRM', draw)
+        self.assertIn('GXSetNumTevStages(1);', draw)
+        self.assertIn('GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);', draw)
+        self.assertIn('GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_TEXA);', draw)
+        self.assertIn('GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA,', draw)
+        overlay = source[end:source.index('GXCallDisplayList(masuDisplayListKao,', end)]
+        self.assertIn('GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);', overlay)
+        self.assertIn('GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_A1, GX_CA_ZERO);', overlay)
 
 
 if __name__ == '__main__':

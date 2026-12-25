@@ -1,0 +1,59 @@
+--- a/include/REL/framework/octtree_man.h
++++ b/include/REL/framework/octtree_man.h
+@@ -11 +11 @@
+-#include "dolphin/mtx.h"
++#include "game/hu3d.h"
+@@ -13,2 +12,0 @@
+-
+-void operator delete(void *);
+@@ -18,2 +16,2 @@
+-    unsigned long triangleOffset; // First entry in the leaf's triangle-index range.
+-    unsigned long triangleCount; // Number of entries in that range.
++    u32 triangleOffset; // First entry in the leaf's triangle-index range.
++    u32 triangleCount; // Number of entries in that range.
+@@ -30 +27,0 @@
+-struct Hu3DModel_s;
+@@ -32 +28,0 @@
+-void initializeOctreeNodes(OctreeDebugNode *, int);
+@@ -35,0 +32,3 @@
++template <class T>
++using ModelCollisionTable = std::unique_ptr<T[], decltype(&fn_80009740)>;
++
+@@ -37,9 +36,9 @@
+-    std::auto_ptr<Archive> archive; // Archive owning the geometry tables below.
+-    OctreeDebugNode *nodes; // Node table; its first entry is the root for point lookup.
+-    OctreeTriangle *triangles; // Triangle records indexing the vertex table.
+-    long triangleCount; // Number of triangle records in the archive.
+-    Vector3 *vertices; // Positions shared by the archived triangles.
+-    long vertexCount; // Number of positions in the vertex table.
+-    unsigned short *triangleIndices; // Leaf ranges index the triangle table through this array.
+-    std::auto_ptr<OwnedModel> renderer; // Null until enableDebug creates its drawing hook model.
+-    std::auto_ptr<OctreeNodeSet> selected; // Leaves queued for the next debug draw, or null before
++    MP6_REL_ALLOCATORS
++    OctreeDebugNode *nodes = nullptr; // Node table; its first entry is the root for point lookup.
++    OctreeTriangle *triangles = nullptr; // Triangle records indexing the vertex table.
++    u32 triangleCount = 0; // Number of triangle records in the archive.
++    Vector3 *vertices = nullptr; // Positions shared by the archived triangles.
++    u32 vertexCount = 0; // Number of positions in the vertex table.
++    unsigned short *triangleIndices = nullptr; // Leaf ranges index the triangle table through this array.
++    std::unique_ptr<OwnedModel> renderer; // Null until enableDebug creates its drawing hook model.
++    std::unique_ptr<OctreeNodeSet> selected; // Leaves queued for the next debug draw, or null before
+@@ -62,4 +60,0 @@
+-    // Initializes the given number of nodes in the node array.
+-    void initializeNodes(long count) { initializeOctreeNodes(nodes, count); }
+-    // Returns the archive that owns the octree data.
+-    Archive *getArchive() const { return archive.get(); }
+@@ -69 +64 @@
+-    static void render(Hu3DModel_s *, Mtx *);
++    static void render(::Hu3DModel_s *, Mtx *);
+@@ -70,0 +66,6 @@
++
++private:
++    ModelCollisionTable<OctreeDebugNode> nodeStorage{nullptr, fn_80009740};
++    ModelCollisionTable<OctreeTriangle> triangleStorage{nullptr, fn_80009740};
++    ModelCollisionTable<Vector3> vertexStorage{nullptr, fn_80009740};
++    ModelCollisionTable<u16> indexStorage{nullptr, fn_80009740};
+@@ -90,3 +90,0 @@
+-// Destroys the octree; its owned members release their data.
+-inline Octree::~Octree() {}
+-

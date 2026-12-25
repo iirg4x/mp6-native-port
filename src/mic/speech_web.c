@@ -9,6 +9,7 @@
  * the browser ends it on its own. EM_JS bodies avoid `//` (the macro strips
  * it as a comment). */
 
+#include "mp6_build.h"
 #include "mp6_mic.h"
 
 #ifdef __EMSCRIPTEN__
@@ -135,8 +136,6 @@ int mp6_mic_backend_available(void)
     static int cached = -1;
     if (cached < 0) {
         cached = mp6_web_speech_available();
-        printf("[MIC] browser speech recognition: %s\n", cached ? "available" : "not available");
-        fflush(stdout);
     }
     return cached;
 }

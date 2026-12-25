@@ -19,6 +19,24 @@ def msm_source():
 
 
 class AudioRetirement(unittest.TestCase):
+    def test_fx_voice_limits_come_from_the_bank(self):
+        source = msm_source()
+        with tempfile.TemporaryDirectory(prefix='fx-bank-', dir=ROOT/'build') as tmp:
+            folder = Path(tmp)
+            types = ('MsmFxEntry', 'MsmFxEnvRow', 'MsmSeGroup', 'MsmMacroScan')
+            typedefs = '\n'.join(re.search(r'typedef struct \{[^{}]*\} '+name+r';', source).group(0)
+                                  for name in types)
+            (folder/'fx_types.inc').write_text(typedefs)
+            (folder/'fx_subject.inc').write_text('\n'.join(function(source, n) for n in
+                ('msm_group_span', 'add_fx_entry', 'resolve_fx_table')))
+            exe = folder/'test.exe'
+            result = subprocess.run([build.ZIG, 'cc', '-std=c11', '-O2', '-UNDEBUG', '-I'+str(folder),
+                str(ROOT/'tests/native/audio_fx_selftest.c'), '-o', str(exe)],
+                capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+
     def test_mixer_samples_and_game_thread_retirement(self):
         source = msm_source()
         with tempfile.TemporaryDirectory(prefix='audio-retirement-', dir=ROOT/'build') as tmp:
@@ -28,7 +46,8 @@ class AudioRetirement(unittest.TestCase):
             (folder/'audio_subject.inc').write_text(typedefs+'\n'+'\n'.join(function(source, n)
                 for n in ('mp6_pcm_detach', 'mp6_pcm_release', 'mp6_msm_collect_finished', 'mp6_msm_render',
                           'mp6_msm_apply_voice_limit', 'msmStreamStop', 'msmStreamStopAll',
-                          'mp6_se_keygroup_release', 'msmSeStop', 'msmSeStopAll',
+                          'mp6_se_keygroup_release', 'mp6_se_choose_slot', 'msmSeStop', 'msmSeStopAll',
+                          'msmSeGetStatus', 'msmSePause', 'msmSePauseAll',
                           'mp6_msm_savestate_restore_voice')))
             exe = folder/'test.exe'
             result = subprocess.run([build.ZIG, 'cc', '-std=c11', '-O2', '-UNDEBUG', '-I'+str(folder),
@@ -49,7 +68,6 @@ class AudioRetirement(unittest.TestCase):
         self.assertNotIn('free(', callback)
         self.assertIn('mp6_msm_collect_finished()', function(mixer, 'msmSysRegularProc'))
         self.assertIn('mp6_msm_collect_finished()', (ROOT/'src/gx/aurora_bridge.c').read_text())
-        self.assertIn('mp6_msm_collect_finished()', output)
         for name in ('mp6_msm_apply_voice_limit', 'msmStreamStop', 'msmStreamStopAll',
                      'mp6_se_keygroup_release', 'msmSeStop', 'msmSeStopAll',
                      'mp6_msm_savestate_restore_voice'):

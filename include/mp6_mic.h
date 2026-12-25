@@ -65,10 +65,6 @@ int mp6_mic_in_use(void);
  * engine's wanted backend state and polls the backend. */
 void mp6_mic_host_pump(void);
 
-/* Short user-facing status of the last backend problem ("" when none),
- * e.g. permission denied or no recognizer installed. */
-const char *mp6_mic_status_text(void);
-
 /* ---------------------------------------------------------------------
  * Backend seam (one implementation per platform; the engine links weak
  * "no recognizer" defaults, so headless and unsupported targets build).
@@ -112,7 +108,7 @@ void mp6_mic_post_result(const char *const *alternatives, const float *confidenc
 void mp6_mic_post_stopped(const char *reason);
 
 /* Backend -> engine: a permanent problem (permission denied, no
- * recognizer). Shown by mp6_mic_status_text. */
+ * recognizer). Logged; the mic then reports as failed. */
 void mp6_mic_post_error(const char *message);
 
 /* The shared matcher, exposed for the backends that want to pre-filter and

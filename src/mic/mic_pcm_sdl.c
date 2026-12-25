@@ -6,6 +6,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "mp6_build.h"
 #include "mp6_mic.h"
 
 #include <stdio.h>
@@ -24,8 +25,6 @@ int mp6_mic_pcm_open(void)
     spec.freq = 22050;
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
     if (g_stream == NULL) {
-        printf("[MIC] no recording device for the volume meter: %s\n", SDL_GetError());
-        fflush(stdout);
         return 0;
     }
     SDL_ResumeAudioStreamDevice(g_stream);

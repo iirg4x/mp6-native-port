@@ -626,3 +626,13 @@ window.content-link[open] { filter: none; }
     .content-link .modal-body { font-size: 16dp; line-height: 1.35; }
     .content-link button.modal-btn { min-height: 44dp; font-size: 18dp; padding: 8dp 16dp; }
 }
+/* A landscape phone may have only 320dp of height. Keep every choice
+ * reachable at once while preserving the full button targets. */
+@media (max-height: 400dp) {
+    window.content-link { max-height: 96vh; width: 94vw; }
+    .content-link .modal-dialog { padding: 12dp 18dp; gap: 9dp; }
+    .content-link .modal-title { font-size: 24dp; }
+    .content-link .modal-body { line-height: 1.25; }
+    .content-link .modal-actions { gap: 7dp; }
+    .content-link button.modal-btn { min-height: 48dp; }
+}

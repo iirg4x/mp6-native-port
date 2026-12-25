@@ -1,0 +1,29 @@
+--- a/src/REL/m652DLL/computer_control.cpp
++++ b/src/REL/m652DLL/computer_control.cpp
+@@ -0,0 +1,3 @@
++extern "C" {
++#include "REL/framework/assertion.h"
++}
+@@ -39 +42 @@
+-RouteStep lbl_1_data_0[2] = { { 0, 6, 9, cmToWorld(-1800.0f) }, { 1, 7, 11, cmToWorld(-4300.0f) } };
++RouteStep lbl_1_data_0[2] = { { 0, 6, 9, (-1800.0f) }, { 1, 7, 11, (-4300.0f) } };
+@@ -181 +184 @@
+-            std::vector<RouteStep>::iterator target = steps.begin();
++            RelVector<RouteStep>::iterator target = steps.begin();
+@@ -217 +220 @@
+-                std::vector<RouteStep>::iterator target = steps.begin();
++                RelVector<RouteStep>::iterator target = steps.begin();
+@@ -248 +251 @@
+-    HuVecF *fallbackTarget;
++    const HuVecF *fallbackTarget;
+@@ -253,3 +256,4 @@
+-    static HuVecF fallbackTargets[2] = {
+-        {cmToWorld(0.0f), cmToWorld(362.0f), cmToWorld(-2700.0f)},
+-        {cmToWorld(0.0f), cmToWorld(280.0f), cmToWorld(-5100.0f)}
++    /* Read-only: const keeps it out of the overlay's per-visit reset state. */
++    static const HuVecF fallbackTargets[2] = {
++        {0.0f, 362.0f, -2700.0f}, /* cmToWorld is the identity */
++        {0.0f, 280.0f, -5100.0f}
+@@ -260 +264 @@
+-    if ((double)RandomFloat((float)secondsToFrames(0.4)) <
++    if ((double)RandomFloat((float)(60 * 0.4)) <

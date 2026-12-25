@@ -241,6 +241,9 @@ MAX_FST_BYTES = 8 * 1024 * 1024
 MAX_FST_ENTRIES = 65_536
 MAX_WANTED_BYTES = 1536 * 1024 * 1024  # 1.5 GiB; real GP6E01 stays below this.
 BOOT_BIN_BYTES = 0x440
+# Last graphic end positions in include/mp6_disc_art.def, checked by test_disc_visuals.
+DISC_DOL_MIN_BYTES = 2322728
+DISC_BOOT_REL_MIN_BYTES = 70928
 DISC_MAX_BYTES = 1_459_978_240
 
 
@@ -266,12 +269,8 @@ def validate_boot_bytes(data):
 
 
 # ---------------------------------------------------------------------------
-# The wanted file set for the decomp's orig/GP6E01 tree. This is a full
-# "Extract Entire Disc" EXCEPT files/movie/ (336MB of FMVs; the port's own
-# on-device importer defers these for the same reason -- see
-# content_import.h's header comment -- neither the build nor the boot-to-
-# menu slice this tool verifies ever reads them; --include-movies opts back
-# in for full fidelity/cutscenes at the cost of a much longer extraction).
+# The decomp's orig/GP6E01 tree is the entire disc, movies included (the game
+# plays its THP previews).
 # ---------------------------------------------------------------------------
 
 def is_safe_rel(rel):
@@ -378,6 +377,8 @@ def validate_fst_bytes(data):
 
 
 def _runtime_wanted(rel):
+    if rel.endswith("/dummy") or "/CVS/" in rel:
+        return False
     return (rel in ("opening.bnr", "sound/MP6_SND.msm", "sound/MP6_Str.pdt")
             or rel == "data" or rel.startswith("data/")
             or rel == "mess" or rel.startswith("mess/")
@@ -426,9 +427,10 @@ def validate_extracted_root(root, require_build_files=False):
         dol = os.path.join(root, "sys", "main.dol")
         dll_entries = [(rel, size) for rel, size in manifest
                        if rel.startswith("dll/") and rel.lower().endswith(".rel")]
-        if not os.path.isfile(dol) or os.path.getsize(dol) <= 0 or not dll_entries:
+        if (not os.path.isfile(dol) or os.path.getsize(dol) < DISC_DOL_MIN_BYTES
+                or dict(dll_entries).get("dll/bootDll.rel", 0) < DISC_BOOT_REL_MIN_BYTES):
             raise common.SetupError(
-                f"incomplete build extraction under {root}: need sys/main.dol and files/dll/*.rel"
+                f"incomplete disc graphics under {root}: need sys/main.dol and files/dll/bootDll.rel"
             )
         for rel, expected_size in dll_entries:
             path = os.path.join(root, "files", *rel.split("/"))
@@ -437,12 +439,6 @@ def validate_extracted_root(root, require_build_files=False):
                     f"missing/truncated build REL from fst.bin: {path} (expected {expected_size} bytes)"
                 )
     return True
-
-
-def _skip_subtree(rel, include_movies):
-    if include_movies:
-        return False
-    return rel == "movie" or rel.startswith("movie/")
 
 
 def find_nod_dll(nod_dir):
@@ -464,7 +460,7 @@ def find_nod_dll(nod_dir):
     )
 
 
-def extract_disc_image(image_path, dest_root, nod_dll_path, include_movies=True, progress=None):
+def extract_disc_image(image_path, dest_root, nod_dll_path, progress=None):
     """Extracts a GC disc image (.iso/.gcm/.ciso/.rvz/.gcz/.wia/...) into
     dest_root (which will directly contain sys/ and files/). Raises NodError
     on any nod-level failure; raises common.SetupError with a friendly,
@@ -524,7 +520,6 @@ def extract_disc_image(image_path, dest_root, nod_dll_path, include_movies=True,
             root_end = int.from_bytes(fst_bytes[8:12], "big")
             walk_dirs = [(root_end, "")]  # stack of (end_index, prefix)
             wanted_files = []  # (index, size, rel)
-            skipped_dirs = []
             unsafe_skipped = []  # SECURITY: FST names that would escape dest_root
 
             def cb(index, kind, name, size):
@@ -539,9 +534,6 @@ def extract_disc_image(image_path, dest_root, nod_dll_path, include_movies=True,
                         # prune the whole subtree so no child is ever written.
                         unsafe_skipped.append(rel)
                         return size
-                    if _skip_subtree(rel, include_movies):
-                        skipped_dirs.append(rel)
-                        return size  # child-end index: skip the whole subtree
                     walk_dirs.append((size, rel))
                     return index + 1
                 if not is_safe_rel(rel):
@@ -590,7 +582,6 @@ def extract_disc_image(image_path, dest_root, nod_dll_path, include_movies=True,
                 "files": len(wanted_files) + len(sys_files) + 1,
                 "bytes": done_bytes,
                 "game_id": game_id.decode("ascii", "replace"),
-                "skipped_dirs": skipped_dirs,
             }
         finally:
             nod.free(part)
@@ -613,7 +604,7 @@ def find_folder_disc_root(picked):
     return None
 
 
-def extract_disc_folder(folder_path, dest_root, include_movies=True, progress=None):
+def extract_disc_folder(folder_path, dest_root, progress=None):
     import shutil
 
     root = find_folder_disc_root(folder_path)
@@ -635,9 +626,7 @@ def extract_disc_folder(folder_path, dest_root, include_movies=True, progress=No
     # an extra wanted-looking file not named by the disc manifest must not be
     # smuggled into a prepared GP6E01 tree.
     for rel, expected_size in manifest:
-        if _skip_subtree(rel, include_movies):
-            continue
-        src = os.path.join(files_root, *rel.split("/"))
+        src =os.path.join(files_root, *rel.split("/"))
         if not os.path.isfile(src) or os.path.getsize(src) != expected_size:
             raise common.SetupError(
                 f"missing/truncated file required by fst.bin: {src} (expected {expected_size} bytes)"

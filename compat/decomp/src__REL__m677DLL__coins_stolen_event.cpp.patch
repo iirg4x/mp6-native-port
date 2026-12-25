@@ -1,0 +1,19 @@
+--- a/src/REL/m677DLL/coins_stolen_event.cpp
++++ b/src/REL/m677DLL/coins_stolen_event.cpp
+@@ -36,5 +36,5 @@
+-    { cmToWorld(-400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(-135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(0.0f), 0.0f, cmToWorld(1200.0f) },
++    { -400.0f, 0.0f, 400.0f },
++    { -135.0f, 0.0f, 400.0f },
++    { 135.0f, 0.0f, 400.0f },
++    { 400.0f, 0.0f, 400.0f },
++    { 0.0f, 0.0f, 1200.0f },
+@@ -44 +44 @@
+-    cmToWorld(1500.0f), cmToWorld(1200.0f), cmToWorld(1200.0f), cmToWorld(1500.0f),
++    1500.0f, 1200.0f, 1200.0f, 1500.0f,
+@@ -280,2 +279,0 @@
+-    // The game initializes this function-local value once and never reads it.
+-    static int unknown = 0;

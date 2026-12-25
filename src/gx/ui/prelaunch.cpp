@@ -47,9 +47,12 @@ Prelaunch::Prelaunch() : Document(launcher_source()) {
     });
     mMenuButtons[1]->on_pressed([this]{
         mRestartSuppressed=false;
-        auto settings=std::make_unique<SettingsWindow>(true);
+        auto *settings=mSettings;
+        if (!settings || !visible()) return;
+        mReturningFromSettings=true;
         settings->turn_from_launcher(*mStorybook);
-        push(std::move(settings));
+        settings->show();
+        hide(false);
     });
     mMenuButtons[2]->on_pressed([this]{mQuitOnClose=true;hide(true);});
     listen(mStorybook,Rml::EventId::Mousedown,[this](Rml::Event& event){
@@ -62,7 +65,17 @@ Prelaunch::Prelaunch() : Document(launcher_source()) {
 void Prelaunch::show() {
     const bool returning=mHasShown;
     mCovered=mClosing=mPendingClose=false;mRoot->SetAttribute("open","");
-    refresh_content_state();mShownContentState=-99;
+    // Successful imports refresh the root themselves. Returning from a
+    // picture or sound change must not walk the disc again.
+    if(!mReturningFromSettings)refresh_content_state();
+    mReturningFromSettings=false;
+    mShownContentState=-99;
+    if(!mSettings){
+        auto settings=std::make_unique<SettingsWindow>(true);
+        settings->prepare_for_launcher();
+        mSettings=settings.get();
+        push_document(std::move(settings),false);
+    }
     mStoryStateDirty=true;
     Document::show();
     mStorybook->enter(cfg().menuMotion!=0&&!returning);mHasShown=true;
@@ -114,6 +127,10 @@ void Prelaunch::update() {
         mStorybook->set_state(std::move(state));
     }
     if(mClosing&&mStorybook->exit_finished()){
+        if(mSettings){
+            mSettings->hide(true);
+            mSettings=nullptr;
+        }
         Document::hide(true);
         if(mPlayOnClose)request_play();
         if(mQuitOnClose)request_quit();

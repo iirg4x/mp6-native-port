@@ -26,6 +26,7 @@
 import { readRange, iterateChunks, DEFAULT_CHUNK_SIZE } from "./byte-source.js";
 import { GAME_ID_LENGTH } from "./fst.js";
 import { validateGameId } from "./validate.js";
+import { VISUALS_PATH, VISUALS_SIZE, readVisuals } from "./disc-visuals.js";
 import { wantedFile } from "./wanted.js";
 
 const ROOT_CANDIDATES = ["", "GP6E01", "DATA"];
@@ -89,9 +90,20 @@ export async function openFolderSource(files) {
         const idCheck = validateGameId(id);
         if (!idCheck.ok) return { ok: false, error: idCheck.message };
     }
-    // No boot.bin: tolerated, matching content_import.cpp's comment -- the
-    // fst.bin + files/ shape already gives reasonable confidence, and every
-    // real file read downstream still honestly reports its own errors.
+    if (!bootFile || bootFile.size !== 0x440) {
+        return { ok: false, error: "Select an extracted disc with a complete sys/boot.bin." };
+    }
+    const file = (path) => byPath.get(discRootPrefix ? discRootPrefix + "/" + path : path);
+    const part = (source) => source && { source, offset: 0, size: source.size };
+    let visuals;
+    try {
+        const cache = file(VISUALS_PATH);
+        visuals = cache && cache.size === VISUALS_SIZE
+            ? await readRange(cache, 0, cache.size)
+            : await readVisuals(part(file("sys/main.dol")), part(file("files/dll/bootDll.rel")));
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
 
     const filesPrefix = discRootPrefix ? `${discRootPrefix}/files/` : "files/";
     const wantedFiles = [];
@@ -109,9 +121,9 @@ export async function openFolderSource(files) {
     }
 
     const fstBytes = new Uint8Array(await fstFile.arrayBuffer());
-    const bootBytes = bootFile ? new Uint8Array(await bootFile.arrayBuffer()) : null;
+    const bootBytes = new Uint8Array(await bootFile.arrayBuffer());
     const totalWantedBytes =
-        wantedFiles.reduce((sum, f) => sum + f.size, 0) + fstBytes.length + (bootBytes ? bootBytes.length : 0);
+        wantedFiles.reduce((sum, f) => sum + f.size, 0) + fstBytes.length + bootBytes.length + visuals.length;
 
     return {
         ok: true,
@@ -119,6 +131,7 @@ export async function openFolderSource(files) {
             kind: "folder",
             wantedFiles,
             totalWantedBytes,
+            visuals,
             bootBytes,
             fstBytes,
             /** Async-iterates one wanted file's bytes in bounded chunks. */

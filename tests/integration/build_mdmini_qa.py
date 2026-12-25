@@ -98,7 +98,6 @@ def instrument_floor(source):
 
 def main():
     os.environ.setdefault('MP6_DISC_ROOT', str(ROOT / 'build/disc-cache/orig/GP6E01'))
-    os.environ.setdefault('MP6_DECOMP_INC_DATA', str(ROOT / 'build/disc-cache/split/include'))
     sys.path.insert(0, str(ROOT / 'tools'))
     import build
     output = ROOT / 'build/mdmini-qa'

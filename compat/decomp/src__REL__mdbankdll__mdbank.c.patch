@@ -1,0 +1,39 @@
+--- a/src/REL/mdbankdll/mdbank.c
++++ b/src/REL/mdbankdll/mdbank.c
+@@ -16,0 +17,2 @@
++#include "mp6_window.h" /* native: mp6_window_insert_text */
++#include "mp6_rt_scene.h"
+@@ -763,0 +766,19 @@
++/* native: fn_1_1540 for inline text. The game passed the text's address as
++ * the message number (HuWinInsertMesSet's inline branch); a host pointer does
++ * not fit in s32, so the text goes in through mp6_window_insert_text. The one
++ * caller always passes the same buffer, so "this text is already set" is the
++ * same test the address comparison made on hardware. Message numbers are
++ * never negative, so the marker cannot match one. */
++#define MP6_MDBANK_INLINE_TEXT ((s32)0x80000000)
++static void mp6_mdbank_insert_text(s16 winNo, char *text, s16 insertMesNo)
++{
++    fn_1_F68(winNo);
++    if (lbl_1_data_938[1] != MP6_MDBANK_INLINE_TEXT) {
++        lbl_1_data_938[0] = -1;
++        lbl_1_data_938[1] = MP6_MDBANK_INLINE_TEXT;
++        HuWinAttrSet(lbl_1_bss_198C[lbl_1_data_932[0]], HUWIN_ATTR_ALIGN_CENTER);
++        HuWinHomeClear(lbl_1_bss_198C[lbl_1_data_932[0]]);
++        mp6_window_insert_text(lbl_1_bss_198C[lbl_1_data_932[0]], text, insertMesNo);
++    }
++}
++
+@@ -1438,0 +1460,4 @@
++        /* Only slots 0..19 are inside the bank. The rest animate
++         * the purchase price and must not shadow the hosts. */
++        if (i >= 20)
++            mp6_rt_scene_mark_ui(obj->mdlId[i], TRUE);
+@@ -1586,0 +1612 @@
++    return 0; /* native: no value on hardware (r3 left over); the one caller ignores it */
+@@ -2285,0 +2312,3 @@
++    /* The star behind the balance is UI. The separate stars
++     * scattered inside the bank use the same model file. */
++    mp6_rt_scene_mark_ui(obj->mdlId[5], TRUE);
+@@ -2846 +2875 @@
+-                fn_1_1540(3, (s32)text, 0);
++                mp6_mdbank_insert_text(3, text, 0); /* native: was fn_1_1540(3, (s32)text, 0) */

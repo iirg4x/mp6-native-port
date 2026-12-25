@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "game/hu3d.h"
+#include "mp6_build.h"
 #include "mp6_fi_model.h"
 
 /* Generations, contexts, and camera snapshots describe the running renderer,
@@ -48,6 +49,7 @@ _Static_assert(FI_DEFER_MAX < 0x4000, "deferred ranks overlap authored object id
 #define FI_HOOK_SLOT_BASE HU3D_MODEL_MAX
 
 static uint32_t s_generation[HU3D_MODEL_MAX];
+static uint64_t s_assetEpoch = 1;
 static int s_contextCamera = -1;
 static int s_contextModel = -1;
 static int s_contextHook = -1;
@@ -56,6 +58,7 @@ static uint16_t s_contextSub = FI_SUB_IMMEDIATE;
 static uint16_t s_contextOrdinal;
 static int s_objectHintPending;
 static int s_objectHintIndex = -1;
+static int s_objectHintModel = -1;
 
 /* Deferred-draw identity reserved at push time (see mp6_fi_model.h). */
 static int16_t s_deferModel[FI_DEFER_MAX];
@@ -79,16 +82,85 @@ void mp6_fi_model_identity_new(int model_id)
 {
     if (model_id < 0 || model_id >= HU3D_MODEL_MAX) return;
     s_generation[model_id] = next_generation(s_generation[model_id]);
+    ++s_assetEpoch;
 }
+
+uint32_t mp6_fi_model_generation(int model_id)
+{
+    return model_id >= 0 && model_id < HU3D_MODEL_MAX ? s_generation[model_id] : 0;
+}
+
+uint64_t mp6_fi_model_asset_epoch(void)
+{
+    return s_assetEpoch;
+}
+
+/* Skinned characters as the last sealed tick had them: the model's generation
+ * and one bit an object that is a mesh. Replays ask this, never Hu3DData,
+ * which the next tick may already be changing. */
+typedef struct {
+    uint32_t generation; /* 0: not a skinned character */
+    uint32_t objects;
+    uint8_t *mesh;
+    uint32_t meshCap;
+} FiSkinned;
+static FiSkinned s_skinned[HU3D_MODEL_MAX];
+
+static void skinned_snapshot(void)
+{
+    int model;
+    for (model = 0; model < HU3D_MODEL_MAX; ++model) {
+        FiSkinned *out = &s_skinned[model];
+        const HU3D_MODEL *owner = Hu3DData ? &Hu3DData[model] : NULL;
+        const HSF_DATA *hsf = owner ? owner->hsf : NULL;
+        uint32_t bytes, object;
+        out->generation = 0;
+        /* Timing callbacks designate animated characters; also require palette
+         * skinning. The rigid geometry and cull padding contract is untouched. */
+        if (!owner || !s_generation[model] || !owner->timingHook || (owner->attr & HU3D_ATTR_HOOKFUNC) ||
+            !hsf || !hsf->cenvNum || !hsf->object || hsf->objectNum <= 0) continue;
+        bytes = ((uint32_t)hsf->objectNum + 7u) / 8u;
+        if (bytes > out->meshCap) {
+            uint8_t *grown = (uint8_t *)realloc(out->mesh, bytes);
+            if (!grown) continue;
+            out->mesh = grown;
+            out->meshCap = bytes;
+        }
+        memset(out->mesh, 0, bytes);
+        for (object = 0; object < (uint32_t)hsf->objectNum; ++object)
+            if (hsf->object[object].type == HSF_OBJ_MESH) out->mesh[object / 8u] |= (uint8_t)(1u << (object % 8u));
+        out->objects = (uint32_t)hsf->objectNum;
+        out->generation = s_generation[model];
+    }
+}
+
+int mp6_fi_model_skinned_turn(int model, uint32_t generation, unsigned object)
+{
+    const FiSkinned *skinned;
+    if ((unsigned)model >= HU3D_MODEL_MAX || !generation) return 0;
+    skinned = &s_skinned[model];
+    return skinned->generation == generation && object < skinned->objects &&
+           (skinned->mesh[object / 8u] >> (object % 8u)) & 1u;
+}
+
+#define draw_tag_model(kind, model) ((void)0)
+#define draw_tag_hook(slot, fn) ((void)0)
+#define draw_tag_outside() ((void)0)
 
 void mp6_fi_capture_context_reset(void)
 {
+#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
+    /* Hu3DExec boundary: the 3D cameras are done and sprites follow. */
+    extern void mp6_rt_flush(void);
+    mp6_rt_flush();
+#endif
     s_objectHintPending = 0;
     s_contextCamera = -1;
     s_contextModel = -1;
     s_contextHook = -1;
     s_contextSub = FI_SUB_IMMEDIATE;
     s_contextOrdinal = 0;
+    draw_tag_outside();
 }
 
 void mp6_fi_capture_camera(int camera_id)
@@ -99,6 +171,7 @@ void mp6_fi_capture_camera(int camera_id)
     s_contextHook = -1;
     s_contextSub = FI_SUB_IMMEDIATE;
     s_contextOrdinal = 0;
+    draw_tag_outside();
 }
 
 void mp6_fi_capture_model_begin(int model_id)
@@ -115,6 +188,8 @@ void mp6_fi_capture_model_begin(int model_id)
     s_contextHook = -1;
     s_contextSub = FI_SUB_IMMEDIATE;
     s_contextOrdinal = 0;
+    if (s_contextModel >= 0) draw_tag_model(1, s_contextModel);
+    else draw_tag_outside();
 }
 
 void mp6_fi_capture_layer_hook_begin(int hook_slot, const void *hook_fn)
@@ -132,6 +207,7 @@ void mp6_fi_capture_layer_hook_begin(int hook_slot, const void *hook_fn)
      * changes generation, so the new hook cannot pair against the old one's
      * matrices. Forced nonzero so it never reads as "no generation". */
     s_contextHookGen = (uint32_t)((uintptr_t)hook_fn >> 4) | 1u;
+    draw_tag_hook(hook_slot, hook_fn);
 }
 
 int mp6_fi_object_index(int model_id, const void *object)
@@ -157,13 +233,21 @@ void mp6_fi_capture_object_matrix(int model_id, int object_index)
     const HSF_DATA *hsf = NULL;
     s_objectHintPending = 1;
     s_objectHintIndex = -1;
-    if (!Hu3DData || s_contextCamera < 0 || s_contextModel != model_id ||
+    /* The object's own model names it, not the open bracket: a model hooked
+     * onto another (Hu3DModelHookSet: a rider on a snowboard, an item in a
+     * hand) is drawn inside its parent's bracket, and keying it by the
+     * bracket left every one of its matrices unidentified -- on interpolated
+     * frames it moved with the camera only and trailed the parent it rides
+     * on. A bracket must still be open (draws outside one, the shadow and
+     * reflection passes, stay unidentified). */
+    if (!Hu3DData || s_contextCamera < 0 || s_contextModel < 0 ||
         model_id < 0 || model_id >= HU3D_MODEL_MAX ||
         (Hu3DData[model_id].attr & HU3D_ATTR_HOOKFUNC)) return;
     hsf = Hu3DData[model_id].hsf;
     if (!hsf || !hsf->object || object_index < 0 ||
         object_index >= hsf->objectNum || object_index >= 0x4000) return;
     s_objectHintIndex = object_index;
+    s_objectHintModel = model_id;
 }
 
 void mp6_fi_capture_auxiliary_begin(int model_id, int object_index)
@@ -174,6 +258,23 @@ void mp6_fi_capture_auxiliary_begin(int model_id, int object_index)
     else s_contextSub=(uint16_t)(0x8000u+(unsigned)object_index);
 }
 
+void mp6_fi_capture_material_begin(int model_id, int object_index)
+{
+    mp6_fi_capture_auxiliary_begin(model_id, object_index);
+    /* Keep the albedo copy in the authored object's interpolation group.
+     * Reserve the upper half of its auxiliary ordinals for this pass. */
+    s_contextOrdinal = 0x8000u;
+}
+
+void mp6_fi_capture_surface_begin(int model_id, int object_index)
+{
+    mp6_fi_capture_model_begin(model_id);
+    /* A third sub-key: the same mesh can have an AO coverage draw as well.
+     * 0xFFFF stays the immediate key. */
+    if (object_index<0 || object_index>=0x3FFF) s_contextModel=-1;
+    else s_contextSub=(uint16_t)(0xC000u+(unsigned)object_index);
+}
+
 void mp6_fi_capture_model_end(void)
 {
     s_objectHintPending = 0;
@@ -181,6 +282,7 @@ void mp6_fi_capture_model_end(void)
     s_contextHook = -1;
     s_contextSub = FI_SUB_IMMEDIATE;
     s_contextOrdinal = 0;
+    draw_tag_outside();
 }
 
 void mp6_fi_capture_defer_reset(void)
@@ -219,15 +321,22 @@ void mp6_fi_capture_defer_begin(int draw_obj_index)
         s_deferModel[draw_obj_index] < 0) {
         s_contextModel = -1;
         s_contextSub = FI_SUB_IMMEDIATE;
+        draw_tag_outside();
         return;
     }
     s_contextModel = s_deferModel[draw_obj_index];
     s_contextSub = s_deferSub[draw_obj_index];
+    draw_tag_model(3, s_contextModel);
 }
 
 int mp6_fi_capture_camera_id(void)
 {
     return s_contextCamera;
+}
+
+int mp6_fi_capture_root_model(void)
+{
+    return s_contextModel;
 }
 
 int mp6_fi_capture_context_next(int *camera_id, int *model_id,
@@ -241,7 +350,10 @@ int mp6_fi_capture_context_next(int *camera_id, int *model_id,
     s_objectHintPending = 0;
     if (objectHint && objectIndex < 0) return 0;
     if (s_contextCamera < 0) return 0;
-    if (s_contextModel >= 0) {
+    if (objectHint) {
+        slot = s_objectHintModel;
+        gen = s_generation[s_objectHintModel];
+    } else if (s_contextModel >= 0) {
         slot = s_contextModel;
         gen = s_generation[s_contextModel];
     } else if (s_contextHook >= 0) {
@@ -280,6 +392,7 @@ void mp6_fi_model_snapshot(void)
     }
     s_haveCamCur = 1;
     memset(s_camStable, 0, sizeof(s_camStable));
+    skinned_snapshot();
 }
 
 static float vec_delta_sq(const Vec *a, const Vec *b)
@@ -327,6 +440,48 @@ int mp6_fi_model_camera_stable(int camera_id)
     if (!s_camStable[camera_id])
         s_camStable[camera_id] = 1 + fi_camera_stable_uncached(camera_id);
     return s_camStable[camera_id] == 2;
+}
+
+/* PSMTXLookAt's view matrix (the one Hu3DCameraSet draws with). */
+static void fi_look_at(float m[3][4], const FiCamera *cam)
+{
+    float lx = cam->pos.x - cam->target.x, ly = cam->pos.y - cam->target.y, lz = cam->pos.z - cam->target.z;
+    float n = sqrtf(lx * lx + ly * ly + lz * lz), rx, ry, rz, ux, uy, uz;
+    lx /= n; ly /= n; lz /= n;
+    rx = cam->up.y * lz - cam->up.z * ly;
+    ry = cam->up.z * lx - cam->up.x * lz;
+    rz = cam->up.x * ly - cam->up.y * lx;
+    n = sqrtf(rx * rx + ry * ry + rz * rz);
+    rx /= n; ry /= n; rz /= n;
+    ux = ly * rz - lz * ry;
+    uy = lz * rx - lx * rz;
+    uz = lx * ry - ly * rx;
+    m[0][0] = rx; m[0][1] = ry; m[0][2] = rz;
+    m[0][3] = -(cam->pos.x * rx + cam->pos.y * ry + cam->pos.z * rz);
+    m[1][0] = ux; m[1][1] = uy; m[1][2] = uz;
+    m[1][3] = -(cam->pos.x * ux + cam->pos.y * uy + cam->pos.z * uz);
+    m[2][0] = lx; m[2][1] = ly; m[2][2] = lz;
+    m[2][3] = -(cam->pos.x * lx + cam->pos.y * ly + cam->pos.z * lz);
+}
+
+int mp6_fi_model_camera_views(int camera_id, float cur[3][4], float prev[3][4])
+{
+    if (!mp6_fi_model_camera_stable(camera_id)) return 0;
+    fi_look_at(cur, &s_camCur[camera_id]);
+    fi_look_at(prev, &s_camPrev[camera_id]);
+    return isfinite(cur[2][3]) && isfinite(prev[2][3]);
+}
+
+int mp6_fi_model_cull_camera_views(int camera, float current[3][4], float previous[3][4])
+{
+    if (!s_haveCamCur || (unsigned)camera >= HU3D_CAM_MAX || !s_camCur[camera].valid) return 0;
+    const HU3D_CAMERA *live = &Hu3DCamera[camera];
+    if (live->fov == -1.0f) return 0;
+    const FiCamera endpoint = {.valid = 1, .pos = live->pos, .target = live->target,
+                              .up = live->up, .fov = live->fov};
+    fi_look_at(current, &endpoint);
+    fi_look_at(previous, &s_camCur[camera]);
+    return isfinite(current[2][3]) && isfinite(previous[2][3]);
 }
 
 /* ---- CPU-deformed vertex buffers (include/mp6_fi_model.h) ---- */
@@ -410,6 +565,7 @@ void mp6_fi_deformed_reset(void)
 void mp6_fi_model_reset(void)
 {
     int i;
+    ++s_assetEpoch;
     s_haveCamPrev = 0;
     s_haveCamCur = 0;
     memset(s_camStable, 0, sizeof(s_camStable));
@@ -426,47 +582,4 @@ void mp6_fi_model_reset(void)
             }
         }
     }
-}
-
-static int animlog_enabled(void)
-{
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *env = getenv("MP6_FI_ANIMLOG");
-        enabled = (env && *env && *env != '0') ? 1 : 0;
-    }
-    return enabled;
-}
-
-static void fnv_f32(unsigned int *hash, float value)
-{
-    const unsigned char *p = (const unsigned char *)&value;
-    int i;
-    for (i = 0; i < 4; ++i) {
-        *hash ^= p[i];
-        *hash *= 16777619u;
-    }
-}
-
-void mp6_fi_model_animlog(long tick)
-{
-    unsigned int hash = 2166136261u;
-    int live = 0;
-    int i;
-    if (!animlog_enabled() || !Hu3DData) return;
-    for (i = 0; i < HU3D_MODEL_MAX; ++i) {
-        HU3D_MODEL *model = &Hu3DData[i];
-        if (!model->hsf) continue;
-        live++;
-        hash ^= model->tick; hash *= 16777619u;
-        fnv_f32(&hash, model->motWork.time);
-        fnv_f32(&hash, model->motOvlWork.time);
-        fnv_f32(&hash, model->motShiftWork.time);
-        fnv_f32(&hash, model->motShapeWork.time);
-        fnv_f32(&hash, model->pos.x); fnv_f32(&hash, model->pos.y); fnv_f32(&hash, model->pos.z);
-        fnv_f32(&hash, model->rot.x); fnv_f32(&hash, model->rot.y); fnv_f32(&hash, model->rot.z);
-        fnv_f32(&hash, model->scale.x); fnv_f32(&hash, model->scale.y); fnv_f32(&hash, model->scale.z);
-    }
-    fprintf(stderr, "[FI-ANIMLOG] tick=%ld live=%d digest=%08x\n", tick, live, hash);
-    fflush(stderr);
 }

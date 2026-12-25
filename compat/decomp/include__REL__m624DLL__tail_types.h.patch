@@ -1,0 +1,7 @@
+--- a/include/REL/m624DLL/tail_types.h
++++ b/include/REL/m624DLL/tail_types.h
+@@ -36,2 +36,2 @@
+-unsigned long fn_1_5E1C(HandleListObject *);
+-void *fn_1_5E24(unsigned long handle);
++u32 fn_1_5E1C(HandleListObject *);
++void *fn_1_5E24(u32 handle);

@@ -1,0 +1,19 @@
+--- a/src/REL/m603DLL/draw_node.cpp
++++ b/src/REL/m603DLL/draw_node.cpp
+@@ -28,4 +28,4 @@
+-Vec lbl_1_bss_D8[0x21];
+-Vec lbl_1_bss_264[0x21];
+-Vec lbl_1_bss_3F0[0x21];
+-ListRoot<DrawNode> lbl_1_bss_588;
++Vec lbl_1_bss_D8[0x21] = {};
++Vec lbl_1_bss_264[0x21] = {};
++Vec lbl_1_bss_3F0[0x21] = {};
++MP6_REL_OBJECT(ListRoot<DrawNode>, lbl_1_bss_588);
+@@ -579,0 +580 @@
++            GXEnd();
+@@ -590,0 +592 @@
++        GXEnd();
+@@ -620 +622,2 @@
+-}
++    GXEnd();
++}

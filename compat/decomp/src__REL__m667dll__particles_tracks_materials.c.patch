@@ -1,0 +1,24 @@
+--- a/src/REL/m667dll/particles_tracks_materials.c
++++ b/src/REL/m667dll/particles_tracks_materials.c
+@@ -0,0 +1 @@
++#include "game/audio.h"
+@@ -329,2 +330,2 @@
+-            parameters = HuMemDirectMallocNum(HEAP_HEAP, count * 56, 0x10000000);
+-            memset(parameters, 0, count * 56);
++            parameters = HuMemDirectMallocNum(HEAP_HEAP, count * sizeof(M667ParticleConfigView), 0x10000000);
++            memset(parameters, 0, count * sizeof(M667ParticleConfigView));
+@@ -476 +477,2 @@
+-    while (bytes > 0) {
++    stride = itemBytes + sizeof(M667PoolNode);
++    while (bytes >= stride) {
+@@ -483 +484,0 @@
+-        stride = itemBytes + sizeof(M667PoolNode);
+@@ -929 +930 @@
+-        material->color[0] = *savedColor * redScale;
++        material->color[0] = (u8)(s32)(*savedColor * redScale);
+@@ -931 +932 @@
+-        material->color[1] = *savedColor * greenScale;
++        material->color[1] = (u8)(s32)(*savedColor * greenScale);
+@@ -933 +934 @@
+-        material->color[2] = *savedColor * blueScale;
++        material->color[2] = (u8)(s32)(*savedColor * blueScale);

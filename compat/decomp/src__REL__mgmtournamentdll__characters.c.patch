@@ -1,0 +1,40 @@
+--- a/src/REL/mgmtournamentdll/characters.c
++++ b/src/REL/mgmtournamentdll/characters.c
+@@ -0,0 +1 @@
++#include "mp6_mgmtournament_native.h"
+@@ -32 +32,0 @@
+-#include "REL/mgmtournamentdll/mgmbingodll_module_types.h"
+@@ -58 +58 @@
+-void fn_1_B628(void);
++
+@@ -284 +284 @@
+-void fn_1_71E8(s16 *firstPlayer, s16 *secondPlayer);
++
+@@ -427,2 +427,2 @@
+-void fn_1_8238(OMOBJ *object);
+-void fn_1_A1F4(void);
++
++
+@@ -485,2 +485,2 @@
+-        playerObject->data = HuMemDirectMallocNum(HEAP_HEAP, 84, 0x10000000);
+-        memset(playerObject->data, 0, 84);
++        playerObject->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(TournamentPlayerAnimationWork), 0x10000000);
++        memset(playerObject->data, 0, sizeof(TournamentPlayerAnimationWork));
+@@ -743,2 +743,2 @@
+-void fn_1_6278(OMOBJ *, s16);
+-void fn_1_A35C(s16, const Vec *);
++
++
+@@ -1394 +1394 @@
+-void fn_1_AA04(void);
++
+@@ -1884,3 +1884,3 @@
+-void fn_1_7DA8(s16 player, s16 flag);
+-
+-void fn_1_7EA8(s16 player);
++
++
++
+@@ -2213 +2213 @@
+-void fn_1_7D58(s16 player, s16 flag);
++

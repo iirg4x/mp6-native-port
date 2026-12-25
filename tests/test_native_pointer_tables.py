@@ -47,7 +47,7 @@ class NativePointerTables(unittest.TestCase):
         for path in sorted((decomp / "src").rglob("*.c")):
             relative = path.relative_to(decomp).as_posix()
             source = path.read_text(encoding="utf-8", errors="replace")
-            patch = ROOT / "compat/decomp" / (relative + ".patch")
+            patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
             if patch.exists():
                 source = apply_patches.apply_unified_diff(
                     source, patch.read_text(encoding="utf-8"), relative

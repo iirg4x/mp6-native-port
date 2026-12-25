@@ -1,0 +1,32 @@
+--- a/src/REL/m626Dll/effects.c
++++ b/src/REL/m626Dll/effects.c
+@@ -368 +368,5 @@
+-            record->color.value = 65280;
++            /* Retail stored 0x0000FF00 big-endian: blue, alpha set below. */
++            record->color.channels.red = 0;
++            record->color.channels.green = 0;
++            record->color.channels.blue = 255;
++            record->color.channels.alpha = 0;
+@@ -408 +412 @@
+-    u32 color;
++    GXColor color;
+@@ -433 +437,4 @@
+-            color = record->color.value;
++            color.r = record->color.channels.red;
++            color.g = record->color.channels.green;
++            color.b = record->color.channels.blue;
++            color.a = (u8)record->color.channels.alpha;
+@@ -439 +446 @@
+-            GXColor1u32(color);
++            GXColor4u8(color.r, color.g, color.b, color.a);
+@@ -443 +450 @@
+-                GXColor1u32(color);
++                GXColor4u8(color.r, color.g, color.b, color.a);
+@@ -447 +454,2 @@
+-            GXColor1u32(color);
++            GXColor4u8(color.r, color.g, color.b, color.a);
++            GXEnd();
+@@ -528,0 +537 @@
++            GXEnd();
+@@ -727,0 +737 @@
++            GXEnd();

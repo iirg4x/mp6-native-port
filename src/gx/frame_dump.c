@@ -1,5 +1,5 @@
 /* MP6 native port -- debug lever: MP6_FRAME_DUMP. See include/
- * mp6_frame_dump.h for the full contract, what the captured pixels are,
+ * mp6_diag.h for the full contract, what the captured pixels are,
  * and why an in-engine per-present capture is the only instrument that can
  * settle a flicker question at all.
  *
@@ -18,7 +18,7 @@
  * HOST_STATE_SECTION_SOURCES lists this file for exactly that reason,
  * same as framescope.c and shadow_dump.c).
  */
-#include "mp6_frame_dump.h"
+#include "mp6_diag.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +37,6 @@
  *    levers that call an aurora debug-patch symbol out of the Android TU. */
 void mp6_frame_dump_present(int replayFrame) { (void)replayFrame; }
 void mp6_frame_dump_trigger(const char *text) { (void)text; }
-int mp6_frame_dump_active(void) { return 0; }
 
 #else
 
@@ -55,8 +54,9 @@ extern long mp6_tick_count;
  * aurora_gx_debug_dump_copy_png (this TU compiles with the decomp's own
  * dolphin headers, not aurora's).
  *
- * Reads back aurora's present source -- the exact texture end_frame()
- * blits to the swapchain -- into `out` as tightly packed w*4-byte rows.
+ * Reads back the resolved GX framebuffer into `out` as tightly packed
+ * w*4-byte rows. MP6_FRAME_DUMP_PRESENTED=1 selects the upscaler output
+ * when available, before bloom, UI and swapchain composition.
  * Pass out=NULL to query geometry only. The rect (0,0,0,0 = whole frame)
  * is applied IN THE GPU COPY, which is why MP6_FRAME_DUMP_RECT is the
  * lever that decides whether a burst can coexist with the Unlocked-FPS
@@ -79,6 +79,7 @@ extern unsigned int aurora_gx_debug_capture_present_frame(void *out, unsigned in
 #define FD_COUNT_MAX     100000
 #define FD_HEADER_BYTES  96
 #define FD_TRIGGER_MAX   96
+#define FD_TICKS_MAX     512
 
 /* -2 = env not parsed yet, -1 = disabled, 1 = enabled. */
 static int   s_fdEnabled = -2;
@@ -94,8 +95,15 @@ static int   s_fdArmed = 0;        /* trigger fired (or none required) */
 static int   s_fdDone = 0;         /* burst finished; never re-arms in one run */
 static int   s_fdWritten = 0;      /* frames written so far */
 static int   s_fdSkipLeft = 0;     /* MP6_FRAME_DUMP_DELAY countdown */
+static long  s_fdFromTick = 0;     /* MP6_FRAME_DUMP_FROM_TICK: no capture before this tick */
 static int   s_fdStrideCounter = 0;
 static unsigned int s_fdPresentIndex = 0; /* global present counter, counts always */
+/* MP6_FRAME_DUMP_TICKS: ascending ticks counted from arming; when set, one
+ * frame at (or first after) each, instead of delay/stride/count. */
+static long  s_fdTicks[FD_TICKS_MAX];
+static int   s_fdTickCount = 0;
+static int   s_fdTickNext = 0;
+static long  s_fdArmTick = -1;
 
 static unsigned char *s_fdBuf = NULL;      /* readback scratch (source-size) */
 static unsigned int   s_fdBufBytes = 0;
@@ -174,7 +182,27 @@ static void fd_parse_env(void)
     s_fdDelay     = fd_env_int("MP6_FRAME_DUMP_DELAY", 0, 0, 1000000);
     s_fdStride    = fd_env_int("MP6_FRAME_DUMP_STRIDE", 1, 1, 1000);
     s_fdDownscale = fd_env_int("MP6_FRAME_DUMP_DOWNSCALE", 1, 1, 64);
+    s_fdFromTick  = fd_env_int("MP6_FRAME_DUMP_FROM_TICK", 0, 0, 100000000);
     fd_parse_rect();
+    {
+        const char *list = getenv("MP6_FRAME_DUMP_TICKS");
+        long last = -1;
+        s_fdTickCount = 0;
+        while (list != NULL && *list != '\0') {
+            char *end = NULL;
+            long tick = strtol(list, &end, 10);
+            if (end == list || tick <= last || tick > 100000000L || s_fdTickCount >= FD_TICKS_MAX ||
+                (*end != ',' && *end != '\0')) {
+                printf("[FRAMEDUMP] MP6_FRAME_DUMP_TICKS='%s' is invalid (ascending ticks, at most %d) "
+                       "-- capture disabled\n", getenv("MP6_FRAME_DUMP_TICKS"), FD_TICKS_MAX);
+                s_fdEnabled = -1;
+                return;
+            }
+            s_fdTicks[s_fdTickCount++] = last = tick;
+            list = *end == ',' ? end + 1 : end;
+        }
+        if (s_fdTickCount > 0) s_fdWantCount = s_fdTickCount;
+    }
     s_fdTrigger[0] = '\0';
     {
         const char *trig = getenv("MP6_FRAME_DUMP_TRIGGER");
@@ -203,15 +231,10 @@ static int fd_enabled(void)
      * cannot ARM a dump that MP6_FRAME_DUMP never configured -- it can only
      * suppress one that is configured (`set framedump 0`). That asymmetry is
      * deliberate: this lever costs ~9.8 ms/frame of GPU readback and eats the
-     * whole idle window (include/mp6_frame_dump.h), so the useful runtime
+     * whole idle window (include/mp6_diag.h), so the useful runtime
      * control is the OFF switch, and turning it ON needs a destination. */
     return mp6_console_cvar_get(MP6_CVAR_FRAME_DUMP, s_fdEnabled == 1) == 1 &&
            s_fdEnabled == 1;
-}
-
-int mp6_frame_dump_active(void)
-{
-    return fd_enabled() && s_fdArmed && !s_fdDone;
 }
 
 void mp6_frame_dump_trigger(const char *text)
@@ -220,8 +243,9 @@ void mp6_frame_dump_trigger(const char *text)
     if (s_fdTrigger[0] == '\0') return;
     if (strstr(text, s_fdTrigger) == NULL) return;
     s_fdArmed = 1;
+    s_fdArmTick = mp6_tick_count;
     printf("[FRAMEDUMP] ARMED by '%s' (matched trigger '%s') at tick %ld, present %u -- capturing %d frames\n",
-           text, s_fdTrigger, mp6_tick_count, s_fdPresentIndex, s_fdWantCount);
+           text, s_fdTrigger, s_fdArmTick, s_fdPresentIndex, s_fdWantCount);
     fflush(stdout);
 }
 
@@ -252,7 +276,7 @@ static void fd_finish(const char *why)
 
 /* Integer point-decimate an already-cropped cw*ch image into s_fdOut (the
  * crop itself happened GPU-side in the copy, see the extern above).
- * Returns 0 and sets *outW/*outH on success. Point sampling (not
+ * Returns 0 and sets *outW and *outH on success. Point sampling (not
  * averaging) is deliberate: averaging would smear exactly the
  * single-pixel/single-frame differences this capture exists to find. */
 static int fd_downscale(const unsigned char *src, unsigned int cw, unsigned int ch,
@@ -305,9 +329,18 @@ void mp6_frame_dump_present(int replayFrame)
     if (!fd_enabled()) return;
     s_fdPresentIndex++;
     if (!s_fdArmed || s_fdDone) return;
-    if (s_fdSkipLeft > 0) { s_fdSkipLeft--; return; }
-    if (s_fdStride > 1) {
-        if (s_fdStrideCounter++ % s_fdStride != 0) return;
+    /* The game thread can advance while a replay reads back the GPU or
+     * writes the file. Keep one tick for selection, header and index. */
+    const long captureTick = mp6_tick_count;
+    if (captureTick < s_fdFromTick) return;
+    if (s_fdArmTick < 0) s_fdArmTick = captureTick;
+    if (s_fdTickCount > 0) {
+        if (captureTick - s_fdArmTick < s_fdTicks[s_fdTickNext]) return;
+    } else {
+        if (s_fdSkipLeft > 0) { s_fdSkipLeft--; return; }
+        if (s_fdStride > 1) {
+            if (s_fdStrideCounter++ % s_fdStride != 0) return;
+        }
     }
 
     /* Query geometry first (out=NULL costs no readback), then size the
@@ -379,7 +412,7 @@ void mp6_frame_dump_present(int replayFrame)
     fd_put_u32(header + 28, (unsigned int)s_fdWritten);  /* seq */
     fd_put_u32(header + 32, s_fdPresentIndex);
     fd_put_u32(header + 36, (unsigned int)(replayFrame ? 1 : 0));
-    fd_put_u64(header + 40, (unsigned long long)mp6_tick_count);
+    fd_put_u64(header + 40, (unsigned long long)captureTick);
     fd_put_u64(header + 48, wallNs);
     fd_put_u32(header + 56, srcW);
     fd_put_u32(header + 60, srcH);
@@ -408,12 +441,16 @@ void mp6_frame_dump_present(int replayFrame)
 
     if (s_fdIndex != NULL) {
         fprintf(s_fdIndex, "%d,%u,%ld,%llu,%d,%u,%u,%u,%u,%d,%d,%u,%u,%d,%u\n",
-                s_fdWritten, s_fdPresentIndex, mp6_tick_count, wallNs,
+                s_fdWritten, s_fdPresentIndex, captureTick, wallNs,
                 replayFrame ? 1 : 0, outW, outH, srcW, srcH,
                 s_fdRectX, s_fdRectY, cropW, cropH, s_fdDownscale, fmt);
     }
 
     s_fdWritten++;
+    /* A tick list skips the entries this frame already stood in for. */
+    while (s_fdTickNext < s_fdTickCount && s_fdTicks[s_fdTickNext] <= captureTick - s_fdArmTick)
+        s_fdTickNext++;
+    if (s_fdTickCount > 0 && s_fdTickNext >= s_fdTickCount) s_fdWantCount = s_fdWritten;
     if (s_fdWritten == 1) {
         printf("[FRAMEDUMP] first frame captured: %ux%u (crop %ux%u at %d,%d of %ux%u, /%d) fmt=%u -> %s\n",
                outW, outH, cropW, cropH, s_fdRectX, s_fdRectY, srcW, srcH, s_fdDownscale, fmt, path);

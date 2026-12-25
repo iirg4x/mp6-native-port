@@ -1,0 +1,25 @@
+--- a/src/REL/framework/sphere.cpp
++++ b/src/REL/framework/sphere.cpp
+@@ -8,10 +7,0 @@
+-
+-// Wraps a displacement passed to the sphere center correction helpers.
+-struct Vector3 {
+-    // Center correction in the same coordinate units as the spheres.
+-    Point3d vector;
+-
+-    Point3d *getVector() { return &vector; }
+-    // Returns a pointer to the wrapped center correction.
+-    operator Point3d *() { return getVector(); }
+-};
+@@ -42 +32 @@
+-    Vector3 correction;
++    Point3d correction;
+@@ -67,4 +57,4 @@
+-    PSVECScale(&separation, &correction.vector, -firstCorrectionShare);
+-    first->translate(correction);
+-    PSVECScale(&separation, &correction.vector, secondCorrectionShare);
+-    second->translate(correction);
++    PSVECScale(&separation, &correction, -firstCorrectionShare);
++    first->translate(&correction);
++    PSVECScale(&separation, &correction, secondCorrectionShare);
++    second->translate(&correction);

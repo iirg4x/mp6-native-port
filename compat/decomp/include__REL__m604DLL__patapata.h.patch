@@ -1,0 +1,7 @@
+--- a/include/REL/m604DLL/patapata.h
++++ b/include/REL/m604DLL/patapata.h
+@@ -29,0 +30 @@
++    MP6_REL_ALLOCATORS
+@@ -93 +94 @@
+-    std::vector<long> m_mot_id;
++    RelVector<s32> m_mot_id;

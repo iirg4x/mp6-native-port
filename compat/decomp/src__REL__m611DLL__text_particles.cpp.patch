@@ -1,0 +1,5 @@
+--- a/src/REL/m611DLL/text_particles.cpp
++++ b/src/REL/m611DLL/text_particles.cpp
+@@ -214 +214 @@
+-ListRoot<PositionedParticleEffect> lbl_1_bss_194;
++MP6_REL_OBJECT(ListRoot<PositionedParticleEffect>, lbl_1_bss_194);

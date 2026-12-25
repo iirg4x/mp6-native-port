@@ -1,0 +1,68 @@
+--- a/src/REL/w06Dll/board_main.c
++++ b/src/REL/w06Dll/board_main.c
+@@ -0,0 +1,6 @@
++#include "mp6_widescreen.h"
++#include "stdio.h"
++#include "mp6_board_compat.h"
++#include "game/hsfex.h"
++void CharEffectHipDropCreate(s16 charNo, HuVecF *pos);
++#include "mp6_board.h"
+@@ -247,0 +254,2 @@
++    /* Continue the authored cloud wall, not the castle or foreground props. */
++    mp6_widescreen_extend_wall_outer_sides(mbObjModelIDGet(lbl_1_bss_4B4), "cyl546", 0, 2, 1);
+@@ -820 +828 @@
+-    u32 destinationMask;
++    u32 destinationMask = 0;
+@@ -825 +833 @@
+-    u32 entranceIndex;
++    s32 entranceIndex = -1;
+@@ -840,0 +849,2 @@
++    /* Resolve the complete route before moving the player or opening a
++     * choice. Incomplete pairs have no safe landing space. */
+@@ -841,0 +852,3 @@
++    if (entranceSpace == MASU_NULL) {
++        return;
++    }
+@@ -847,0 +861,3 @@
++    if (entranceIndex < 0) {
++        return;
++    }
+@@ -849,0 +866,15 @@
++        for (index = 0; index < 6; index++) {
++            if (index != entranceIndex &&
++                objectType == lbl_1_bss_404.displayObjects[index].dataId) {
++                destinationMask = lbl_1_data_84[index];
++                break;
++            }
++        }
++        if (!destinationMask) {
++            return;
++        }
++        exitSpace = mbMasuFind_MAttrIdGet(-1, destinationMask);
++        if (exitSpace == MASU_NULL || mbMasuLinkParentGet(exitSpace, parentLinks) <= 0) {
++            return;
++        }
++        landingSpace = parentLinks[0];
+@@ -869 +900 @@
+-            mbWinTopInsertMesSet((u32)priceText, 0);
++            mp6_board_window_top_insert_text(priceText, 0);
+@@ -908,10 +938,0 @@
+-        for (index = 0; index < 6; index++) {
+-            if (index != entranceIndex &&
+-                objectType == lbl_1_bss_404.displayObjects[index].dataId) {
+-                destinationMask = lbl_1_data_84[index];
+-                break;
+-            }
+-        }
+-        exitSpace = mbMasuFind_MAttrIdGet(-1, destinationMask);
+-        mbMasuLinkParentGet(exitSpace, parentLinks);
+-        landingSpace = parentLinks[0];
+@@ -2812 +2833 @@
+-                mbWinTopInsertMesSet((u32)coinText, 0);
++                mp6_board_window_top_insert_text(coinText, 0);
+@@ -4018,0 +4040 @@
++    GXEnd();
+@@ -4271,0 +4294,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

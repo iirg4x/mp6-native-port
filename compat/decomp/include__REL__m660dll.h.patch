@@ -1,0 +1,5 @@
+--- a/include/REL/m660dll.h
++++ b/include/REL/m660dll.h
+@@ -49 +49 @@
+-void fn_1_9128(MGACTOR *actor, int parameter);
++void fn_1_9128(MGACTOR *actor, intptr_t parameter);

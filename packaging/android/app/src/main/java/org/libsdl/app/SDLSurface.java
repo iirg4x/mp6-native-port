@@ -2,12 +2,8 @@ package org.libsdl.app;
 
 
 import android.content.Context;
-import android.content.pm.ActivityInfo;
 import android.graphics.Insets;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -33,10 +29,10 @@ import android.view.ScaleGestureDetector;
 */
 public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     View.OnApplyWindowInsetsListener, View.OnKeyListener, View.OnTouchListener,
-    SensorEventListener, ScaleGestureDetector.OnScaleGestureListener {
+    DisplayManager.DisplayListener, ScaleGestureDetector.OnScaleGestureListener {
 
-    // Sensors
-    protected SensorManager mSensorManager;
+    private final DisplayManager mDisplayManager;
+    private boolean mWatchingDisplay;
     protected Display mDisplay;
 
     // Keep track of the surface size to normalize touch events
@@ -75,7 +71,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         setOnTouchListener(this);
 
         mDisplay = ((WindowManager)context.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
-        mSensorManager = (SensorManager)context.getSystemService(Context.SENSOR_SERVICE);
+        mDisplayManager = context.getSystemService(DisplayManager.class);
 
         setOnGenericMotionListener(SDLActivity.getMotionListener());
 
@@ -87,7 +83,10 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     }
 
     protected void handlePause() {
-        enableSensor(Sensor.TYPE_ACCELEROMETER, false);
+        if (mWatchingDisplay) {
+            mWatchingDisplay = false;
+            mDisplayManager.unregisterDisplayListener(this);
+        }
     }
 
     protected void handleResume() {
@@ -97,7 +96,11 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         setOnApplyWindowInsetsListener(this);
         setOnKeyListener(this);
         setOnTouchListener(this);
-        enableSensor(Sensor.TYPE_ACCELEROMETER, true);
+        if (mDisplayManager != null && !mWatchingDisplay) {
+            mDisplayManager.registerDisplayListener(this, null);
+            mWatchingDisplay = true;
+            onDisplayChanged(mDisplay.getDisplayId());
+        }
     }
 
     protected Surface getNativeSurface() {
@@ -162,45 +165,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         SDLActivity.nativeSetScreenResolution(width, height, nDeviceWidth, nDeviceHeight, density, mDisplay.getRefreshRate());
         SDLActivity.onNativeResize();
 
-        // Prevent a screen distortion glitch,
-        // for instance when the device is in Landscape and a Portrait App is resumed.
-        boolean skip = false;
-        int requestedOrientation = SDLActivity.mSingleton.getRequestedOrientation();
-
-        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT) {
-            if (mWidth > mHeight) {
-               skip = true;
-            }
-        } else if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-            if (mWidth < mHeight) {
-               skip = true;
-            }
-        }
-
-        // Special Patch for Square Resolution: Black Berry Passport
-        if (skip) {
-           double min = Math.min(mWidth, mHeight);
-           double max = Math.max(mWidth, mHeight);
-
-           if (max / min < 1.20) {
-              Log.v("SDL", "Don't skip on such aspect-ratio. Could be a square resolution.");
-              skip = false;
-           }
-        }
-
-        // Don't skip if we might be multi-window or have popup dialogs
-        if (skip) {
-            if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-                skip = false;
-            }
-        }
-
-        if (skip) {
-           Log.v("SDL", "Skip .. Surface is not ready.");
-           mIsSurfaceReady = false;
-           return;
-        }
-
+        // All supported Android versions can resize an activity in multi-window mode.
         /* If the surface has been previously destroyed by onNativeSurfaceDestroyed, recreate it here */
         SDLActivity.onNativeSurfaceChanged();
 
@@ -336,69 +301,25 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         return true;
     }
 
-    // Sensor events
-    protected void enableSensor(int sensortype, boolean enabled) {
-        // TODO: This uses getDefaultSensor - what if we have >1 accels?
-        if (enabled) {
-            SDLSensorManager.registerListener(mSensorManager, this,
-                            mSensorManager.getDefaultSensor(sensortype),
-                            SensorManager.SENSOR_DELAY_GAME);
-        } else {
-            SDLSensorManager.unregisterListener(mSensorManager, this,
-                            mSensorManager.getDefaultSensor(sensortype));
+    // Track rotation without subscribing to the phone's accelerometer.
+    // Follow 180-degree flips even when Android keeps our landscape size.
+    @Override
+    public void onDisplayChanged(int displayId) {
+        if (!mWatchingDisplay || displayId != mDisplay.getDisplayId() || SDLActivity.mSurface != this) {
+            return;
+        }
+        int rotation = SDLActivity.getCurrentRotation();
+        if (rotation != SDLActivity.mCurrentRotation) {
+            SDLActivity.mCurrentRotation = rotation;
+            SDLActivity.onNativeRotationChanged(rotation);
         }
     }
 
     @Override
-    public void onAccuracyChanged(Sensor sensor, int accuracy) {
-        // TODO
-    }
+    public void onDisplayAdded(int displayId) {}
 
     @Override
-    public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
-
-            // Since we may have an orientation set, we won't receive onConfigurationChanged events.
-            // We thus should check here.
-            int newRotation;
-
-            float x, y;
-            switch (mDisplay.getRotation()) {
-                case Surface.ROTATION_0:
-                default:
-                    x = event.values[0];
-                    y = event.values[1];
-                    newRotation = 0;
-                    break;
-                case Surface.ROTATION_90:
-                    x = -event.values[1];
-                    y = event.values[0];
-                    newRotation = 90;
-                    break;
-                case Surface.ROTATION_180:
-                    x = -event.values[0];
-                    y = -event.values[1];
-                    newRotation = 180;
-                    break;
-                case Surface.ROTATION_270:
-                    x = event.values[1];
-                    y = -event.values[0];
-                    newRotation = 270;
-                    break;
-            }
-
-            if (newRotation != SDLActivity.mCurrentRotation) {
-                SDLActivity.mCurrentRotation = newRotation;
-                SDLActivity.onNativeRotationChanged(newRotation);
-            }
-
-            SDLActivity.onNativeAccel(-x / SensorManager.GRAVITY_EARTH,
-                                      y / SensorManager.GRAVITY_EARTH,
-                                      event.values[2] / SensorManager.GRAVITY_EARTH);
-
-
-        }
-    }
+    public void onDisplayRemoved(int displayId) {}
 
     // Prevent android internal NullPointerException (https://github.com/libsdl-org/SDL/issues/13306)
     @Override

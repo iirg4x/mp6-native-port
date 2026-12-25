@@ -18,11 +18,12 @@ NEW_MODULES = (
     'mgmbattledll', 'mgmbingodll', 'mgmdecathlondll', 'actmandll',
     'endingdll', 'meschkdll', 'micquizseldll', 'miraclebookdll',
     'motchkdll', 'openingdll', 'optiondll', 'resultdll', 'safdll',
-    'sequencedll', 'staffdll',
+    'sequencedll', 'staffdll', 'm673dll', 'm677dll',
 )
 ERROR_MARKERS = (
     '[FATAL]', '[CRASH]', '[MP6-CRASH]', '[AURORA ERROR', 'Validation Error',
-    'memory free error', 'unmapped vtx attr',
+    '[MP6-HEAP] heap ', 'HEAP ERROR', 'memory free error', 'mismatched checksum',
+    'retaining last presented frame', 'unmapped vtx attr',
     'GXEnd: vertex data not evenly divisible', 'unrecognized module id',
     'minigame-stub',
     'Error: Create Motion Over!', 'Error: Create Model Over!', 'Error: ObjMax Over!',
@@ -35,13 +36,18 @@ def run_module(module, output, executable, timeout):
     directory.mkdir(parents=True)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith('MP6_')}
+    # Preserve explicit diagnostic/cache controls without inheriting gameplay
+    # options. A workspace cache also keeps restricted QA sessions isolated.
+    for key in ('MP6_GPU_CACHE_PATH', 'MP6_CRASH_VEH', 'MP6_CPU_EXCLUDE'):
+        if key in os.environ:
+            env[key] = os.environ[key]
     env.update(
         MP6_LAUNCHER='0', MP6_BOOT_TO='mdsel',
         MP6_TEST_LOAD_DLL=module, MP6_TEST_LOAD_DLL_HOLD='1',
         MP6_TICK_HZ='0', MP6_ENH_HEAP_SCALE='4', MP6_WINDOW_SIZE='640x480',
         MP6_VSYNC='0', MP6_UNLOCKED_FPS='0', MP6_ENH_AA='0',
         MP6_ENH_WIDESCREEN='0', MP6_WIDESCREEN='0',
-        MP6_ENH_AMBIENT_OCCLUSION='0',
+        MP6_ENH_AMBIENT_OCCLUSION='0', MP6_HEAP_CHECK='1',
     )
     isolate_background(env, executable)
     timed_out = False
@@ -58,6 +64,15 @@ def run_module(module, output, executable, timeout):
             process.terminate()
             code = process.wait(timeout=10)
     text = (directory / 'game.log').read_text(encoding='utf-8', errors='replace')
+    result = evaluate_module(module, text, code, timed_out)
+    (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n',
+                                           encoding='utf-8')
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def evaluate_module(module, text, code, timed_out):
+    """Some native errors are reported in the log even when the process exits cleanly."""
     lowered = text.lower()
     # This fresh directory deliberately has no card save. Failure to open the
     # absent MARIPA6 file is the file-selector's normal first-use path.
@@ -71,22 +86,18 @@ def run_module(module, output, executable, timeout):
     prolog = f'objdll> dll/{module}.rel prolog end' in lowered
     boot = ('oslink: bound bootdll prolog/epilog' in lowered and
             'objdll> dll/bootdll.rel prolog end' in lowered)
-    result = dict(module=module, exit_code=code, timed_out=timed_out,
-                  native_bound=bound, entered=entered, prolog_finished=prolog,
-                  boot_verified=boot,
-                  exit_requested=exited, error_count=len(errors), errors=errors[:40],
-                  passed=code == 0 and not timed_out and bound and entered
-                  and prolog and not errors)
-    (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n',
-                                           encoding='utf-8')
-    print(json.dumps(result), flush=True)
-    return result
+    return dict(module=module, exit_code=code, timed_out=timed_out,
+                native_bound=bound, entered=entered, prolog_finished=prolog,
+                boot_verified=boot,
+                exit_requested=exited, error_count=len(errors), errors=errors[:40],
+                passed=code == 0 and not timed_out and boot and bound and entered
+                and prolog and not errors)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--modules', nargs='+')
-    parser.add_argument('--all', action='store_true', help='all 89; boot is verified on every launch')
+    parser.add_argument('--all', action='store_true', help='all native modules; boot is verified on every launch')
     parser.add_argument('--timeout', type=float, default=45)
     args = parser.parse_args()
     if args.all:
@@ -119,7 +130,8 @@ def main():
                                        encoding='utf-8')
     passed = all(row['passed'] for row in results)
     if args.all:
-        passed = passed and len(results) == 88 and all(row['boot_verified'] for row in results)
+        expected_count = len(set().union(*FAMILIES.values())) - 1
+        passed = passed and len(results) == expected_count and all(row['boot_verified'] for row in results)
     return 0 if passed else 1
 
 

@@ -1,0 +1,42 @@
+--- a/src/board/shopevent.c
++++ b/src/board/shopevent.c
+@@ -26,0 +27 @@
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
+@@ -27,0 +29,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_rt_scene.h"
+@@ -93,0 +97,13 @@
++
++/* Keep the description carousel's parked panels beyond the visible canvas.
++ * The base positions and movement retain their native 576-unit coordinates;
++ * only their displacement from the selected panel grows with the live aspect.
++ * Re-evaluating at draw-position updates also handles an open-shop resize. */
++static void ev_ShopDescPosSet(int winId, const HuVecF *basePos, float moveX, int slot)
++{
++    float offset = SHOP_SELECT_WINDOW_SPACING * slot + moveX;
++    float x = basePos->x + moveX;
++    x += offset * (mp6_widescreen_scale_factor() - 1.0f);
++    mbWinPosSet(winId, x, basePos->y);
++}
++
+@@ -1192,0 +1209 @@
++            mp6_rt_scene_mark_ui(mbObjModelIDGet(modelId), TRUE);
+@@ -1234,2 +1251 @@
+-        descriptionBasePos[loopIndex].x =
+-            (SHOP_SELECT_WINDOW_SPACING * loopIndex) + descriptionWindowPos.x;
++        descriptionBasePos[loopIndex].x = (SHOP_SELECT_WINDOW_SPACING * loopIndex) + descriptionWindowPos.x;
+@@ -1238,2 +1254 @@
+-        PSVECAdd(&descriptionBasePos[loopIndex], &descriptionScroll, &screenPos);
+-        mbWinPosSet(descWinId[loopIndex], screenPos.x, screenPos.y);
++        ev_ShopDescPosSet(descWinId[loopIndex], &descriptionBasePos[loopIndex], descriptionScroll.x, loopIndex);
+@@ -1245,0 +1261,3 @@
++        for (loopIndex = 0; loopIndex < offerNum; loopIndex++) {
++            ev_ShopDescPosSet(descWinId[loopIndex], &descriptionBasePos[loopIndex], descriptionScroll.x, loopIndex);
++        }
+@@ -1246,0 +1265,2 @@
++        /* [MP6] Quick Party: waiting on a human -- keep normal speed. */
++        if (!lbl_80265750[visitWork->playerNo].comF) mp6_quick_play_hold("shop");
+@@ -1292,2 +1312 @@
+-                    PSVECAdd(&descriptionBasePos[componentIndex], &descriptionScroll, &screenPos);
+-                    mbWinPosSet(descWinId[componentIndex], screenPos.x, screenPos.y);
++                    ev_ShopDescPosSet(descWinId[componentIndex], &descriptionBasePos[componentIndex], descriptionScroll.x, componentIndex);

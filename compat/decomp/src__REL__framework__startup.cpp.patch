@@ -1,0 +1,14 @@
+--- a/src/REL/framework/startup.cpp
++++ b/src/REL/framework/startup.cpp
+@@ -2,0 +3,4 @@
++
++#include "REL/framework/minigame_core.h"
++
++void mp6_rel_shutdown();
+@@ -15 +19 @@
+-extern "C" void _prolog(void)
++extern "C" int _prolog(void)
+@@ -18,0 +23 @@
++    return 0;
+@@ -23,0 +29 @@
++    mp6_rel_shutdown();

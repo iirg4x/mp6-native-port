@@ -1,0 +1,17 @@
+--- a/src/REL/m665dll/player.c
++++ b/src/REL/m665dll/player.c
+@@ -2,0 +3,3 @@
++#include <string.h>
++float __fabsf(float value);
++s32 HuMCProbe(s32 channel);
+@@ -1021,2 +1024,2 @@
+-                HuMemDirectMallocNum( HEAP_HEAP, modelData->materialNum * 60, (1 << 28));
+-            memcpy(lbl_1_bss_2E0, modelData->material, modelData->materialNum * 60);
++                HuMemDirectMallocNum( HEAP_HEAP, modelData->materialNum * sizeof(HSF_MATERIAL), (1 << 28));
++            memcpy(lbl_1_bss_2E0, modelData->material, modelData->materialNum * sizeof(HSF_MATERIAL));
+@@ -1176 +1179 @@
+-            memcpy(modelData->material, lbl_1_bss_2E0, modelData->materialNum * 60);
++            memcpy(modelData->material, lbl_1_bss_2E0, modelData->materialNum * sizeof(HSF_MATERIAL));
+@@ -1180 +1183 @@
+-            memcpy(modelData->material, lbl_1_bss_2E0, modelData->materialNum * 60);
++            memcpy(modelData->material, lbl_1_bss_2E0, modelData->materialNum * sizeof(HSF_MATERIAL));

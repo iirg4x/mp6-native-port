@@ -1,0 +1,7 @@
+--- a/src/REL/mgmtournamentdll/scene.c
++++ b/src/REL/mgmtournamentdll/scene.c
+@@ -0,0 +1 @@
++#include "mp6_mgmtournament_native.h"
+@@ -34 +35 @@
+-void fn_1_D69C(void);
++

@@ -46,6 +46,14 @@ static inline uint32_t mp6_content_fst_be32(const unsigned char *p)
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
+/* Folder exports may omit the empty placeholders and the disc's source
+ * control metadata. The runtime never requests either. */
+static inline int mp6_content_metadata(const char *rel)
+{
+    const char *last = strrchr(rel, '/');
+    return (last && strcmp(last, "/dummy") == 0) || strstr(rel, "/CVS/") != NULL;
+}
+
 static inline int mp6_content_boot_validate(const void *bytes, size_t size)
 {
     static const unsigned char gameId[6] = { 'G', 'P', '6', 'E', '0', '1' };

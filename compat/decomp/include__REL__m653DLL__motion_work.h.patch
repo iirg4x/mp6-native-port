@@ -1,0 +1,7 @@
+--- a/include/REL/m653DLL/motion_work.h
++++ b/include/REL/m653DLL/motion_work.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS
+@@ -30 +31 @@
+-    std::map<int, int> sounds;
++    RelMap<int, int> sounds;

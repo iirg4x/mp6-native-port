@@ -1,0 +1,4 @@
+--- a/src/REL/m639DLL/resource_parameters.cpp
++++ b/src/REL/m639DLL/resource_parameters.cpp
+@@ -145,0 +146 @@
++    GXEnd(); // PC: Aurora needs the primitive closed.

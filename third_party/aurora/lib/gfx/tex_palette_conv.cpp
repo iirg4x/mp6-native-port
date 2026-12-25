@@ -1,4 +1,5 @@
 #include "tex_palette_conv.hpp"
+#include <aurora/draw_count.hpp>
 
 #include "../internal.hpp"
 #include "../webgpu/gpu.hpp"
@@ -255,7 +256,7 @@ void run(const wgpu::CommandEncoder& cmd, const ConvRequest& req) {
   const auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
   pass.SetPipeline(pipeline);
   pass.SetBindGroup(0, bindGroup);
-  pass.Draw(3);
+  aurora::gfx::draw(pass, 3);
   pass.End();
 }
 

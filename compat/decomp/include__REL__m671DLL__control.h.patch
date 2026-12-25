@@ -1,0 +1,4 @@
+--- a/include/REL/m671DLL/control.h
++++ b/include/REL/m671DLL/control.h
+@@ -7,0 +8 @@
++    MP6_REL_ALLOCATORS

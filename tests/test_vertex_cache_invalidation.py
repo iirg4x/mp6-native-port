@@ -20,8 +20,13 @@ class VertexCacheInvalidation(unittest.TestCase):
                 dispatch = dispatch.replace('      invalidate_vertex_cache();', '')
             helper = ''
             if 'static void invalidate_vertex_cache()' in source:
-                start = source.index('static void invalidate_vertex_cache()')
-                helper = source[start:source.index('\nvoid process(', start)]
+                start = source.index('struct ArrayUpload {')
+                end = source.index('\n}\n', source.index('static void invalidate_vertex_cache()', start)) + 3
+                helper = source[start:end]
+                # The dispatcher also skips NOP padding. Intervening texture
+                # helpers have their own shader and pipeline dependencies.
+                start = source.index('static u32 skip_nop_padding(', end)
+                helper += source[start:source.index('\nvoid process(', start)]
             (folder/'dispatch.inc').write_text(constants+helper+dispatch)
             header = (SOURCE/'lib/gx/gx.hpp').read_text()
             start = header.index('struct AttrArray {')

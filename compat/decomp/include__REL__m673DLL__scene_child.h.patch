@@ -1,0 +1,8 @@
+--- a/include/REL/m673DLL/scene_child.h
++++ b/include/REL/m673DLL/scene_child.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS
+@@ -13 +13,0 @@
+-    GameObjectManager gameObjects; // Owns the scene object registry.
+@@ -14,0 +15 @@
++    GameObjectManager gameObjects; // Releases scene objects before their resources.

@@ -1,0 +1,17 @@
+--- a/include/REL/m653DLL/native_resource.h
++++ b/include/REL/m653DLL/native_resource.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS
+@@ -20,0 +22 @@
++    MP6_REL_ALLOCATORS
+@@ -22,2 +24,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> cleanup;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> cleanup;
+@@ -35 +37 @@
+-ANIMDATA *fn_1_6920(unsigned long resource);
++ANIMDATA *fn_1_6920(u32 resource);
+@@ -37 +39 @@
+-extern "C" void fn_1_74AC(std::vector<OwnedModel *> *models);
++extern "C" void fn_1_74AC(RelVector<OwnedModel *> *models);

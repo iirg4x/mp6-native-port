@@ -1,0 +1,63 @@
+--- a/include/REL/m638Dll.h
++++ b/include/REL/m638Dll.h
+@@ -28 +28,3 @@
+-/* State shared by the minigame scene and its timed callbacks. */
++/* Native views share one pointer-width-aware scene/team layout. */
++typedef struct M638SceneView M638SceneView;
++typedef struct M638TeamView M638TeamView;
+@@ -58 +60 @@
+-s32 fn_1_7660(s32 (*callback)(void *), void *data);
++M638Job *fn_1_7660(s32 (*callback)(void *), void *data);
+@@ -70,5 +72,2 @@
+-/* Model handles cached while the scene and course props are created. */
+-typedef struct M638ModelCacheView {
+-    u8 unk00[1810]; /* Scene state preceding the shared model cache. */
+-    s16 models[74]; /* Model handles cached for the scene and course props. */
+-} M638ModelCacheView;
++/* Existing scene model-cache interval, indexed by creation consumers. */
++typedef M638SceneView M638ModelCacheView;
+@@ -92,7 +91,2 @@
+-/* Course lighting choice and cached course model handles. */
+-typedef struct M638ScenePropsView {
+-    u8 unk00[1772]; /* Scene state preceding lighting and model handles. */
+-    s16 alternateLight; /* Nonzero selects the alternate course lighting. */
+-    u8 unk6EE[36]; /* Scene state between lighting and model handles. */
+-    s16 models[74]; /* Cached scene and course prop model handles. */
+-} M638ScenePropsView;
++/* Only these consumers are named; unknown intervals are not new storage. */
++typedef M638SceneView M638ScenePropsView;
+@@ -137,21 +131,2 @@
+-typedef struct M638SceneSplitView {
+-    u8 unk00[1672]; /* Scene state preceding the split transition. */
+-    M638CameraWork camera; /* Progress and horizontal position of the split. */
+-    u8 unk690[106]; /* No code names this field. */
+-    s16 side; /* Team side being brought to the full-screen view. */
+-} M638SceneSplitView;
+-typedef struct M638TeamFinishView {
+-    u8 unk00[8]; /* Team finish state preceding the output value. */
+-    f32 output; /* Current output passed to the finish presentation. */
+-    u8 unk0C[20]; /* No code names this field. */
+-    f32 source; /* Starting value blended into the finish presentation. */
+-    u8 unk24[488]; /* Team finish state preceding the finish model. */
+-    s16 model; /* Winning team's finish model handle. */
+-    u8 unk20E[242]; /* No code names this field. */
+-    f32 blend; /* Current visual blend for the team's finish presentation. */
+-    f32 base; /* Blend value used as the finish transition's starting point. */
+-    f32 elapsed; /* Frames elapsed in the finish transition. */
+-    s32 state; /* Finish callback phase. */
+-    u8 unk310[40]; /* No code names this field. */
+-    s16 variant; /* Team index used to select finish sounds and assets. */
+-} M638TeamFinishView;
++typedef M638SceneView M638SceneSplitView;
++typedef M638TeamView M638TeamFinishView;
+@@ -190,9 +165 @@
+-typedef struct M638SceneCourseView {
+-    u8 unk00[1728]; /* Scene state preceding course event timing. */
+-    f32 eventTimes[10]; /* Course motion times for the event hooks. */
+-    f32 endTime; /* Course motion time at the end of the segment. */
+-    s16 alternateLight; /* Nonzero selects alternate course lighting. */
+-    u8 unk6EE[14]; /* Scene course state preceding selected choices. */
+-    s16 choices[11]; /* Selected course event choices. */
+-    s16 models[74]; /* Cached model handles for the course scene. */
+-} M638SceneCourseView;
++typedef M638SceneView M638SceneCourseView;

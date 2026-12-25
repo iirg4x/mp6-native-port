@@ -1,0 +1,9 @@
+--- a/src/REL/m670dll/init.c
++++ b/src/REL/m670dll/init.c
+@@ -227,2 +227,4 @@
+-            obj->work[0] = i;
+-            obj->work[1] = (u32)player;
++            if (obj) {
++                /* Both callbacks resolve players through their slot. */
++                obj->work[0] = i;
++            }

@@ -1,0 +1,27 @@
+--- a/src/REL/m655DLL/player.cpp
++++ b/src/REL/m655DLL/player.cpp
+@@ -54,3 +54,3 @@
+-PlayerStartPosition lbl_1_data_458[entry_num] = {
+-    {{cmToWorld(-150.0f), cmToWorld(405.0f), cmToWorld(-750.0f)}},
+-    {{cmToWorld(90.0f), cmToWorld(405.0f), cmToWorld(-750.0f)}},
++PlayerStartPosition lbl_1_data_458[entry_num] = { /* PC: cmToWorld folded (constant init) */
++    {{-150.0f, 405.0f, -750.0f}},
++    {{90.0f, 405.0f, -750.0f}},
+@@ -58,4 +58,4 @@
+-Vec lbl_1_data_470[3] = {
+-    {cmToWorld(-250.0f), cmToWorld(405.0f), cmToWorld(-650.0f)},
+-    {cmToWorld(0.0f), cmToWorld(405.0f), cmToWorld(-650.0f)},
+-    {cmToWorld(250.0f), cmToWorld(405.0f), cmToWorld(-650.0f)},
++Vec lbl_1_data_470[3] = { /* PC: cmToWorld folded (constant init) */
++    {-250.0f, 405.0f, -650.0f},
++    {0.0f, 405.0f, -650.0f},
++    {250.0f, 405.0f, -650.0f},
+@@ -63 +63 @@
+-std::vector<PlayerWork *> sm_players;
++extern "C++" { MP6_REL_OBJECT(RelVector<PlayerWork *>, sm_players); }
+@@ -187 +187 @@
+-    std::vector<int> candidates;
++    RelVector<int> candidates;
+@@ -723 +723 @@
+-                          unsigned long attributes);
++                          u32 attributes); /* PC: framework chara_motion.h takes u32 */

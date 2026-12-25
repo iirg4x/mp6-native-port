@@ -11,9 +11,13 @@ SOURCE=ROOT/'third_party/aurora'
 
 def subjects(folder,reference_as_candidate=False):
     cp=(SOURCE/'lib/gx/command_processor.cpp').read_text()
+    gx=(SOURCE/'lib/gx/gx.cpp').read_text()
     header=(SOURCE/'lib/gx/gx.hpp').read_text()
+    start=gx.index('static u32 sVertexFetchValid = 0;')
+    end=gx.index('static void build_vertex_fetch_layout(',start)
+    (folder/'vertex_fetch_validity.inc').write_text(gx[start:end])
     start=cp.index('static inline bool repeated_vertex_format_register(')
-    end=cp.index('// XF register handler',start)
+    end=cp.index('\n}\n',cp.index('static void handle_cp(',start))+3
     subject=cp[start:end]
     reference=subject[subject.index('static void handle_cp('):]
     reference,count=re.subn(r'    (?:  )?if \(repeated_vertex_format_register\([^\n]+\)\) return;\n','',reference)

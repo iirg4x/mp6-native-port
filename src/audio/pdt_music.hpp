@@ -23,7 +23,8 @@ inline uint32_t music_be32(const uint8_t *p) {
     return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
 }
 
-inline std::vector<MusicTrack> music_catalog(const MusicRead &read, uint32_t size) {
+inline std::vector<MusicTrack> music_catalog(const MusicRead &read, uint32_t size,
+                                             bool (*include_track)(uint32_t) = nullptr) {
     uint8_t header[32];
     std::vector<MusicTrack> tracks;
     if (size < 32 || !read(0, header, sizeof(header)) || music_be16(header) != 1)
@@ -36,6 +37,10 @@ inline std::vector<MusicTrack> music_catalog(const MusicRead &read, uint32_t siz
         uint64_t(count) * 4 > coeff - list || (packs - coeff) % 32 || samples - packs < 32)
         return {};
     for (uint32_t id = 0; id < count; ++id) {
+        // The ID is the table index. Skip unrelated tracks before seeking to
+        // their offsets, stream headers and per-channel coefficient tables.
+        if (include_track && !include_track(id))
+            continue;
         uint8_t offset[4], pack[32];
         if (!read(list + id * 4, offset, 4))
             return {};
@@ -45,7 +50,7 @@ inline std::vector<MusicTrack> music_catalog(const MusicRead &read, uint32_t siz
         if (address < packs || uint64_t(address) + 32 > samples || !read(address, pack, 32))
             return {};
         // Bit 1 marks authored looping music. Non-looping jingles/cinematics
-        // are excluded here; the menu applies a narrower idle-only policy below.
+        // are excluded even for approved menu IDs.
         if (!(pack[0] & 2))
             continue;
         const uint32_t bytes = (music_be32(pack + 8) >> 1) & ~31u,
@@ -97,13 +102,7 @@ inline bool idle_music_track(uint32_t id) {
 }
 
 inline std::vector<MusicTrack> menu_music_catalog(const MusicRead &read, uint32_t size) {
-    auto tracks = music_catalog(read, size);
-    tracks.erase(
-        std::remove_if(tracks.begin(), tracks.end(),
-                       [](const MusicTrack &track) { return !idle_music_track(track.id); }),
-        tracks.end());
-    // No fallback to arbitrary looping music if no approved idle tracks exist.
-    return tracks;
+    return music_catalog(read, size, idle_music_track);
 }
 
 class MusicDecoder {

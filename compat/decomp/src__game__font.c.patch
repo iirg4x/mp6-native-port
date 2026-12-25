@@ -1,0 +1,5 @@
+--- a/src/game/font.c
++++ b/src/game/font.c
+@@ -2 +2 @@
+-#include "ank8x8_4b.inc"
++#include "mp6_disc_art.h"

@@ -1,0 +1,14 @@
+--- a/src/REL/m624DLL/attacker.cpp
++++ b/src/REL/m624DLL/attacker.cpp
+@@ -22 +22 @@
+-static Vec startPosition = { cmToWorld(0.0f), cmToWorld(400.0f), cmToWorld(-720.0f) };
++static Vec startPosition = { 0.0f, 400.0f, -720.0f }; /* PC: cmToWorld folded (constant init) */
+@@ -24 +24 @@
+-static long shakeFrames = secondsToFrames(2L);
++static long shakeFrames = (60 * 2L); /* PC: secondsToFrames folded (constant init) */
+@@ -46 +46 @@
+-    static Vec lightPosition = { 0.0f, cmToWorld(100.0f), cmToWorld(-2000.0f) };
++    static const Vec lightPosition = { 0.0f, 100.0f, -2000.0f }; /* PC: const, constant init */
+@@ -49 +49 @@
+-    m_light_id = fn_800288B4(model, &direction, &lightPosition, const_cast<GXColor *>(&lightColor));
++    m_light_id = fn_800288B4(model, &direction, const_cast<Vec *>(&lightPosition), const_cast<GXColor *>(&lightColor));

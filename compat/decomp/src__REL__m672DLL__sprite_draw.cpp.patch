@@ -1,0 +1,4 @@
+--- a/src/REL/m672DLL/sprite_draw.cpp
++++ b/src/REL/m672DLL/sprite_draw.cpp
+@@ -95,0 +96 @@
++    GXEnd();

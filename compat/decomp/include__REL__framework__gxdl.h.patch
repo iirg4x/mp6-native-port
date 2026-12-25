@@ -1,0 +1,17 @@
+--- a/include/REL/framework/gxdl.h
++++ b/include/REL/framework/gxdl.h
+@@ -4,3 +4,2 @@
+ 
+-#include <memory>
+ #include <utility>
+@@ -18,2 +17,3 @@
+ public:
++    MP6_REL_ALLOCATORS
+     DisplayListCache(long byteCount);
+@@ -24,4 +24,4 @@
+ private:
+-    std::auto_ptr<unsigned char> buffer; // Command bytes, released when the cache is destroyed.
+-    std::vector<DisplayListEntry> lists; // Cached keys in recording order, the newest list last.
++    RelVector<unsigned char> buffer; // Command bytes, released when the cache is destroyed.
++    RelVector<DisplayListEntry> lists; // Cached keys in recording order, the newest list last.
+     unsigned char *next; // Start of the unused part of the command buffer.

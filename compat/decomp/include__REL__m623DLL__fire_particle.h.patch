@@ -1,0 +1,4 @@
+--- a/include/REL/m623DLL/fire_particle.h
++++ b/include/REL/m623DLL/fire_particle.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

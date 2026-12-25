@@ -14,7 +14,7 @@ class WidescreenCamera(unittest.TestCase):
         rel = 'src/game/hsfman.c'
         dep = Path(apply_patches.require_pinned_decomp())
         source = apply_patches.apply_unified_diff((dep/rel).read_text(encoding='utf-8'),
-            (ROOT/'compat/decomp'/ (rel+'.patch')).read_text(encoding='utf-8'))
+            (ROOT/'compat/decomp'/ (rel.replace('/', '__')+'.patch')).read_text(encoding='utf-8'))
         definitions = re.search(r'^HU3D_CAMERA defCamera = \{.*?^\};', source, re.M | re.S).group()
         for name in ('Create', 'PerspectiveSet', 'ViewportSet', 'ScissorSet', 'Kill', 'AllKill'):
             definitions += '\n' + re.search(r'^void Hu3DCamera'+name+r'\([^;]+?\)\n\{.*?^\}', source, re.M | re.S).group()
@@ -35,6 +35,11 @@ class WidescreenCamera(unittest.TestCase):
             for call in row['calls']:
                 if call['api'] in ('Hu3DCameraPerspectiveSet', 'Hu3DCameraViewportSet', 'Hu3DCameraScissorSet'):
                     self.assertNotIn('mp6_widescreen_', call['args'], row['source'])
+                if call['api'] in ('C_MTXLightPerspective', 'MTXLightPerspective'):
+                    # Projecting a framebuffer copy uses the same aspect as the
+                    # scene camera. Its live aspect already includes widescreen.
+                    self.assertNotRegex(call['args'], r'(?:->|\.)aspect\s*\*\s*mp6_widescreen_scale_factor\(\)',
+                                        row['source'])
         source = (ROOT/'src/hsf/mp6_widescreen_extrude.c').read_text()
         self.assertNotIn('g_mp6WsCameras', source)
         self.assertIn('mp6_widescreen_camera_reapply();', source)

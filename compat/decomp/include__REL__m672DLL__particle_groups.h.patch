@@ -1,0 +1,28 @@
+--- a/include/REL/m672DLL/particle_groups.h
++++ b/include/REL/m672DLL/particle_groups.h
+@@ -35,0 +36 @@
++    MP6_REL_ALLOCATORS
+@@ -37 +38 @@
+-    std::vector<RisingParticle> particles;
++    RelVector<RisingParticle> particles;
+@@ -45 +46 @@
+-    const std::vector<RisingParticle> &list() const { return particles; }
++    const RelVector<RisingParticle> &list() const { return particles; }
+@@ -70,0 +72 @@
++    MP6_REL_ALLOCATORS
+@@ -76,2 +78,2 @@
+-    std::vector<CollidingParticle> particles;
+-    std::vector<CollisionObject *> targets;
++    RelVector<CollidingParticle> particles;
++    RelVector<CollisionObject *> targets;
+@@ -91 +93 @@
+-    const std::vector<CollidingParticle> &list() const { return particles; }
++    const RelVector<CollidingParticle> &list() const { return particles; }
+@@ -107,0 +110 @@
++    MP6_REL_ALLOCATORS
+@@ -112 +115 @@
+-    std::vector<RingParticle> items;
++    RelVector<RingParticle> items;
+@@ -118 +121 @@
+-    const std::vector<RingParticle> &list() const { return items; }
++    const RelVector<RingParticle> &list() const { return items; }

@@ -11,13 +11,10 @@
 #define GX_WRITE_U64(ui) aurora::gx::fifo::write_u64(static_cast<uint64_t>(ui))
 #define GX_WRITE_F32(f) aurora::gx::fifo::write_f32(static_cast<float>(f))
 
-// XF register write: opcode 0x10, address in XF space (0x1000+addr), then value
+// XF register write: opcode 0x10, address in XF space (0x1000+addr), then value.
+// [MP6] Through fifo::write_xf_reg, where a material capture can take it.
 #define GX_WRITE_XF_REG(addr, value)                                                                                   \
-  do {                                                                                                                 \
-    GX_WRITE_U8(0x10);                                                                                                 \
-    GX_WRITE_U32(0x1000 + (addr));                                                                                     \
-    GX_WRITE_U32(value);                                                                                               \
-  } while (0)
+  aurora::gx::fifo::write_xf_reg(static_cast<uint32_t>(addr), static_cast<uint32_t>(value))
 
 // XF register write for u32 data (no address header - used in bulk writes)
 #define GX_WRITE_XF_REG_2(addr, value)                                                                                 \
@@ -31,12 +28,9 @@
     GX_WRITE_F32(value);                                                                                               \
   } while (0)
 
-// BP (RAS) register write: opcode 0x61, then 32-bit value (upper 8 bits = reg ID)
-#define GX_WRITE_RAS_REG(value)                                                                                        \
-  do {                                                                                                                 \
-    GX_WRITE_U8(0x61);                                                                                                 \
-    GX_WRITE_U32(value);                                                                                               \
-  } while (0)
+// BP (RAS) register write: opcode 0x61, then 32-bit value (upper 8 bits = reg ID).
+// [MP6] Through fifo::write_bp_reg, where a material capture can take it.
+#define GX_WRITE_RAS_REG(value) aurora::gx::fifo::write_bp_reg(static_cast<uint32_t>(value))
 
 // CP register write with base/stride tracking for indexed arrays
 // GX_WRITE_SOME_REG2: CP array base address
@@ -160,6 +154,12 @@ struct __GXData_struct {
                     // bit 2: gen mode
                     // bit 3: VCD
                     // bit 4: VAT
+
+  // Saved and restored with the BP shadow when recording a display list.
+  struct {
+    u32 left, top, width, height;
+    bool extended;
+  } logicalScissor;
 };
 
 extern __GXData_struct* __gx;

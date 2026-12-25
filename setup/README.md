@@ -54,17 +54,8 @@ copy the whole `dist\` folder anywhere you like.
    and extracts it (via `nod`, the same disc-image library
    `src/content/content_import.cpp` uses for the Android on-device
    import) into the decomp checkout's `orig/GP6E01/` folder -- never into
-   this repository, never anywhere else. By default this skips
-   `files/movie/` (336MB of FMVs not needed to build or boot to the menu
-   slice this port currently covers) -- pass `--include-movies` for a
-   completely full extraction. Also runs the decomp's own (pre-existing)
-   `dtk dol split` step just far enough to materialize the small data
-   blobs (`build/GP6E01/include/*.inc`) several source files `#include`
-   directly -- this needs only the small `dtk` CLI (which the decomp
-   project's own tooling fetches from its GitHub release automatically,
-   exactly as it always has), never the MWCC/binutils/sjiswrap toolchain
-   the decomp's own byte-matching gate uses (this port never needs that
-   gate at all).
+   this repository. The game reads the graphics it needs from that local
+   tree when it starts.
 5. **Aurora** (the GX/VI/PAD/CARD/RmlUi backend) -- detects an existing,
    ready-to-link build and reuses it (the common case, and the only case
    this project's own verification exercised: building Aurora is a heavy,
@@ -89,11 +80,9 @@ copy the whole `dist\` folder anywhere you like.
 | Flag | Meaning |
 |---|---|
 | `--disc PATH` | Your disc image or an already-extracted folder. Prompted for if omitted. |
-| `--include-movies` | Also extract `files/movie/` (336MB, not currently needed). |
 | `--force-disc` | Re-extract even if `orig/GP6E01` already looks complete. |
 | `--decomp-url URL` | Override the decomp git remote (default: the fork, or `$MP6_DECOMP_URL`). |
 | `--decomp-ref SHA` | Override the pinned commit (default: read from `docs/DECOMP_DEPENDENCY.md`). |
-| `--aurora-url URL` | Override the Aurora git remote (default: `encounter/aurora`, or `$MP6_AURORA_URL`). |
 | `--build-aurora` | Attempt a from-scratch Aurora build if one isn't already present. |
 | `--headless-only` / `--windowed-only` | Build only one of the two exe modes (default: both). |
 | `--dist-dir PATH` | Where to assemble the runnable build (default: `dist/` next to this file's parent). |

@@ -1,0 +1,7 @@
+--- a/src/REL/m654DLL/sprite_draw.cpp
++++ b/src/REL/m654DLL/sprite_draw.cpp
+@@ -90,0 +91 @@
++    GXEnd();
+@@ -93 +94 @@
+-ParameterInterpolation lbl_1_bss_A8(0.0f, 0);
++MP6_REL_OBJECT_INIT(ParameterInterpolation, lbl_1_bss_A8, 0.0f, 0);

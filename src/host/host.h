@@ -1,22 +1,8 @@
-/* MP6 native port -- the src/host/ seam.
- *
- * Every OS-facing runtime mechanic the port needs, behind one small
- * interface, so a new platform is one new backend file instead of a sweep
- * over platform files. Backends: host_win32.c (links into BOTH build modes,
- * headless and windowed) and host_android.c. The seam core is
- * deliberately SDL-free: the --headless build links no SDL at all
- * (tools/build.py's platform-unit split).
- *
- * What is deliberately NOT here: everything SDL3 already abstracts (audio
- * out, window/aspect, keyboard/gamepad), stdout (every gate is
- * stdout-scrape based; it works on all targets), and the win32
- * console-repositioning nicety (aurora_bridge.c; win32-only by nature, so
- * that one aurora-flavor TU keeps its own windows.h include).
- *
- * Types: this header is included from BOTH compile flavors (decomp-flag
- * TUs with the decomp's dolphin types, and aurora-flag TUs with aurora's),
- * so it depends only on <stdint.h>/<stddef.h>, never on either dolphin.h.
- */
+/* The OS seam: every OS-facing mechanism behind one small interface, so a
+ * platform is one backend file (host_win32.c in both builds, host_android.c,
+ * host_emscripten.c). SDL-free, since headless links no SDL; things SDL already
+ * covers (audio, window, input) aren't here. Depends only on stdint/stddef,
+ * because both the decomp and Aurora compile flavours include it. */
 #ifndef MP6_HOST_H
 #define MP6_HOST_H
 
@@ -80,21 +66,10 @@ typedef struct Mp6DateTime {
  * Lifecycle (2)
  * --------------------------------------------------------------------- */
 
-/* One-time host-side timing setup: raises the OS timer resolution for the
- * life of the process (win32: winmm timeBeginPeriod(1), resolved at
- * runtime via LoadLibraryA) and registers its own atexit() teardown
- * (timeEndPeriod). Idempotent -- later calls return the first call's
- * result.
- *
- * Returns nonzero if the resolution push took effect, 0 if unavailable
- * (winmm missing / timeBeginPeriod refused) -- the tick throttle prints
- * that status in its "[MP6-TICK] tick throttle active" boot line.
- *
- * Call-site policy is the caller's, not this function's: the tick
- * throttle calls it only when the throttle actually engages (MP6_TICK_HZ=0
- * must keep loading no winmm and pushing no timer resolution), so nothing
- * else should call this "for completeness". Android backend: a no-op
- * returning nonzero. */
+/* Raise the OS timer resolution for the process (win32: timeBeginPeriod(1)
+ * via LoadLibrary, undone atexit). Idempotent; nonzero when it took effect.
+ * Only the tick throttle calls it, when pacing engages (MP6_TICK_HZ=0 must
+ * load no winmm). Android: a no-op returning nonzero. */
 int mp6_host_init(void);
 
 /* Installs the host's crash reporting: win32 = a dbghelp
@@ -132,17 +107,12 @@ uint64_t mp6_host_monotonic_ns(void);
  * the same "coarse is fine" contract. */
 void mp6_host_sleep_ns(uint64_t ns);
 
-/* Precise absolute-deadline sleep (deadline on the mp6_host_monotonic_ns
- * clock) for the tick throttle: blocks in the OS until just before the
- * deadline, aiming early by the timer's measured wake-up lateness
- * (host_precise_sleep.h), so the caller spins only a short tail instead of
- * the last couple of milliseconds. Returns 1 when it handled the wait (it
- * may return at once when the deadline is already within that margin), 0
- * when this host has no precise sleep or it is switched off -- the caller
- * then keeps its coarse sleep plus spin. win32: a high-resolution waitable
- * timer, on by default. android: clock_nanosleep(TIMER_ABSTIME), off by
- * default (sleeping inside the tick lets the S22+'s governor drop clocks).
- * web: none. MP6_PRECISE_SLEEP=0/1 overrides the default. */
+/* Sleep until just before an absolute monotonic deadline, aiming early by the
+ * timer's measured lateness (host_precise_sleep.h), so the caller spins only a
+ * short tail. 1 = handled, 0 = not available here (keep the coarse sleep and
+ * spin). win32: waitable timer, on by default; Android: clock_nanosleep, off
+ * by default (sleeping lets the S22+ governor drop clocks); web: none.
+ * MP6_PRECISE_SLEEP=0|1 overrides. */
 int mp6_host_sleep_until_ns(uint64_t deadlineNs);
 
 /* Local wall-clock calendar time, for the one RTC-seed consumer
@@ -161,41 +131,28 @@ void mp6_host_wallclock(Mp6DateTime *out);
  * graphics/launcher allocations can fragment the low 4 GB. No heap setting is
  * latched and no pages committed here. Idempotent; zero means reservation failed. */
 int mp6_host_memory_prepare(void);
+/* Preserve the whole range for saved stack addresses. Commit each slot
+ * on creation or before restoring a verified quick-save into it. */
+void *mp6_host_win32_coro_pool(void);
+void *mp6_host_win32_coro_slot(int slot);
+/* The unused final heap keeps its address range and its root block.
+ * Give its backing back to Windows until a caller needs that heap. */
+void mp6_host_win32_defer_space(void *heap, size_t bytes);
+size_t mp6_host_win32_deferred_space(void);
+int mp6_host_win32_commit_space(void);
 #endif
 
-/* Reserve+commit a game-visible arena, preferring the fixed low candidate bases
- * (0x80000000 first -- game/memory.c's BLOCK_CHECK high-bit check; full
- * candidate list and rationale in the backends). Windows consumes its early
- * reservations; other requests also search free low-address regions. An
- * OS-chosen fallback is accepted only when
- * the ENTIRE reservation remains below 4 GB. Returns NULL when allocation
- * fails or that invariant cannot be met; callers keep their own
- * [FATAL]+exit policy. win32:
- * VirtualAlloc(MEM_RESERVE|MEM_COMMIT). android: mmap over the same
- * candidate list.
- *
- * `preferredBase` is tried BEFORE the candidate list; 0 means "no
- * preference" and is the historical first-fit behaviour exactly. It exists
- * because first-fit makes the SECOND reservation's address a function of
- * the FIRST one's SIZE: the game arena is reserved first and its extent is
- * now a setting (Expanded heaps -- 256 MB or 550 MB, see
- * include/mp6_heap_scale.h), which silently relocated the coroutine
- * stack pool from 0x90000000 to 0xB0000000 the first time the arena grew
- * past 256 MB. Coroutine stacks are the one region a savestate cannot
- * relocate -- the captured stacks hold absolute saved SPs and frame
- * pointers into the pool -- so a moving pool base turns every cross-setting
- * restore into ERR_LAYOUT_MISMATCH. A caller that needs an address
- * independent of what was reserved before it names one. */
+/* Reserve and commit a game-visible region at the low candidate bases
+ * (0x80000000 first, for game/memory.c's high-bit check); an OS-chosen address
+ * is accepted only if the whole region is below 4 GB. NULL on failure; callers
+ * own the fatal policy. preferredBase (0 = none) is tried first: the arena's
+ * size is now a setting, and with first-fit that moved the coroutine pool,
+ * whose saved stack pointers a savestate can't relocate. */
 void *mp6_host_arena_reserve(uintptr_t preferredBase, size_t size);
 
-/* Nonzero iff the running game image (code + statics) sits entirely below
- * 4 GB -- the "whole image low" invariant every u32<->pointer round-trip
- * relies on (code addresses live in jmp_buf.lr and OSModuleHeader
- * prolog/epilog). win32: GetModuleHandle(NULL) base + GetModuleInformation
- * size (the image is linked at 0x10000000 with ASLR off, so this holds by
- * construction). 0 also on query failure -- callers treat that as "cannot
- * prove the invariant" and fail closed. Consumed by main_native.c's boot
- * assert. */
+/* Nonzero if the game image (code and statics) is entirely below 4 GB, which
+ * u32 <-> pointer round-trips rely on. 0 on query failure too, so the boot
+ * assert in main_native.c fails closed. */
 int mp6_host_image_below_4gb(void);
 
 /* One writable PE/ELF section of the running image, as reported by
@@ -246,22 +203,14 @@ int    mp6_coro_savestate_rehydrate(void);
  * (NULL when out of memory). */
 void  *mp6_host_web_coro_pool(void);
 void  *mp6_host_web_coro_slot(int slot);
-/* NOTE (review C18): two further accessors (slot_of / from_slot) existed
- * here with a comment claiming process_native.c serializes its coroutine
- * handles as slot indices. It does not, and never needed to: the wrapper
- * array is a pinned static, so raw Mp6Coro* pointers restore as-is. The
- * dead exports were removed rather than left to mislead -- if the wrappers
- * ever move off the static array (the fiber backend heap-allocates, for
- * one), restored scheduler tables break and THAT design change must bring
- * real index serialization with it. */
+/* Coroutine handles restore as raw pointers because the wrapper array is a
+ * pinned static; moving them to the heap would need index serialization. */
 
 /* ---------------------------------------------------------------------
  * Paths & filesystem (4)
  *
- * Path-result contract (all three _dir/_root functions): returns 0 and a
- * NUL-terminated path in buf on success; nonzero (buf contents undefined)
- * when the host cannot resolve one, in which case the caller keeps its
- * own fallback. Paths may be relative (see mp6_host_save_dir).
+ * The _dir/_root functions return 0 with a NUL-terminated path in buf, or
+ * nonzero and the caller keeps its fallback. Paths may be relative.
  * --------------------------------------------------------------------- */
 
 /* The extracted disc tree's root ("<...>/GP6E01" -- the directory holding
@@ -279,11 +228,8 @@ int mp6_host_disc_root(char *buf, size_t n);
  * them. android: "<app files dir>/saves". */
 int mp6_host_save_dir(char *buf, size_t n);
 
-/* Base directory for config/diagnostic output (framescope dumps, wav
- * dumps, ...). win32: "." -- the cwd, where every current diagnostic
- * writer's relative fopen already lands; those writers are portable C and
- * keep their own relative paths, so this is currently uncalled
- * (interface-completeness for platforms that need a real writable dir). */
+/* Base directory for the port's own cache files (the decode-ahead index and
+ * the disc prefetch list). win32: "." -- the cwd. */
 int mp6_host_pref_dir(char *buf, size_t n);
 
 /* Create a directory (parents NOT created; mirrors CreateDirectoryW /
@@ -310,40 +256,20 @@ int mp6_host_sync_file_path(const char *path);
 int mp6_host_atomic_replace_file(const char *replacement, const char *destination);
 
 /* ---------------------------------------------------------------------
- * Coroutines (3) -- the HuPrc process scheduler's context backend
- *
- * The default backend is minicoro running on caller-provided stacks
- * carved from the low arena (see coro_arena.c); win32 fibers are retained
- * as a compile-time fallback (-DMP6_CORO_FIBERS) behind the same three
- * functions.
+ * Coroutines (3): the HuPrc scheduler's context backend. Default is minicoro
+ * on stacks from the low arena (coro_arena.c); -DMP6_CORO_FIBERS selects
+ * win32 fibers.
  * --------------------------------------------------------------------- */
 
-/* Create a suspended coroutine that will run fn(arg) when first switched
- * to. `stack`/`stack_size`: caller-provided stack storage for backends
- * that support it; the win32 FIBER backend ignores `stack` (fibers always
- * get an OS-managed stack) and passes stack_size to CreateFiber as the
- * stack commit size. fn must never return (HuPrc processes end via
- * HuPrcEnd -> mp6_coro_switch(NULL) -> mp6_coro_destroy from the
- * dispatcher; process_native.c's trampoline FATALs first if game code
- * ever plain-returns).
- *
- * On creation failure the win32 backend prints a
- * "[FATAL] process_native: ..." line and exits(1), so on win32 this never
- * returns NULL. (A future backend may return NULL; callers today rely on
- * the fatal contract.) */
+/* A suspended coroutine running fn(arg) when first switched to. stack and
+ * stack_size are caller storage (the fiber backend ignores stack). fn never
+ * returns: processes end via HuPrcEnd, and the trampoline fails loudly if one
+ * returns. win32 exits on creation failure instead of returning NULL. */
 Mp6Coro *mp6_coro_create(void (*fn)(void *), void *arg, void *stack, size_t stack_size);
 
-/* The one switch primitive, both directions:
- *   - mp6_coro_switch(c): dispatcher side. Saves the CURRENT context as
- *     "the dispatcher" (lazily converting the calling thread on first
- *     use), runs c until it switches back, then restores the previous
- *     dispatcher context pointer (nesting discipline for dispatch-within-
- *     dispatch, e.g. HuPrcDispatch from inside a process).
- *   - mp6_coro_switch(NULL): process side. Yields straight back to the
- *     dispatcher context that switched this coroutine in. Full stack
- *     state is preserved; the next switch-to resumes exactly here.
- * NOT thread-safe across OS threads by design -- the whole HuPrc
- * scheduler runs on the game's one main thread. */
+/* The one switch primitive: mp6_coro_switch(c) runs c from the dispatcher
+ * (nesting restores the previous dispatcher); mp6_coro_switch(NULL) yields
+ * back to it. Game thread only. */
 void mp6_coro_switch(Mp6Coro *to);
 
 /* Destroy a SUSPENDED coroutine (never the one currently running -- same
@@ -367,15 +293,21 @@ void mp6_host_mutex_init(Mp6Mutex *m);
 void mp6_host_mutex_lock(Mp6Mutex *m);
 void mp6_host_mutex_unlock(Mp6Mutex *m);
 
-/* Start a detached-lifetime background thread running fn(arg). Used ONLY
- * by the opt-in MP6_AUDIO_LEAKTEST_* stress hooks; those threads run for
- * the life of the process (their loops never return). Returns 0 on
- * success, else a nonzero OS-specific error code (win32: GetLastError())
- * which callers include in their failure prints. The win32 backend
- * deliberately does NOT CloseHandle the created thread's handle: the
- * handle count is an observable diagnostic (leakgate.py samples it), and
- * these process-lifetime threads keep a stable count either way. */
+/* Start a process-lifetime background thread (decode-ahead, disc prefetch and
+ * savestate workers, the audio leak-test hooks). Returns 0 or an OS error
+ * code. win32 never closes the handle; leakgate.py samples the handle count,
+ * which stays stable. */
 int mp6_host_thread_start(void (*fn)(void *), void *arg);
+/* Names the calling thread for profilers (Android: what /proc, simpleperf and
+ * Perfetto show; every game thread was "SDLThread"). At most 15 characters.
+ * Elsewhere a no-op. */
+void mp6_host_thread_name(const char *name);
+/* The calling thread builds frames: keep it on fast cores at full clock. */
+void mp6_host_thread_frame_priority(void);
+/* When the display last started a refresh, on the mp6_host_monotonic_ns
+ * clock. 0 where the platform does not say (the caller then keeps a grid of
+ * its own). Android: the compositor's frame callback. */
+int64_t mp6_host_display_vsync_ns(void);
 
 /* Counting semaphore for background workers (src/os/decode_ahead.c).
  * Returns 0 from init when the platform has no threads (the web build),
@@ -384,6 +316,9 @@ int mp6_host_thread_start(void (*fn)(void *), void *arg);
 int mp6_host_sem_init(Mp6Sem *s);
 void mp6_host_sem_post(Mp6Sem *s);
 void mp6_host_sem_wait(Mp6Sem *s);
+/* Wait for a post until an absolute mp6_host_monotonic_ns time: 1 = taken,
+ * 0 = the time came first. The thread sleeps in the system for all of it. */
+int mp6_host_sem_wait_until_ns(Mp6Sem *s, uint64_t deadlineNs);
 
 /* Logical CPUs this process may run on (its affinity mask), at least 1. */
 int mp6_host_cpu_count(void);

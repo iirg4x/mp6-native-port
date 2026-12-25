@@ -1,0 +1,5 @@
+--- a/include/REL/m655DLL/player_list.h
++++ b/include/REL/m655DLL/player_list.h
+@@ -6 +6 @@
+-typedef std::vector<void *> PlayerList;
++typedef RelVector<void *> PlayerList;

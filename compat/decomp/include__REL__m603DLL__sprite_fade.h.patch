@@ -1,0 +1,5 @@
+--- a/include/REL/m603DLL/sprite_fade.h
++++ b/include/REL/m603DLL/sprite_fade.h
+@@ -18,0 +19,2 @@
++    MP6_REL_ALLOCATORS
++public:

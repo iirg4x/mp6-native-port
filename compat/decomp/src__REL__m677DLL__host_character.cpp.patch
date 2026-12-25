@@ -1,0 +1,5 @@
+--- a/src/REL/m677DLL/host_character.cpp
++++ b/src/REL/m677DLL/host_character.cpp
+@@ -15 +15 @@
+-const unsigned long motionData[] = {
++const u32 motionData[] = {

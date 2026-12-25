@@ -1,0 +1,5 @@
+--- a/include/gssdk/gsapi.h
++++ b/include/gssdk/gsapi.h
+@@ -113 +113 @@
+-void gsapi_EngineRestart();
++void gsapi_EngineRestart(int unused);

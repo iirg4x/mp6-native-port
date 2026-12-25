@@ -1,0 +1,71 @@
+--- a/src/board/capthrow.c
++++ b/src/board/capthrow.c
+@@ -21 +21 @@
+-#include "game/board/window.h"
++#include "mp6_board.h"
+@@ -27,0 +28,4 @@
++#include <stdio.h>
++#include <string.h>
++
++extern BOOL mbev_CapPlayerMotShiftCheck(int playerNo);
+@@ -67,4 +71,5 @@
+-extern void mbev_CapEffRingHitAdd(OMOBJ *obj, HuVecF pos, HuVecF rot,
+-    HuVecF scale);
+-extern int mbev_CapEffExplodeAdd(OMOBJ *obj, HuVecF pos, HuVecF vel,
+-    float active, float angleStep, float fadeStep, GXColor color);
++/* MP6_NATIVE_PORT: use the pointer signatures defined by capevent.c. */
++extern void mbev_CapEffRingHitAdd(OMOBJ *obj, HuVecF *pos, HuVecF *rot,
++    HuVecF *scale);
++extern int mbev_CapEffExplodeAdd(OMOBJ *obj, HuVecF *pos, HuVecF *vel,
++    float active, float angleStep, float fadeStep, GXColor *color);
+@@ -72 +77 @@
+-extern void mbev_CapEffDustHeavyAdd(OMOBJ *obj, HuVecF pos);
++extern void mbev_CapEffDustHeavyAdd(OMOBJ *obj, HuVecF *pos);
+@@ -86 +91 @@
+-    HuVecF moveDir);
++    HuVecF *moveDir);
+@@ -315,2 +320,2 @@
+-        mbev_CapEffRingHitAdd(work->ringObj, playerPosNext, playerRot,
+-            ringScale);
++        mbev_CapEffRingHitAdd(work->ringObj, &playerPosNext, &playerRot,
++            &ringScale);
+@@ -576,4 +581,8 @@
+-        diceFaceOrCoinAmount = kuriboCoinTbl[
+-            (diceFaceOrCoinAmount = mbDiceExec(payerPlayerNo,
+-                CAPTHROW_DICE_TYPE_KURIBO, diceKuriboNumTbl,
+-                diceFaceOrCoinAmount, TRUE, TRUE, NULL, 0)) - 1];
++        /* The event may replace the requested face. Only a completed roll
++         * can index the one-based payout table. Keep the normal cleanup path. */
++        int rolledFace = mbDiceExec(payerPlayerNo,
++            CAPTHROW_DICE_TYPE_KURIBO, diceKuriboNumTbl,
++            diceFaceOrCoinAmount, TRUE, TRUE, NULL, 0);
++        diceFaceOrCoinAmount = rolledFace >= 1 &&
++            rolledFace <= (int)(sizeof(kuriboCoinTbl) / sizeof(kuriboCoinTbl[0]))
++            ? kuriboCoinTbl[rolledFace - 1] : 0;
+@@ -616 +625 @@
+-        mbWinTopInsertMesSet((u32)coinAmountText, 0);
++        mp6_board_window_top_insert_text(coinAmountText, 0);
+@@ -798,2 +806,0 @@
+-            /* Both particle batches compute RGB shades, but the burst helper forces RGB to white.
+-             * The shade samples still advance the RNG; the supplied alpha is preserved. */
+@@ -805 +812 @@
+-            mbev_CapEffExplodeAdd(work->explodeObj, effectVector, particleVelocity,
++            mbev_CapEffExplodeAdd(work->explodeObj, &effectVector, &particleVelocity,
+@@ -808 +815 @@
+-                (MBCapsuleEffRandF() * 0.2f) + 0.33f, particleColor);
++                (MBCapsuleEffRandF() * 0.2f) + 0.33f, &particleColor);
+@@ -863 +870 @@
+-            mbev_CapEffExplodeAdd(work->explodeObj, effectVector, particleVelocity,
++            mbev_CapEffExplodeAdd(work->explodeObj, &effectVector, &particleVelocity,
+@@ -866 +873 @@
+-                (MBCapsuleEffRandF() * 0.2f) + 0.33f, particleColor);
++                (MBCapsuleEffRandF() * 0.2f) + 0.33f, &particleColor);
+@@ -902 +909 @@
+-    mbev_CapPlayerMoveVelSet(work->playerNo, 3.266667f, effectVector);
++    mbev_CapPlayerMoveVelSet(work->playerNo, 3.266667f, &effectVector);
+@@ -1415 +1422 @@
+-            mbev_CapEffDustHeavyAdd(work->explodeObj, actorPos);
++            mbev_CapEffDustHeavyAdd(work->explodeObj, &actorPos);
+@@ -2705 +2712 @@
+-    mbev_CapEffDustHeavyAdd(work->explodeObj, playerPos);
++    mbev_CapEffDustHeavyAdd(work->explodeObj, &playerPos);

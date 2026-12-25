@@ -1,0 +1,9 @@
+--- a/include/game/mic.h
++++ b/include/game/mic.h
+@@ -54,0 +55,6 @@
++/* Recovered definitions in game/mic.c that the header does not declare;
++ * shared by native mode consumers. */
++void HuMCShiftsSet(u32 shifts);
++void HuMCVolSampleCreate(void);
++s32 HuMCVolGet(s32 minDb, u32 scale);
++

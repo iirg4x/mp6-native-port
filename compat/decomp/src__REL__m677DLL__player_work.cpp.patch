@@ -1,0 +1,21 @@
+--- a/src/REL/m677DLL/player_work.cpp
++++ b/src/REL/m677DLL/player_work.cpp
+@@ -38,4 +38,4 @@
+-    { cmToWorld(-400.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(-135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(135.0f), 0.0f, cmToWorld(400.0f) },
+-    { cmToWorld(400.0f), 0.0f, cmToWorld(400.0f) },
++    { -400.0f, 0.0f, 400.0f },
++    { -135.0f, 0.0f, 400.0f },
++    { 135.0f, 0.0f, 400.0f },
++    { 400.0f, 0.0f, 400.0f },
+@@ -64,3 +64,3 @@
+-    registerEventCallback(&events, std::bind1st(std::mem_fun(&PlayerWork::fn_1_1D70C), this), 2);
+-    registerEventCallback(&events, std::bind1st(std::mem_fun(&PlayerWork::fn_1_1D1E0), this), 4);
+-    registerEventCallback(&events, std::bind1st(std::mem_fun(&PlayerWork::fn_1_1D748), this), 5);
++    registerEventCallback(&events, [this](const EventPacket &packet) { fn_1_1D70C(packet); }, 2);
++    registerEventCallback(&events, [this](const EventPacket &packet) { fn_1_1D1E0(packet); }, 4);
++    registerEventCallback(&events, [this](const EventPacket &packet) { fn_1_1D748(packet); }, 5);
+@@ -234 +234 @@
+-void enqueuePlayerRoute(PlayerWork *self, std::vector<Vec> *path, float speed)
++void enqueuePlayerRoute(PlayerWork *self, RelVector<Vec> *path, float speed)

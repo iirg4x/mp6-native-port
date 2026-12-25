@@ -3,7 +3,7 @@
  * See docs/DEBUGGING.md. */
 #include "dolphin.h"
 #include "game/hu3d.h"
-#include "mp6_draw_census.h"
+#include "mp6_diag.h"
 
 #include <stdio.h>
 #include <stdlib.h>

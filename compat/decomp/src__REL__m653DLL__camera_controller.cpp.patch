@@ -1,0 +1,4 @@
+--- a/src/REL/m653DLL/camera_controller.cpp
++++ b/src/REL/m653DLL/camera_controller.cpp
+@@ -86,1 +85,0 @@
+-        printf("EVENT_ENV_RESULT_CAM\n");

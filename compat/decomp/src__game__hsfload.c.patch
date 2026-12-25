@@ -1,0 +1,125 @@
+--- a/src/game/hsfload.c
++++ b/src/game/hsfload.c
+@@ -3,0 +4 @@
++#include "game/memory.h"
+@@ -6 +7,8 @@
+-
++#include "mp6_hsf_native.h"
++
++/* The original 32-bit, big-endian in-place loader is not a callable native
++ * fallback: LoadHSF below unconditionally routes real input through the
++ * checked native deserializer. Keep the original implementation in the
++ * source patch as format provenance, but do not compile pointer-truncating
++ * dead code into the 64-bit port. */
++#if 0
+@@ -60,0 +69,5 @@
++#endif
++char *StringTable;
++static s32 SearchObjectSetName(HSF_DATA *model, char *name);
++static char *GetString(u32 *stringOffset);
++
+@@ -65,28 +78,37 @@
+-    HSF_DATA *model;
+-    Model.root = NULL;
+-    objtop = NULL;
+-    FileLoad(hsfFile);
+-    SceneLoad();
+-    ColorLoad();
+-    PaletteLoad();
+-    BitmapLoad();
+-    MaterialLoad();
+-    AttributeLoad();
+-    VertexLoad();
+-    NormalLoad();
+-    STLoad();
+-    FaceLoad();
+-    ObjectLoad();
+-    CenvLoad();
+-    SkeletonLoad();
+-    PartLoad();
+-    ClusterLoad();
+-    ShapeLoad();
+-    MapAttrLoad();
+-    MotionLoad();
+-    MatrixLoad();
+-    model = SetHsfModel();
+-    InitEnvelope(model);
+-    objtop = NULL;
+-    return model;
+-
++    /* Real HSF (3D model) loading now goes through a from-scratch native
++     * deserializer (src/hsf/hsf_load_native.c) that reads this
++     * file's big-endian, 32-bit-pointer-width bytes explicitly (never
++     * in-place, unlike every *Load() function below) and builds a fresh,
++     * natively-laid-out HSF_DATA graph -- see that file's own header
++     * comment for the full architecture. This replaces an earlier inert
++     * stub: calling any of the *Load() functions below directly on this
++     * port's raw (unswapped, wrong-stride-on-64-bit) bytes is what
++     * produced that stub's genuine Windows access violation a few
++     * seconds after the Nintendo logo. The legacy functions remain visible
++     * below under #if 0 as format provenance; compiling them would retain
++     * unreachable 32-bit pointer truncations in this 64-bit build. See
++     * hsf_load_native.c for the checked logic that replaced them.
++     *
++     * MP6_HSF_STUB=1 (a debugging aid that loads every model empty) is
++     * handled inside MP6_LoadHSFNative. */
++    /* Replicates the ONE global side effect of the original FileLoad()
++     * that this body-replacement dropped, but only after the native loader
++     * has validated the allocation, full section graph, and string extent.
++     * The native deserializer keeps a
++     * MotionOnly (standalone joint-motion) file's HSF_TRACK.target as the
++     * RAW 16-bit string offset -- deliberately and faithfully, mirroring
++     * the original MotionLoadTransform's own `if(objtop)` gate (see
++     * src/hsf/hsf_load_native.c's LoadMotion, HSF_TRACK_TRANSFORM
++     * case) -- expecting GAME code to resolve it later: JointModel_Motion
++     * -> SearchObjectIndex -> SetName -> GetString(`&StringTable[*strOfs]`),
++     * against this global, which on hardware always points at the MOST
++     * RECENTLY loaded file's string section -- and the most recent load
++     * when JointModel_Motion runs is exactly the motion file itself
++     * (Hu3DJointMotionData loads it moments before). First organically
++     * reached by mdseldll's fn_1_88D0 (mode select is the first flow to
++     * use standalone joint-motion files); with the global stuck NULL the
++     * checked build panics ("applying non-zero offset 14 to null
++     * pointer"). MP6_LoadHSFNative clears the out-pointer before preflight;
++     * malformed input therefore leaves this global NULL and returns a safe
++     * inert model instead of publishing an attacker-controlled address. */
++    return MP6_LoadHSFNative(hsfFile, &StringTable);
+@@ -117,0 +140 @@
++#if 0
+@@ -179,0 +203 @@
++#endif
+@@ -186,0 +211 @@
++#if 0
+@@ -1053,0 +1079 @@
++#endif
+@@ -1061,0 +1088,4 @@
++    if(name == NULL) {
++        buf[0] = '\0';
++        return buf;
++    }
+@@ -1067 +1097 @@
+-            name = (s8 *)nameP+1;
++            name = (s8 *)nameP + 1;
+@@ -1072 +1102 @@
+-    while(*name) {
++    while(*name && (size_t)index < sizeof(buf) - 1u) {
+@@ -1076 +1106 @@
+-        if(*name == '_' && !isalpha(name[1])) {
++        if(*name == '_' && !isalpha((unsigned char)name[1])) {
+@@ -1091 +1121,3 @@
+-    s32 temp = 0;
++    if(name1 == NULL || name2 == NULL) {
++        return name1 == name2 ? 0 : (name1 == NULL ? -1 : 1);
++    }
+@@ -1093,0 +1126 @@
++#if 0
+@@ -1483,0 +1517 @@
++#endif
+@@ -1497,0 +1532 @@
++#if 0
+@@ -1605,0 +1641 @@
++#endif
+@@ -1612,0 +1649 @@
++#if 0
+@@ -1619,0 +1657 @@
++#endif

@@ -1,0 +1,8 @@
+--- a/include/REL/m699Dll/collision.h
++++ b/include/REL/m699Dll/collision.h
+@@ -12 +12 @@
+-    void (*callback)(void *self, void *other);
++    s32 (*callback)(void *self, void *other);
+@@ -33 +33 @@
+-    void (*update)(s32 id);
++    void (*update)(OMOBJ *object);

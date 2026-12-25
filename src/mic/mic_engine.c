@@ -20,9 +20,11 @@
  * savestates with the game that owns them); everything the running process
  * owns is in mic_host.c. */
 
+#include "mp6_build.h"
 #include "dolphin.h"
 #include "dolphin/mic.h"
 #include "dolphin/m2s.h"
+#include "gssdk/gsapi.h"
 
 #include "mp6_mic.h"
 #include "mic_internal.h"
@@ -205,23 +207,11 @@ static float phrase_score(const char *heard, const char *phrase)
 typedef struct MicContext {
     int used;
     int count;                             /* spellings, silence markers included */
-    char raw[MIC_SPELLINGS][MIC_RAW_LEN];  /* as on disc, for gsapi_EngineGetParam */
     char phrase[MIC_SPELLINGS][MIC_HOST_PHRASE_LEN];
 } MicContext;
 
-/* game/mic.c's candidate node, field for field (MicResultNode_s). */
-typedef struct MicResultNode {
-    s32 status;
-    u16 count;
-    u16 score;
-    s32 *result;
-    struct MicResultNode *next;
-} MicResultNode;
-
-typedef void (*MicResultFn)(u32 context, u32 data, uintptr_t node);
-typedef void (*MicNotifyFn)(u32 context, s32 event, u32 sample, u32 value);
-
-enum { NOTIFY_THRESHOLD = 0, NOTIFY_LISTENING = 2, NOTIFY_STOP_LISTEN = 3 };
+/* Candidates are the SDK's own struct _GSAPI_RESULT (gssdk/gsapi.h), the
+ * type game/mic.c reads them through. */
 
 #define MIC_CANDIDATES 4
 #define MIC_ACCEPT 0.62f
@@ -234,11 +224,11 @@ static int g_serial;            /* host session while listening, else 0 */
 static int g_delivered;         /* one-shot: answered already */
 static int g_interimDelivered;  /* this utterance already answered early */
 static int g_talkAtStart, g_talkPrev;
-static MicResultFn g_resultFn;
-static MicNotifyFn g_notifyFn;
+static GSResultCallback g_resultFn;
+static GSNotifyCallback g_notifyFn;
 static int g_engineToken;
-static MicResultNode g_nodes[MIC_CANDIDATES];
-static s32 g_nodeWords[MIC_CANDIDATES][3];
+static struct _GSAPI_RESULT g_nodes[MIC_CANDIDATES];
+static unsigned long g_nodeWords[MIC_CANDIDATES][3];
 
 /* Driver state (slot B). */
 static int g_mounted, g_started;
@@ -255,20 +245,30 @@ static u32 be32(const u8 *p)
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
 }
 
-static void parse_wrd(MicContext *ctx, const u8 *wrd)
+static int parse_wrd(MicContext *ctx, const u8 *wrd)
 {
     const u32 size = be32(wrd);
     const u32 count = be32(wrd + 4);
     const char *p = (const char *)wrd + 8;
-    const char *end = p + size;
-    int i;
+    /* The two header words are included in the declared file size. */
+    const char *end;
     ctx->count = 0;
-    for (i = 0; i < (int)count && i < MIC_SPELLINGS && p < end; i++) {
-        snprintf(ctx->raw[i], MIC_RAW_LEN, "%s", p);
-        spelling_to_phrase(ctx->raw[i], ctx->phrase[i], MIC_HOST_PHRASE_LEN);
-        p += strlen(p) + 1;
-        ctx->count++;
+    if (size < 8 || count > MIC_SPELLINGS) return -1;
+    end = (const char *)wrd + size;
+    for (u32 i = 0; i < count; i++) {
+        const char *nul = memchr(p, '\0', (size_t)(end - p));
+        if (!nul) return -1;
+        /* Only the recognizer's normalized phrases persist in player builds. */
+        char word[MIC_RAW_LEN];
+        size_t length = (size_t)(nul - p);
+        if (length >= MIC_RAW_LEN) length = MIC_RAW_LEN - 1;
+        memcpy(word, p, length);
+        word[length] = '\0';
+        spelling_to_phrase(word, ctx->phrase[i], MIC_HOST_PHRASE_LEN);
+        p = nul + 1;
     }
+    ctx->count = (int)count;
+    return 0;
 }
 
 /* Distinct phrases of the active context, for the backend's grammar. */
@@ -287,9 +287,9 @@ static int active_phrases(char (*out)[MIC_HOST_PHRASE_LEN])
     return n;
 }
 
-static void notify(s32 event)
+static void notify(enum _GSAPI_NOTIFY_TYPE event)
 {
-    if (g_notifyFn != NULL) g_notifyFn(0, event, 0, 0);
+    if (g_notifyFn != NULL) g_notifyFn(NULL, event, 0, 0);
 }
 
 static int deliver(const MicHostEvent *event, int interimOnly)
@@ -343,19 +343,16 @@ static int deliver(const MicHostEvent *event, int interimOnly)
     k = 0;
     for (i = 0; i < found; i++) {
         if (i > 0 && bestScore[i] < bestScore[0] - MIC_RUNNER_UP) break;
-        g_nodeWords[k][0] = -1;
-        g_nodeWords[k][1] = bestWord[i];
-        g_nodeWords[k][2] = -1;
-        g_nodes[k].count = 3; /* boundary, word, boundary */
-        g_nodes[k].score = (u16)(bestScore[i] >= 1.0f ? 10000 : (int)(bestScore[i] * 10000.0f));
-        g_nodes[k].result = g_nodeWords[k];
-        if (k > 0) g_nodes[k - 1].next = &g_nodes[k];
+        g_nodeWords[k][0] = (unsigned long)-1;
+        g_nodeWords[k][1] = (unsigned long)bestWord[i];
+        g_nodeWords[k][2] = (unsigned long)-1;
+        g_nodes[k].u16NbrWords = 3; /* boundary, word, boundary */
+        g_nodes[k].u16Conf = (u16)(bestScore[i] >= 1.0f ? 10000 : (int)(bestScore[i] * 10000.0f));
+        g_nodes[k].pWordIds = g_nodeWords[k];
+        if (k > 0) g_nodes[k - 1].pNextBest = &g_nodes[k];
         k++;
     }
-    printf("[MIC] answer: %s (%d)\n", k > 0 ? ctx->raw[bestWord[0]] : "<nothing>",
-           k > 0 ? g_nodes[0].score : 0);
-    fflush(stdout);
-    g_resultFn(0, 0, (uintptr_t)&g_nodes[0]);
+    g_resultFn(NULL, 0, &g_nodes[0], 0);
     if (g_mode == 1) g_delivered = 1;
     return 1;
 }
@@ -375,7 +372,7 @@ static void engine_pump(void)
 
     while (mic_host_take(g_serial, &event)) {
         if (event.type == MIC_HOST_EVENT_STOPPED) {
-            notify(NOTIFY_STOP_LISTEN);
+            notify(GSAPI_NOTIFY_STOPLISTENING);
             continue;
         }
         if (g_delivered) continue;
@@ -394,35 +391,39 @@ static void engine_pump(void)
 }
 
 /* ---------------------------------------------------------------------
- * gsapi_* (signatures as game/mic.c calls them; include/mp6_gsapi_compat.h)
+ * gsapi_* (the signatures of the SDK's gssdk/gsapi.h)
  * --------------------------------------------------------------------- */
 
-int gsapi_Init(MicResultFn resultFn, int unused)
+long gsapi_Init(GSResultCallback resultFn, unsigned long userData)
 {
-    (void)unused;
+    (void)userData;
     g_resultFn = resultFn;
     return 0;
 }
 
-int gsapi_Close(void) { return 0; }
-int gsapi_SetUserData(int value) { (void)value; return 0; }
-int gsapi_LanguageLoadBuffer(void *data, int flags) { (void)data; (void)flags; return 0; }
-int gsapi_LanguageUnLoad(void) { return 0; }
+long gsapi_Close(void) { return 0; }
+long gsapi_SetUserData(long heapSize) { (void)heapSize; return 0; }
+long gsapi_LanguageLoadBuffer(const unsigned long *lngData, const unsigned long *gcdData)
+{
+    (void)lngData; (void)gcdData;
+    return 0;
+}
+long gsapi_LanguageUnLoad(void) { return 0; }
 
-int gsapi_NotifySetCallback(MicNotifyFn notifyFn)
+long gsapi_NotifySetCallback(GSNotifyCallback notifyFn)
 {
     g_notifyFn = notifyFn;
     return 0;
 }
 
-int gsapi_EngineOpen(int flags, void **engine)
+long gsapi_EngineOpen(long device, struct _GSAPI_ENGINE **engine)
 {
-    (void)flags;
-    *engine = &g_engineToken;
+    (void)device;
+    *engine = (struct _GSAPI_ENGINE *)&g_engineToken;
     return 0;
 }
 
-int gsapi_EngineClose(void *engine)
+long gsapi_EngineClose(struct _GSAPI_ENGINE *engine)
 {
     (void)engine;
     if (g_serial != 0) mic_host_request_stop();
@@ -430,31 +431,21 @@ int gsapi_EngineClose(void *engine)
     return 0;
 }
 
-int gsapi_EngineSetMode(void *engine, int mode)
+long gsapi_EngineSetMode(void *engine, unsigned long mode)
 {
     (void)engine;
-    g_mode = mode;
+    g_mode = (int)mode;
     return 0;
 }
 
-int gsapi_EngineSetParam(void *engine, int param, int value)
+long gsapi_EngineSetParam(void *engine, long param, long value)
 {
     (void)engine; (void)param; (void)value;
     return 0;
 }
 
-int gsapi_EngineGetParam(void *engine, int wordOffset, char **name)
-{
-    (void)engine;
-    if (g_active >= 0 && wordOffset >= 0 && wordOffset < g_ctx[g_active].count) {
-        *name = g_ctx[g_active].raw[wordOffset];
-        return 0;
-    }
-    *name = (char *)"";
-    return -1;
-}
 
-int gsapi_ContextSetCtxData(void *ctxData, void **context)
+long gsapi_ContextSetCtxData(void *ctxData, void **context)
 {
     int slot;
     (void)ctxData;
@@ -471,30 +462,27 @@ int gsapi_ContextSetCtxData(void *ctxData, void **context)
     return 0;
 }
 
-int gsapi_ContextSetGcdData(void *context, void *gcdData)
+long gsapi_ContextSetGcdData(void *context, void *gcdData)
 {
     (void)context; (void)gcdData;
     return 0;
 }
 
-int gsapi_ContextSetWrdData(void *context, void *wrdData)
+long gsapi_ContextSetWrdData(void *context, void *wrdData)
 {
     const int slot = ctx_slot(context);
     if (slot < 0 || wrdData == NULL) return -1;
-    parse_wrd(&g_ctx[slot], (const u8 *)wrdData);
-    printf("[MIC] word list %d: %d spellings (%s, %s, ...)\n", slot, g_ctx[slot].count,
-           g_ctx[slot].count > 0 ? g_ctx[slot].phrase[0] : "", g_ctx[slot].count > 1 ? g_ctx[slot].phrase[1] : "");
-    fflush(stdout);
+    if (parse_wrd(&g_ctx[slot], (const u8 *)wrdData) != 0) return -1;
     return 0;
 }
 
-int gsapi_ContextSetParam(void *context, int param, int value)
+long gsapi_ContextSetParam(void *context, long param, long value)
 {
     (void)context; (void)param; (void)value;
     return 0;
 }
 
-int gsapi_ContextActivate(void *engine, void *context)
+long gsapi_ContextActivate(void *engine, void *context)
 {
     const int slot = ctx_slot(context);
     (void)engine;
@@ -503,7 +491,7 @@ int gsapi_ContextActivate(void *engine, void *context)
     return 0;
 }
 
-int gsapi_ContextDeActivate(void *context)
+long gsapi_ContextDeActivate(void *context)
 {
     const int slot = ctx_slot(context);
     if (slot < 0) return -1;
@@ -516,33 +504,30 @@ int gsapi_ContextDeActivate(void *context)
     return 0;
 }
 
-int gsapi_EngineStart(void *engine)
+long gsapi_EngineStart(void *engine)
 {
     static char phrases[MIC_HOST_MAX_PHRASES][MIC_HOST_PHRASE_LEN];
     int count;
     (void)engine;
     if (g_active < 0) return -1;
     count = active_phrases(phrases);
-    printf("[MIC] listening (%s) for %d words of list %d\n", g_mode == 2 ? "continuous" : "one answer", count,
-           g_active);
-    fflush(stdout);
     g_serial = mic_host_request_start((const char (*)[MIC_HOST_PHRASE_LEN])phrases, count, g_mode == 2);
     g_delivered = 0;
     g_interimDelivered = 0;
     g_talkAtStart = mic_host_talk_held();
     g_talkPrev = g_talkAtStart;
-    notify(NOTIFY_LISTENING);
+    notify(GSAPI_NOTIFY_STARTLISTENING);
     return 0;
 }
 
-int gsapi_EngineRestart(int unused)
+/* Match the argument passed by the game, including on WebAssembly. */
+void gsapi_EngineRestart(int unused)
 {
     (void)unused;
     engine_pump();
-    return 0;
 }
 
-int gsapi_EngineStop(void *engine)
+long gsapi_EngineStop(void *engine)
 {
     (void)engine;
     if (g_serial != 0) {
@@ -555,21 +540,20 @@ int gsapi_EngineStop(void *engine)
 }
 
 /* Speaker adaptation sessions: the original engine exported per-player
- * voice profiles here. Nothing to carry; leave the game's handles alone
- * (one of its export targets is a u32 slot that cannot hold a pointer). */
-int gsapi_EngineSessionDataExport(void *engine, void *out)
+ * voice profiles here. Leave the game's session handles alone. */
+long gsapi_EngineSessionDataExport(struct _GSAPI_ENGINE *engine, struct _GSAPI_SESSIONDATA **out)
 {
     (void)engine; (void)out;
     return 0;
 }
 
-int gsapi_EngineSessionDataImport(void *engine, void *data, int flags)
+long gsapi_EngineSessionDataImport(struct _GSAPI_ENGINE *engine, struct _GSAPI_SESSIONDATA *data, int flags)
 {
     (void)engine; (void)data; (void)flags;
     return 0;
 }
 
-int gsapi_EngineSessionDataFree(void *data)
+long gsapi_EngineSessionDataFree(struct _GSAPI_SESSIONDATA *data)
 {
     (void)data;
     return 0;
@@ -593,8 +577,6 @@ s32 MICMount(s32 chan, s16 *buffer, s32 size, MICCallback detachCallback)
     if (MICProbeEx(chan) != MIC_RESULT_READY) return MIC_RESULT_NOCARD;
     g_detach = detachCallback;
     if (!g_mounted) {
-        printf("[MIC] slot B mounted\n");
-        fflush(stdout);
     }
     g_mounted = 1;
     mic_host_set_in_use(1);

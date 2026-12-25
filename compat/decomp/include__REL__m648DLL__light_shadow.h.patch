@@ -1,0 +1,6 @@
+--- a/include/REL/m648DLL/light_shadow.h
++++ b/include/REL/m648DLL/light_shadow.h
+@@ -6,0 +7 @@
++    MP6_REL_ALLOCATORS
+@@ -8,0 +10 @@
++    s16 wideCopies[17]; /* PC: widescreen copies of the stands, wall and grass rows */

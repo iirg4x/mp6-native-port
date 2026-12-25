@@ -1,0 +1,6 @@
+#include "mp6_rel_state.h"
+#define MP6_STATE_FRAMEWORK_MISC_DIFF_DEG_BSS(X)
+#define MP6_STATE_FRAMEWORK_MISC_DIFF_DEG_DATA(X)
+MP6_REL_RESET_DEFINE(mp6_state_framework_misc_diff_deg_reset, MP6_STATE_FRAMEWORK_MISC_DIFF_DEG_BSS, MP6_STATE_FRAMEWORK_MISC_DIFF_DEG_DATA)
+void mp6_state_framework_misc_diff_deg_construct() {}
+void mp6_state_framework_misc_diff_deg_destroy() {}

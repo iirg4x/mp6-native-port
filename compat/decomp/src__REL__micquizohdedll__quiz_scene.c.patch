@@ -1,0 +1,487 @@
+--- a/src/REL/micquizohdedll/quiz_scene.c
++++ b/src/REL/micquizohdedll/quiz_scene.c
+@@ -0,0 +1,4 @@
++#include "mp6_micquiz.h"
++void Hu3DReflectMapSet(ANIMDATA *anim);
++s32 HuMCSelWinItemRandSet(s32 messageBase, s16 itemCount, s16 fixedItem, s16 itemMax, s16 padNo);
++s32 fn_1_760(s32 left, s32 right);
+@@ -136 +140 @@
+-u32 lbl_1_bss_52C;
++s32 lbl_1_bss_52C;
+@@ -368,0 +373,3 @@
++    /* Only the answer camera feeds the native 640 x 480 effect grid.
++     * Leave the frame and curtains on the wide second camera. */
++    mp6_widescreen_camera_native_centered(1, 1);
+@@ -391,0 +399,4 @@
++    {
++        HU3D_MODELID curtains[2] = { lbl_1_bss_524, lbl_1_bss_522 };
++        mp6_micquiz_stage_widen(lbl_1_bss_528, "dai", lbl_1_bss_526, curtains, 0.4f, 300.0f);
++    }
+@@ -753,0 +765,7 @@
++/* Move reads and clipping with the camera. The grid, texture sizes
++ * and all texture coordinates stay in the original picture space. */
++static u16 mp6QuizPixelX(s32 x)
++{
++    return (u16)(Hu3DCamera[0].scissorX + x);
++}
++
+@@ -789 +807 @@
+-        GXSetTexCopySrc((u16) sourceLeftInput, (u16) sourceTopInput, (u16) sourceWidthInput,
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeftInput), (u16) sourceTopInput, (u16) sourceWidthInput,
+@@ -811,7 +829,3 @@
+-            GXWGFifo.f32 = screenX;
+-            GXWGFifo.f32 = screenY;
+-            GXWGFifo.f32 = 0.0f;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0x80;
++            GXPosition3f32(screenX, screenY, 0.0f);
++
++            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
+@@ -821,3 +835,3 @@
+-            GXWGFifo.f32 = textureS;
+-            GXWGFifo.f32 = textureT;
+-        }
++            GXTexCoord2f32(textureS, textureT);
++        }
++        GXEnd();
+@@ -826,2 +840,2 @@
+-    GXSetScissor(sourceLeftInput, 0, sourceWidthInput, 385);
+-    GXSetTexCopySrc((u16) sourceLeftInput, (u16) sourceTopInput, (u16) sourceWidthInput,
++    GXSetScissor(mp6QuizPixelX(sourceLeftInput), 0, sourceWidthInput, 385);
++    GXSetTexCopySrc(mp6QuizPixelX(sourceLeftInput), (u16) sourceTopInput, (u16) sourceWidthInput,
+@@ -857,3 +871 @@
+-            GXWGFifo.f32 = screenX2;
+-            GXWGFifo.f32 = screenY2;
+-            GXWGFifo.f32 = 0.0f;
++            GXPosition3f32(screenX2, screenY2, 0.0f);
+@@ -861,4 +873,2 @@
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = (u8) alpha;
++
++            GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
+@@ -868,3 +878,3 @@
+-            GXWGFifo.f32 = textureS2;
+-            GXWGFifo.f32 = textureT2;
+-        }
++            GXTexCoord2f32(textureS2, textureT2);
++        }
++        GXEnd();
+@@ -932 +942 @@
+-        GXSetTexCopySrc((u16)sourceLeft, (u16)sourceTop,
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16)sourceTop,
+@@ -978,6 +988,2 @@
+-            GXWGFifo.f32 = screenX;
+-            GXWGFifo.f32 = screenY;
+-            GXWGFifo.f32 = 0.0f;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
++            GXPosition3f32(screenX, screenY, 0.0f);
++
+@@ -989,4 +995,4 @@
+-            GXWGFifo.u8 = alpha;
+-            GXWGFifo.f32 = textureS;
+-            GXWGFifo.f32 = textureT;
+-        }
++            GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
++            GXTexCoord2f32(textureS, textureT);
++        }
++        GXEnd();
+@@ -1074 +1080 @@
+-        GXSetTexCopySrc((u16)sourceLeft, (u16)sourceTop,
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16)sourceTop,
+@@ -1127,7 +1133,3 @@
+-                GXWGFifo.f32 = screenX;
+-                GXWGFifo.f32 = screenY;
+-                GXWGFifo.f32 = 0.0f;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = alpha;
++                GXPosition3f32(screenX, screenY, 0.0f);
++
++                GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
+@@ -1137,3 +1139,3 @@
+-                GXWGFifo.f32 = textureS;
+-                GXWGFifo.f32 = textureT;
+-            }
++                GXTexCoord2f32(textureS, textureT);
++            }
++            GXEnd();
+@@ -1168,3 +1170,3 @@
+-        GXSetScissor(sourceLeft, sourceTop, sourceWidth, sourceHeight);
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
++        GXSetScissor(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
++        GXSetViewport(Hu3DCamera[0].viewportX, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
+@@ -1196,3 +1198 @@
+-                        GXWGFifo.f32 = ((f32) sourceLeft + (f32) copyWidth * u) / 640.0f;
+-                        GXWGFifo.f32 = v;
+-                        GXWGFifo.f32 = 0.0f;
++                        GXPosition3f32(((f32) sourceLeft + (f32) copyWidth * u) / 640.0f, v, 0.0f);
+@@ -1205,3 +1205 @@
+-                        GXWGFifo.f32 = v2;
+-                        GXWGFifo.f32 = ((f32) sourceTop + (f32) copyHeight * u) / 480.0f;
+-                        GXWGFifo.f32 = 0.0f;
++                        GXPosition3f32(v2, ((f32) sourceTop + (f32) copyHeight * u) / 480.0f, 0.0f);
+@@ -1210,0 +1209 @@
++                GXEnd();
+@@ -1214 +1213 @@
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) copyWidth, (u16) copyHeight);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) copyWidth, (u16) copyHeight);
+@@ -1270,11 +1269,5 @@
+-            GXWGFifo.f32 = x;
+-            GXWGFifo.f32 = y;
+-            GXWGFifo.f32 = 0.0f;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0;
+-            GXWGFifo.u8 = 0;
+-            GXWGFifo.u8 = 0x80;
++            GXPosition3f32(x, y, 0.0f);
++
++            GXColor4u8(0xFF, 0xFF, 0xFF, 0xFF);
++
++            GXColor4u8(0xFF, 0, 0, 0x80);
+@@ -1283,2 +1276 @@
+-            GXWGFifo.f32 = textureU;
+-            GXWGFifo.f32 = textureV;
++            GXTexCoord2f32(textureU, textureV);
+@@ -1290,4 +1282,4 @@
+-                GXWGFifo.f32 = textureU2;
+-                GXWGFifo.f32 = textureV2;
+-            }
+-        }
++                GXTexCoord2f32(textureU2, textureV2);
++            }
++        }
++        GXEnd();
+@@ -1319,2 +1311,2 @@
+-        GXSetScissor(sourceLeft, sourceTop, sourceWidth, sourceHeight);
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
++        GXSetScissor(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
++        GXSetViewport(Hu3DCamera[0].viewportX, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+@@ -1331 +1323 @@
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
+@@ -1396,11 +1388,5 @@
+-            GXWGFifo.f32 = screenX;
+-            GXWGFifo.f32 = screenY;
+-            GXWGFifo.f32 = 0.0f;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0xFF;
+-            GXWGFifo.u8 = 0;
+-            GXWGFifo.u8 = 0;
+-            GXWGFifo.u8 = 0x80;
++            GXPosition3f32(screenX, screenY, 0.0f);
++
++            GXColor4u8(0xFF, 0xFF, 0xFF, 0xFF);
++
++            GXColor4u8(0xFF, 0, 0, 0x80);
+@@ -1409,2 +1395 @@
+-            GXWGFifo.f32 = textureY;
+-            GXWGFifo.f32 = textureX;
++            GXTexCoord2f32(textureY, textureX);
+@@ -1413,3 +1398,3 @@
+-            GXWGFifo.f32 = noiseX;
+-            GXWGFifo.f32 = noiseY;
+-        }
++            GXTexCoord2f32(noiseX, noiseY);
++        }
++        GXEnd();
+@@ -1449,3 +1434,3 @@
+-        GXSetScissor(sourceLeft, sourceTop, sourceWidth, sourceHeight);
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
++        GXSetScissor(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
++        GXSetViewport(Hu3DCamera[0].viewportX, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
+@@ -1505,7 +1490,3 @@
+-                    GXWGFifo.f32 = vertexX;
+-                    GXWGFifo.f32 = vertexY;
+-                    GXWGFifo.f32 = 0.0f;
+-                    GXWGFifo.u8 = 0xFF;
+-                    GXWGFifo.u8 = 0xFF;
+-                    GXWGFifo.u8 = 0xFF;
+-                    GXWGFifo.u8 = 0xFF;
++                    GXPosition3f32(vertexX, vertexY, 0.0f);
++
++                    GXColor4u8(0xFF, 0xFF, 0xFF, 0xFF);
+@@ -1514,4 +1495,4 @@
+-                    GXWGFifo.f32 = textureSValue;
+-                    GXWGFifo.f32 = textureTValue;
+-}
+-}
++                    GXTexCoord2f32(textureSValue, textureTValue);
++}
++}
++            GXEnd();
+@@ -1543,3 +1524,3 @@
+-        GXSetScissor(sourceLeft, sourceTop, sourceWidth, sourceHeight);
+-        GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
++        GXSetScissor(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
++        GXSetViewport(Hu3DCamera[0].viewportX, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) sourceWidth, (u16) sourceHeight);
+@@ -1569,0 +1551 @@
++        GXEnd();
+@@ -1583,0 +1566 @@
++        GXEnd();
+@@ -1585 +1568 @@
+-        GXSetTexCopySrc((u16) sourceLeft, (u16) sourceTop, (u16) tileSize, (u16) tileSize);
++        GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16) sourceTop, (u16) tileSize, (u16) tileSize);
+@@ -1659,3 +1642 @@
+-                        GXWGFifo.f32 = u;
+-                        GXWGFifo.f32 = v;
+-                        GXWGFifo.f32 = 0.0f;
++                        GXPosition3f32(u, v, 0.0f);
+@@ -1665,2 +1646 @@
+-                        GXWGFifo.f32 = screenXValue;
+-                        GXWGFifo.f32 = textureYValue;
++                        GXTexCoord2f32(screenXValue, textureYValue);
+@@ -1672,0 +1653 @@
++                GXEnd();
+@@ -1750,2 +1731,2 @@
+-    GXSetScissor(0, 0, 0x280, sourceY + sourceHeight);
+-    GXSetViewport(0.0f, 0.0f, 640.0f,
++    GXSetScissor(mp6QuizPixelX(0), 0, 0x280, sourceY + sourceHeight);
++    GXSetViewport(Hu3DCamera[0].viewportX, 0.0f, 640.0f,
+@@ -1753 +1734 @@
+-    GXSetTexCopySrc(sourceX, sourceY, sourceWidth, sourceHeight);
++    GXSetTexCopySrc(mp6QuizPixelX(sourceX), sourceY, sourceWidth, sourceHeight);
+@@ -1769 +1750 @@
+-    GXSetScissor(0, 0, 0x280, sourceY + sourceHeight);
++    GXSetScissor(mp6QuizPixelX(0), 0, 0x280, sourceY + sourceHeight);
+@@ -1793,0 +1775,4 @@
++    /* The last filter can leave a small tile as the active scissor.
++     * The foreground replay also needs the curtain and answer bar. */
++    GXSetViewport(0, 0, Hu3DCamera[1].viewportW, 480, 0, 1);
++    GXSetScissor(0, 0, Hu3DCamera[1].scissorW, 480);
+@@ -1795,0 +1781,2 @@
++
++static void mp6QuizBackdrop(u8 alpha);
+@@ -1800,0 +1788,10 @@
++    /* The single layer used for the answer can inherit an opaque
++     * clear outside the model. Reset its alpha in the 480 x 360 tile
++     * before drawing the character, or it hides the set and shadow. */
++    if (layerNo == 0 && lbl_1_bss_328 > 2) {
++        GXSetDstAlpha(0, 0);
++        GXSetAlphaUpdate(1);
++        GXSetColorUpdate(0);
++        mp6QuizBackdrop(0);
++        GXSetColorUpdate(1);
++    }
+@@ -1914,10 +1911,6 @@
+-                GXWGFifo.f32 = overlayScreenX;
+-                GXWGFifo.f32 = overlayScreenY;
+-                GXWGFifo.f32 = 0.0f;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = (u8) alpha;
+-                GXWGFifo.f32 = 0.0f;
+-                GXWGFifo.f32 = 0.0f;
+-            }
++                GXPosition3f32(overlayScreenX, overlayScreenY, 0.0f);
++
++                GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
++                GXTexCoord2f32(0.0f, 0.0f);
++            }
++            GXEnd();
+@@ -1939,7 +1932,3 @@
+-                GXWGFifo.f32 = texturedScreenX;
+-                GXWGFifo.f32 = texturedScreenY;
+-                GXWGFifo.f32 = 0.0f;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = 0xFF;
+-                GXWGFifo.u8 = (u8)inverseAlpha;
++                GXPosition3f32(texturedScreenX, texturedScreenY, 0.0f);
++
++                GXColor4u8(0xFF, 0xFF, 0xFF, (u8)inverseAlpha);
+@@ -1948,3 +1937,3 @@
+-                GXWGFifo.f32 = textureX;
+-                GXWGFifo.f32 = textureY;
+-            }
++                GXTexCoord2f32(textureX, textureY);
++            }
++            GXEnd();
+@@ -1963 +1952 @@
+-    GXSetTexCopySrc(left, top, width, height);
++    GXSetTexCopySrc(mp6QuizPixelX(left), top, width, height);
+@@ -1987 +1976 @@
+-        Mtx projection;
++        Mtx44 projection;
+@@ -2038,7 +2027,3 @@
+-        GXWGFifo.f32 = screenX;
+-        GXWGFifo.f32 = screenY;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
++        GXPosition3f32(screenX, screenY, 0.0f);
++
++        GXColor4u8(0xFF, 0xFF, 0xFF, 0xFF);
+@@ -2047,3 +2032,3 @@
+-            GXWGFifo.f32 = textureX;
+-            GXWGFifo.f32 = textureT;
+-    }
++            GXTexCoord2f32(textureX, textureT);
++    }
++    GXEnd();
+@@ -2053,0 +2039,4 @@
++    mp6QuizBackdrop(0xFF);
++}
++
++static void mp6QuizBackdrop(u8 alpha) {
+@@ -2113,8 +2102,5 @@
+-        GXWGFifo.f32 = x;
+-        GXWGFifo.f32 = y;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = 0x80;
+-        GXWGFifo.u8 = 0x80;
+-        GXWGFifo.u8 = 0x80;
+-        GXWGFifo.u8 = 0xFF;
+-    }
++        GXPosition3f32(x, y, 0.0f);
++
++        GXColor4u8(0x80, 0x80, 0x80, alpha);
++    }
++    GXEnd();
+@@ -2136 +2122 @@
+-    GXSetTexCopySrc(sourceX, sourceY, copyWidth, copyHeight);
++    GXSetTexCopySrc(mp6QuizPixelX(sourceX), sourceY, copyWidth, copyHeight);
+@@ -2185 +2171 @@
+-    GXSetTexCopySrc((u16)sourceLeft, (u16)sourceTop,
++    GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), (u16)sourceTop,
+@@ -2257,7 +2243,3 @@
+-        GXWGFifo.f32 = screenX;
+-        GXWGFifo.f32 = screenY;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = (s32)(255.0f - (128.0f * renderStrength));
++        GXPosition3f32(screenX, screenY, 0.0f);
++
++        GXColor4u8(0xFF, 0xFF, 0xFF, (s32)(255.0f - (128.0f * renderStrength)));
+@@ -2266,2 +2248 @@
+-        GXWGFifo.f32 = textureS;
+-        GXWGFifo.f32 = textureT;
++        GXTexCoord2f32(textureS, textureT);
+@@ -2270,3 +2251,3 @@
+-        GXWGFifo.f32 = textureS2;
+-        GXWGFifo.f32 = textureT2;
+-    }
++        GXTexCoord2f32(textureS2, textureT2);
++    }
++    GXEnd();
+@@ -2350,9 +2331,4 @@
+-        GXWGFifo.f32 = finalScreenX;
+-        GXWGFifo.f32 = finalScreenY;
+-        GXWGFifo.f32 = 0.0f;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = 0xFF;
+-        GXWGFifo.u8 = (s32)(255.0f - (192.0f * renderStrength));
+-        GXWGFifo.f32 = 0.5f;
+-        GXWGFifo.f32 = 0.5f;
++        GXPosition3f32(finalScreenX, finalScreenY, 0.0f);
++
++        GXColor4u8(0xFF, 0xFF, 0xFF, (s32)(255.0f - (192.0f * renderStrength)));
++        GXTexCoord2f32(0.5f, 0.5f);
+@@ -2361,3 +2337,3 @@
+-        GXWGFifo.f32 = textureX;
+-        GXWGFifo.f32 = textureY;
+-    }
++        GXTexCoord2f32(textureX, textureY);
++    }
++    GXEnd();
+@@ -2404,4 +2380,3 @@
+-        GXWGFifo.f32 = horizontalValue;
+-        GXWGFifo.f32 = verticalValue;
+-        GXWGFifo.f32 = depthValue;
+-    }
++        GXPosition3f32(horizontalValue, verticalValue, depthValue);
++    }
++    GXEnd();
+@@ -2419 +2394 @@
+-    Mtx projection;
++    Mtx44 projection;
+@@ -2434 +2409 @@
+-    GXSetScissor(sourceLeft, sourceTop, sourceWidth, sourceHeight);
++    GXSetScissor(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
+@@ -2472,0 +2448 @@
++            GXEnd();
+@@ -2477 +2453 @@
+-    GXSetTexCopySrc(sourceLeft, sourceTop, sourceWidth, sourceHeight);
++    GXSetTexCopySrc(mp6QuizPixelX(sourceLeft), sourceTop, sourceWidth, sourceHeight);
+@@ -2500 +2476 @@
+-    GXSetScissor((u32) halfWidth, (u32) halfHeight, (u32)copyWidth, (u32)copyHeight);
++    GXSetScissor(mp6QuizPixelX(halfWidth), (u32) halfHeight, (u32)copyWidth, (u32)copyHeight);
+@@ -2524 +2500,2 @@
+-        GXSetTexCopySrc((u16) halfWidth, (u16) halfHeight, (u16)copyWidth, (u16)copyHeight);
++        GXEnd();
++        GXSetTexCopySrc(mp6QuizPixelX(halfWidth), (u16) halfHeight, (u16)copyWidth, (u16)copyHeight);
+@@ -2618,3 +2595 @@
+-        GXWGFifo.f32 = screenX;
+-        GXWGFifo.f32 = screenY;
+-        GXWGFifo.f32 = 0.0f;
++        GXPosition3f32(screenX, screenY, 0.0f);
+@@ -2626,3 +2601,3 @@
+-        GXWGFifo.f32 = textureS;
+-        GXWGFifo.f32 = textureT;
+-    }
++        GXTexCoord2f32(textureS, textureT);
++    }
++    GXEnd();
+@@ -2661,3 +2636 @@
+-        GXWGFifo.f32 = finalScreenX;
+-        GXWGFifo.f32 = finalScreenY;
+-        GXWGFifo.f32 = 0.0f;
++        GXPosition3f32(finalScreenX, finalScreenY, 0.0f);
+@@ -2669,3 +2642,3 @@
+-        GXWGFifo.f32 = finalTextureS;
+-        GXWGFifo.f32 = finalTextureT;
+-    }
++        GXTexCoord2f32(finalTextureS, finalTextureT);
++    }
++    GXEnd();
+@@ -3215 +3187,0 @@
+-    s32 result;
+@@ -3223,9 +3195,2 @@
+-    HuMCSelWinContextKill();
+-
+-    if (lbl_1_bss_1C.response->result == 0) {
+-        choice = lbl_1_bss_1C.response->recognizedWord;
+-    } else if (lbl_1_bss_1C.response->result == -1) {
+-        OSReport("HUMC_RESULT_EMPTY\n");
+-    } else if (lbl_1_bss_1C.response->result == -2) {
+-        OSReport("HUMC_RESULT_ERROR\n");
+-    } else if (lbl_1_bss_1C.response->result == -3) {
++    if (!lbl_1_bss_1C.response || lbl_1_bss_1C.response->result != 0) {
++        HuMCSelWinContextKill();
+@@ -3235,3 +3200,8 @@
+-    result = fn_1_760(choice - 1, lbl_1_bss_540);
+-    return result;
+-}
++    choice = lbl_1_bss_1C.response->recognizedWord;
++    HuMCSelWinContextKill();
++    if (choice <= 0) {
++        MicQuizMicHudStateSet(0);
++        return -1;
++    }
++    return fn_1_760(choice - 1, lbl_1_bss_540);
++}

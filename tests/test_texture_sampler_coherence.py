@@ -18,8 +18,9 @@ def compile_subject(folder,old_policy=False):
             bp=bp.replace('        g_gxState.textures[mapping->texMapId].texObj.'+mode+' = value;\n','')
     (folder/'sampler_bp.inc').write_text(bp)
     gx=(SOURCE/'lib/gx/gx.cpp').read_text()
+    checks=gx[gx.index('bool can_upload_image('):gx.index('// Hash of everything a conversion reads:')]
     start=gx.index('void resolve_sampled_textures(')
-    (folder/'sampler_resolve.inc').write_text(gx[start:gx.index('static inline wgpu::BlendFactor',start)])
+    (folder/'sampler_resolve.inc').write_text(checks+gx[start:gx.index('static inline wgpu::BlendFactor',start)])
     header=(SOURCE/'lib/gfx/texture.hpp').read_text()
     start=header.index('struct GXTexObj_ {')
     (folder/'sampler_types.inc').write_text(header[start:])

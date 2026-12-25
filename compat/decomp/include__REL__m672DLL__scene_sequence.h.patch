@@ -1,0 +1,5 @@
+--- a/include/REL/m672DLL/scene_sequence.h
++++ b/include/REL/m672DLL/scene_sequence.h
+@@ -7 +7 @@
+-extern "C" void fn_1_749C(std::vector<OwnedModel *> *);
++extern "C" void fn_1_749C(RelVector<OwnedModel *> *);

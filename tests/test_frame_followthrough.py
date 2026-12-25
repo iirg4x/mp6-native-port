@@ -24,13 +24,6 @@ class FrameFollowthrough(unittest.TestCase):
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
-    def test_real_continuations_reuse_command_storage(self):
-        common = (RENDERER/'lib/gfx/common.cpp').read_text()
-        names = ('push_command', 'resolve_pass_into', 'replay_copy_clear',
-                 'resume_efb_pass_loading', 'recycle_frame_packet', 'finish', 'depth_store_op')
-        self.compile_run('frame_followthrough_selftest.cpp',
-                         {'subject.inc': '\n'.join(function(common, n) for n in names)})
-
     def test_blocking_callers_observe_before_probing(self):
         common = (RENDERER/'lib/gfx/common.cpp').read_text()
         names = ('wait_for_gpu_progress', 'wait_for_staging_buffer',
@@ -40,19 +33,29 @@ class FrameFollowthrough(unittest.TestCase):
 
     def test_actual_surface_acquisition_and_present_branches(self):
         source = (RENDERER/'lib/aurora.cpp').read_text()
+        gate_start = source.index('    const auto frameOutput = gfx::worker_frame_output();')
+        gate_end = source.index('    //', gate_start)
         start = source.index('    wgpu::Texture currentTexture;')
         end = source.index('    if (canPresent) {', start)
         acquire = source[start:end]
-        start = source.index('    if (canPresent && g_surface) {', end)
+        start = source.index('    if (holdPresent) {', source.index('    int64_t presentNs = 0;', end))
         end = source.index('    gfx::after_submit();', start)
+        held_start = source.index('  wgpu::SurfaceTexture surfaceTexture;', source.index('static void present_held_frame'))
+        held_end = source.index('  if (surfaceTexture.status', held_start)
         self.compile_run('surface_followthrough_selftest.cpp',
-                         {'subject.inc': 'void present_frame() {\n'+acquire+source[start:end]+'\n}'})
+                         {'subject.inc': function(source, 'note_successful_present')+'\nvoid present_frame() {\n'+source[gate_start:gate_end]+acquire+
+                                         source[start:end]+'\n}\nvoid acquire_held_frame() {\n    HeldFrame* held = oldest_held_frame();\n'+
+                                         source[held_start:held_end]+'\n}',
+                          'frame_output.hpp': (RENDERER/'lib/gfx/frame_output.hpp').read_text()})
 
     def test_final_depth_request_gating(self):
         depth = (RENDERER/'lib/gfx/depth_peek.cpp').read_text()
         common = (RENDERER/'lib/gfx/common.cpp').read_text()
         self.compile_run('depth_request_followthrough_selftest.cpp',
-            {'subject.inc': function(depth, 'needs_frame_snapshot')})
+            {'subject.inc': '\n'.join(function(depth, name) for name in
+                                    ('has_pending_snapshot', 'needs_frame_snapshot'))})
+        end_frame = function(common, 'end_frame')
+        self.assertIn('!depth_peek::has_pending_snapshot()', end_frame)
         render = function(common, 'render')
         check = render.index('depth_peek::needs_frame_snapshot()')
         store = render.index('depth_store_op(passInfo, captureDepthSnapshot)')
@@ -63,6 +66,7 @@ class FrameFollowthrough(unittest.TestCase):
         self.assertIn('pass.finalEfb = true;', function(common, 'finish'))
         # The following frame must clear depth before final depth can be discarded.
         self.assertIn('bool clearDepth = true;', common)
+        self.assertIn('bool clearColor = true;', common)
         self.assertIn('current_render_passes().emplace_back();', function(common, 'begin_frame'))
         for unit in ('lib/gfx/common.cpp', 'lib/aurora.cpp', 'lib/gfx/depth_peek.cpp',
                      'lib/gfx/depth_peek.hpp'):

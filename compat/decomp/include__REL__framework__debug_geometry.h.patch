@@ -1,0 +1,17 @@
+--- a/include/REL/framework/debug_geometry.h
++++ b/include/REL/framework/debug_geometry.h
+@@ -42,8 +42,8 @@
+     Mtx transform;
+-    std::vector<Vec> points;
+-    std::vector<GXColor> colors;
+-    std::vector<Line> lines;
+-    std::vector<Triangle> triangles;
+-    std::vector<SphereShape> spheres;
+-    std::vector<Cylinder> cylinders;
++    RelVector<Vec> points;
++    RelVector<GXColor> colors;
++    RelVector<Line> lines;
++    RelVector<Triangle> triangles;
++    RelVector<SphereShape> spheres;
++    RelVector<Cylinder> cylinders;
+     std::auto_ptr<DisplayListCache> displayLists;

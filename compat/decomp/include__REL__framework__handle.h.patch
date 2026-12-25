@@ -1,0 +1,19 @@
+--- a/include/REL/framework/handle.h
++++ b/include/REL/framework/handle.h
+@@ -9 +9 @@
+-    unsigned long capacity; // Exclusive slot limit; usable indices are 1 through capacity - 1.
++    u32 capacity; // Exclusive slot limit; usable indices are 1 through capacity - 1.
+@@ -11 +11 @@
+-    HandleAllocator(unsigned long slotLimit);
++    HandleAllocator(u32 slotLimit);
+@@ -13,5 +13,5 @@
+-    unsigned long acquire(void *object);
+-    void *release(unsigned long handleValue);
+-    void *lookup(unsigned long handleValue);
+-    unsigned long allocatedCount() const;
+-    unsigned long freeCount() const;
++    u32 acquire(void *object);
++    void *release(u32 handleValue);
++    void *lookup(u32 handleValue);
++    u32 allocatedCount() const;
++    u32 freeCount() const;

@@ -1,0 +1,8 @@
+--- a/include/REL/m677DLL/trail_burst.h
++++ b/include/REL/m677DLL/trail_burst.h
+@@ -13 +13 @@
+-    std::vector<Vec> points;
++    RelVector<Vec> points;
+@@ -30 +30 @@
+-    std::list<Trail> trails;
++    RelList<Trail> trails;

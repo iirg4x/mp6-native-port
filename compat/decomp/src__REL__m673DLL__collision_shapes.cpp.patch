@@ -1,0 +1,14 @@
+--- a/src/REL/m673DLL/collision_shapes.cpp
++++ b/src/REL/m673DLL/collision_shapes.cpp
+@@ -2,0 +3 @@
++#include <algorithm>
+@@ -10 +11 @@
+-std::vector<CollisionBody *> collisionShapes;
++MP6_REL_OBJECT(RelVector<CollisionBody *>, collisionShapes);
+@@ -81,0 +83,6 @@
++
++// Removes the body from the contact registry as its owner is destroyed.
++CollisionBody::~CollisionBody()
++{
++    collisionShapes.erase(std::find(collisionShapes.begin(), collisionShapes.end(), this));
++}

@@ -24,7 +24,7 @@ class WindowsGuiRelease(unittest.TestCase):
     def test_gui_log_rotation_and_caller_owned_output(self):
         source = (ROOT / 'src/host/host_win32.c').read_text()
         start = source.index('static int mp6_host_output_redirected(')
-        end = source.index('/* =======================================================================', start)
+        end = source.index('#endif /* MP6_INPUT_SCRIPTS */', start)
         subject = source[start:end]
         program = '''#define WIN32_LEAN_AND_MEAN
 #include <windows.h>

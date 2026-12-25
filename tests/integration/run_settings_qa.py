@@ -1,132 +1,96 @@
-"""Run only the isolated menu harness, never a user's executable/config/window."""
-from pathlib import Path
-import os
+"""Run the hidden Windows settings harness against isolated preferences and saves."""
+import argparse
 import hashlib
 import json
+import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from tests.integration.background_qa import isolate_background, background_process_flags
+from tests.integration.background_qa import background_process_flags, isolate_background
+from tests.integration.run_title_qa import errors_in_log
+
+CAPTURES = (
+    'native-picture', 'native-sound', 'native-inline-choice', 'native-controls',
+    'native-game', 'native-extras', 'native-landscape', 'native-intro-book',
+    'native-outro', 'native-reversed-open', 'launcher-linked',
+)
+
+
+def run(binary, result, disc, layout, seconds):
+    result.mkdir(parents=True, exist_ok=False)
+    for folder in ('saves', 'prefs', 'cache'):
+        (result / folder).mkdir()
+    env = {key: value for key, value in os.environ.items() if not key.startswith(('MP6_', 'QA_'))}
+    env.update(MP6_DISC_ROOT=str(disc), MP6_LAUNCHER='1', MP6_WINDOW_SIZE='1280x720',
+               MP6_QA_USER_PATH=str(result / 'prefs'), MP6_GPU_CACHE_PATH=str(result / 'cache'),
+               MP6_SAVE_DIR=str(result / 'saves'))
+    isolate_background(env, binary)
+    log = result / 'game.log'
+    # Portable settings go beside the executable. Never run in a player's
+    # installation or carry old preferences into a second run.
+    with tempfile.TemporaryDirectory(dir=result) as isolated:
+        app = Path(isolated)
+        for file in (binary, *binary.parent.glob('*.dll')):
+            shutil.copy2(file, app / file.name)
+        shutil.copytree(binary.parent / 'res', app / 'res')
+        command = [str(app / binary.name), '100', '--input-script', 'timeout:4500;wait:2100']
+        with log.open('xb') as stream:
+            try:
+                proc = subprocess.run(command, cwd=result, env=env, timeout=seconds,
+                                      creationflags=background_process_flags(),
+                                      stdout=stream, stderr=subprocess.STDOUT)
+                exit_code = proc.returncode
+            except subprocess.TimeoutExpired:
+                exit_code = 'timeout'
+
+    output = log.read_text(encoding='utf-8', errors='replace')
+    errors = errors_in_log(output)
+    if exit_code != 0:
+        errors.append(f'process exit {exit_code}')
+    for required in ('verified hidden=1 input-subsystems=0', f'[SETTINGS-QA] layout={layout}',
+                     '[SETTINGS-QA] COMPLETE'):
+        if required not in output:
+            errors.append(f'missing {required}')
+    errors.extend(line for line in output.splitlines() if '[SETTINGS-QA] FAIL' in line)
+    for name in CAPTURES:
+        file = result / (name + '.ppm')
+        if not file.is_file() or file.stat().st_size < 32:
+            errors.append(f'missing or empty capture {file.name}')
+    report = dict(layout=layout, executable=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                  passed=output.count('[SETTINGS-QA] PASS'), captures=len(list(result.glob('*.ppm'))),
+                  timing=[s for s in output.splitlines() if '[SETTINGS-PERF]' in s],
+                  exit=exit_code, errors=errors)
+    (result / 'result.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    print(f"{layout}  {report['passed']} checks passed, {report['captures']} captures in {result}")
+    if errors:
+        print('\n'.join(errors[:10]), file=sys.stderr)
+    return int(bool(errors))
 
 
 def main():
-    base = ROOT / ('build/settings-qa-touch' if '--touch' in sys.argv else 'build/settings-qa')
-    exe = base / 'release/mp6native.exe'
-    output = base / 'captures'
-    output.mkdir(exist_ok=True)
-    # Asset-only changes must not silently capture the last build's artwork.
-    resources = [*(ROOT / 'res/menu').rglob('*.png'), *(ROOT / 'res/rml').glob('*.rcss'),
-                 ROOT / 'res/fonts/TitanOne-Regular.ttf']
-    for asset in resources:
-        staged = exe.parent / asset.relative_to(ROOT)
-        if not staged.is_file() or hashlib.sha256(asset.read_bytes()).digest() != hashlib.sha256(staged.read_bytes()).digest():
-            raise RuntimeError(f'Stale QA resource: {asset.name}; rebuild the settings QA executable')
-    env = {key: value for key, value in os.environ.items() if not key.startswith('MP6_')}
-    env.update(MP6_LAUNCHER='1', MP6_DISC_ROOT=str(ROOT / 'build/disc-cache/orig/GP6E01'),
-               MP6_GPU_CACHE_PATH=str(output / 'gpu-cache'), MP6_WINDOW_SIZE='1440x900',
-               MP6_VSYNC='0', MP6_ALLOW_CPU_ADAPTER='0')
-    isolate_background(env, exe)
-    # Only this isolated test executable's config; never the user's release.
-    # Interactive launcher mode ignores MP6_VSYNC in favor of this preference.
-    (exe.parent / 'mp6_config.json').write_text(json.dumps({'video.vsync': False}), encoding='utf-8')
-    with (output / 'run.log').open('w', encoding='utf-8') as log:
-        result = subprocess.run([str(exe)], cwd=output, env=env, stdout=log,
-                                stderr=subprocess.STDOUT, timeout=90,
-                                creationflags=background_process_flags())
-    text = (output / 'run.log').read_text(encoding='utf-8', errors='replace')
-    for line in text.splitlines():
-        if any(s in line for s in ['SETTINGS-QA', 'SETTINGS-PERF', 'BACKGROUND-QA', 'ERROR', 'WARN', 'Failed', 'Invalid']):
-            print(line)
-    from PIL import Image
-    for capture in output.glob('*.ppm'):
-        Image.open(capture).save(capture.with_suffix('.png'))
-    errors = [line for line in text.splitlines() if any(word in line for word in
-              ['Syntax error', '[AURORA ERROR', '[SETTINGS-QA] FAIL', 'Validation Error'])]
-    if result.returncode or '[SETTINGS-QA] COMPLETE' not in text or errors:
-        return result.returncode or 1
-    from tests.integration.check_launcher_logo import check as check_launcher_logo
-    check_launcher_logo(output)
-    # A full-width book sprite used to repeat-sample its opposite (opaque
-    # spine) texel, drawing a thin vertical line into the night sky.
-    for name in ['launcher-linked', 'launcher-hidpi', 'launcher-4x3', 'launcher-ultrawide']:
-        capture = Image.open(output / f'{name}.png').convert('RGB')
-        w, h = capture.size
-        scale = min(w/1672, h/941)
-        edge = round((w-1672*scale)/2 + 1652*scale)
-        for x in range(edge-2, min(edge+3,w-2)):
-            spikes = sum(max(abs(2*b-a-c) for a,b,c in zip(capture.getpixel((x-2,y)),
-                         capture.getpixel((x,y)),capture.getpixel((x+2,y)))) > 8
-                         for y in range(round(h*.2),round(h*.7)))
-            assert spikes < h*.15, f'{name}: repeat-sampler book edge at {x}: {spikes}'
-    print('[SETTINGS-QA] No vertical book-texture bleed at four window sizes')
-    # Early entrance exposed two full-height one-pixel strips: repeat filtering
-    # sampled the opposite mask edge even after the ray polygons were clipped.
-    intro = Image.open(output / 'native-intro-first-frame.png').convert('RGB')
-    w, h = intro.size
-    lit = [sum(max(intro.getpixel((x, y))) > 5 for y in range(h)) for x in range(w)]
-    for x in range(2, w-2):
-        assert not (lit[x] > h*.95 and lit[x-2] < h*.05 and lit[x+2] < h*.05), \
-            f'wrapped sky-mask seam at x={x}'
-    print('[SETTINGS-QA] Early-intro sky mask has no wrapped edge seams')
-    portrait = Image.open(output / 'launcher-link-dialog-portrait.png').convert('RGB')
-    for x in [2, portrait.width-3]:
-        assert max(portrait.getpixel((x,portrait.height//2)))<210, 'link dialog paint clips the portrait viewport edge'
-    notice = Image.open(output / 'ui-confirm-dismissed.png').convert('RGB')
-    red = [x for y in range(500,650) for x in range(notice.width)
-           if (lambda c: c[0]>180 and c[1]<60 and c[2]<60)(notice.getpixel((x,y)))]
-    assert red and min(red)>=10 and max(red)<notice.width-10, 'controller notice is cropped in portrait'
-    mask = Image.open(ROOT / 'res/menu/storybook/zigzag-mask.png').convert('RGBA')
-    assert mask.size == (64,126) and mask.getextrema()[3] == (255,255), 'mask must be one opaque luminance tile'
-    assert all(r==g==b for r,g,b,a in mask.getdata()), 'mask is not black/white luminance'
-    assert mask.crop((0,0,64,1)).tobytes()==mask.crop((0,125,64,126)).tobytes(), 'mask vertical seam is not tileable'
-    assert not (ROOT / 'res/menu/storybook/day-mask.png').exists(), 'redundant inverse mask remains'
-    # All these frames are settled with motion off: no navy letterbox and no
-    # day/night background leaking through the fold at any supported aspect.
-    balloon_sizes = []
-    for name in ['native-picture-720p', 'native-picture-4x3',
-                 'native-picture-ultrawide', 'native-picture-hidpi']:
-        picture = Image.open(output / f'{name}.png').convert('RGB')
-        w, h = picture.size
-        r, g, b = picture.getpixel((3, 3))
-        assert r > 170 and g > 140, f'{name}: menu does not fill the viewport'
-        scale = min(w / 1672, h / 941)
-        offset_x, offset_y = (w-1672*scale)/2, (h-941*scale)/2
-        for logical_y in range(160, 780, 16):
-            for dx in [-1, 0, 1]:
-                r, g, b = picture.getpixel((w // 2 + dx, round(offset_y + logical_y * scale)))
-                assert r > 160 and g > 130 and b > 60, f'{name}: open spine at {logical_y}'
-        # The bright paper contour must occupy the same uniformly scaled
-        # coordinates, not expand independently toward the viewport edges.
-        for logical_y in [350, 450, 550]:
-            scan_y = round(offset_y + logical_y*scale)
-            paper = [x for x in range(w) if (lambda c: c[0]>220 and c[1]>215 and c[2]>180)(picture.getpixel((x,scan_y)))]
-            assert paper, f'{name}: missing paper contour'
-            left, right = (min(paper)-offset_x)/scale, (max(paper)-offset_x)/scale
-            assert 65 < left < 120 and 1552 < right < 1607, f'{name}: stretched book contour: {(left,right)}'
-        # The orange balloon is isolated below the book in these motion-off frames
-        # on both layouts (the fifth touch tab can occlude the upper blue balloon).
-        # Its physical silhouette must scale uniformly, not with the page axes.
-        import math
-        scale = min(w / 1672, h / 941)
-        cx = (375 + math.sin(4) * 7) * w / 1672
-        cy = 898 * h / 941
-        pixels = [(x, y, picture.getpixel((x, y)))
-                  for y in range(max(0, int(cy-28*scale)), int(cy+15*scale))
-                  for x in range(int(cx-17*scale), int(cx+17*scale))]
-        colored = [(x, y, c) for x, y, c in pixels if c[0] > 230 and 90 < c[1] < 140 and c[2] < 140]
-        assert colored, f'{name}: balloon disappeared'
-        balloon_sizes.append(((max(p[0] for p in colored)-min(p[0] for p in colored)+1)/scale,
-                              (max(p[1] for p in colored)-min(p[1] for p in colored)+1)/scale))
-        assert len({p[2] for p in colored}) > 8, f'{name}: balloon edge has no coverage antialiasing'
-    for axis in range(2):
-        sizes = [b[axis] for b in balloon_sizes]
-        assert max(sizes)-min(sizes) < 3.5, f'balloon distorted across window aspects: {balloon_sizes}'
-    print('[SETTINGS-QA] Full-viewport and continuous-spine pixel checks passed at four resolutions')
-    print('[SETTINGS-QA] Proportional balloon silhouette and antialias coverage passed at four resolutions')
-    return 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--touch', action='store_true', help='exercise the Android menu layout on the host')
+    parser.add_argument('--exe', type=Path, help='a custom build_settings_qa.py executable')
+    parser.add_argument('--seconds', type=int, default=180)
+    args = parser.parse_args()
+    folder = ROOT / 'build' / ('settings-qa-touch' if args.touch else 'settings-qa')
+    binary = (args.exe or folder / 'release/mp6native.exe').resolve()
+    disc = Path(os.environ.get('MP6_DISC_ROOT', ROOT / 'build/disc-cache/orig/GP6E01')).resolve()
+    if not binary.is_file() or b'[SETTINGS-QA] COMPLETE' not in binary.read_bytes():
+        parser.error(f'build the settings harness first, expected a QA executable at {binary}')
+    if not disc.is_dir():
+        parser.error(f'set MP6_DISC_ROOT to the prepared disc cache, missing {disc}')
+    if args.seconds <= 0:
+        parser.error('--seconds must be positive')
+    folder.mkdir(parents=True, exist_ok=True)
+    result = Path(tempfile.mkdtemp(prefix='run-', dir=folder)) / 'captures'
+    return run(binary, result, disc, 'touch' if args.touch else 'desktop', args.seconds)
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    sys.exit(main())

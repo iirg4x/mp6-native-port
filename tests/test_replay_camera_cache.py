@@ -13,10 +13,12 @@ class ReplayCameraCache(unittest.TestCase):
         source = (ROOT/'src/hsf/mp6_fi_model.c').read_text()
         definitions = source[source.index('#define FI_CAM_TRANSLATION_CUT'):
                              source.index('/* Must match hsfdraw.c')]
+        epoch = next(line for line in source.splitlines(keepends=True)
+                     if line.startswith('static uint64_t s_assetEpoch '))
         state = source[source.index('static FiCamera s_camPrev'):
                        source.index('static uint32_t next_generation')]
-        functions = source[source.index('void mp6_fi_model_snapshot'):
-                           source.index('static int animlog_enabled')]
+        reset = source.index('void mp6_fi_model_reset')
+        functions = source[source.index('void mp6_fi_model_snapshot'):source.index('\n}', reset) + 2]
         # The CPU-deformed buffer registry sits between the camera functions
         # and reset; it needs the HSF model types and is not under test here.
         deformed = functions.index('/* ---- CPU-deformed vertex buffers')
@@ -25,7 +27,7 @@ class ReplayCameraCache(unittest.TestCase):
             'static int fi_camera_stable_uncached(int camera_id)\n{\n    ++calculations;')
         with tempfile.TemporaryDirectory(prefix='fi-camera-', dir=ROOT/'build') as tmp:
             folder = Path(tmp)
-            (folder/'camera-under-test.inc').write_text(definitions+state+functions)
+            (folder/'camera-under-test.inc').write_text(definitions+epoch+state+functions)
             exe = folder/'test.exe'
             result = subprocess.run([build.ZIG, 'cc', '-O2', '-UNDEBUG', '-I'+str(folder),
                 str(ROOT/'tests/native/replay_camera_cache_selftest.c'), '-o', str(exe)],

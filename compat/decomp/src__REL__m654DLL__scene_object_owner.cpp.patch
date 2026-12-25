@@ -1,0 +1,10 @@
+--- a/src/REL/m654DLL/scene_object_owner.cpp
++++ b/src/REL/m654DLL/scene_object_owner.cpp
+@@ -103 +103 @@
+-    for (frame = 0; frame < secondsToFrames<long>(3); frame++) {
++    for (frame = 0; frame < (60 * static_cast<long>(3)); frame++) {
+@@ -138,2 +138,2 @@
+-int lbl_1_bss_1C = minutesToFrames(1L);
+-float lbl_1_bss_20 = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++int lbl_1_bss_1C = (60 * (1L * 60));
++float lbl_1_bss_20 = 0.016666666666666666 * (0.016666666666666666 * (980.665f));

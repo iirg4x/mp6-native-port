@@ -153,10 +153,10 @@ test("parseFst: throws on a directory whose end index doesn't make sense", async
 // parseFst against the synthetic fixture (path/offset/size correctness)
 // ---------------------------------------------------------------------
 
-test("parseFst: synthetic fixture entry count matches the tree (12: root + 4 dirs + 7 files)", () => {
+test("parseFst: synthetic fixture entry count matches the tree (14 entries)", () => {
     const fixture = buildSyntheticIso();
     const result = parseFst(fixture.fstBytes);
-    assertEqual(result.numEntries, 12);
+    assertEqual(result.numEntries, 14);
     assertEqual(result.numEntries, fixture.numEntries);
 });
 
@@ -186,12 +186,12 @@ test("parseFst: synthetic fixture file bytes at their recorded offsets match the
     }
 });
 
-test("parseFst: synthetic fixture directory count is 4 (data, data2, movie, sound)", () => {
+test("parseFst: synthetic fixture directory count is 5 (data, data2, dll, movie, sound)", () => {
     const fixture = buildSyntheticIso();
     const result = parseFst(fixture.fstBytes);
-    assertEqual(result.dirs.length, 4);
+    assertEqual(result.dirs.length, 5);
     assertDeepEqual(
         result.dirs.map((d) => d.path).sort(),
-        ["data", "data2", "movie", "sound"]
+        ["data", "data2", "dll", "movie", "sound"]
     );
 });

@@ -1,0 +1,89 @@
+--- a/include/REL/m699Dll/m699_natural_views.h
++++ b/include/REL/m699Dll/m699_natural_views.h
+@@ -3,0 +4 @@
++#include <stddef.h>
+@@ -22 +23 @@
+-s32 fn_1_AA54(struct M699MotionCallbackView *motion, struct M699MotionEventView *event);
++s32 fn_1_AA54(M699CollisionRecord *motion, M699CollisionRecord *event);
+@@ -26 +27,3 @@
+-    u8 target_bytes_000[0x364];
++    u8 target_bytes_000[offsetof(M699CharacterWorkPrefix, groupNumberCopy)];
++    void *param_288;
++    u8 target_bytes_28C[0x364 - 0x28C];
+@@ -30 +33 @@
+-    u32 field_370;
++    void *field_370;
+@@ -36 +39 @@
+-    s32 field_398;
++    void *field_398;
+@@ -37,0 +41,30 @@
++
++/* Map original model-work byte boundaries to the shared native owner.
++ * Opaque view spans use differences of these offsetof-derived boundaries.
++ * Pointer interiors are never used as field boundaries. */
++#define M699_WORK_OFFSET(ppcOffset) ( \
++    (ppcOffset) >= 0x39C ? offsetof(M699Record, field_398) + sizeof(void *) + (ppcOffset) - 0x39C : \
++    (ppcOffset) >= 0x398 ? offsetof(M699Record, field_398) + (ppcOffset) - 0x398 : \
++    (ppcOffset) >= 0x374 ? offsetof(M699Record, target_bytes_374) + (ppcOffset) - 0x374 : \
++    (ppcOffset) >= 0x370 ? offsetof(M699Record, field_370) + (ppcOffset) - 0x370 : \
++    (ppcOffset) >= 0x28C ? offsetof(M699Record, target_bytes_28C) + (ppcOffset) - 0x28C : \
++    (ppcOffset) >= 0x288 ? offsetof(M699Record, param_288) + (ppcOffset) - 0x288 : \
++    (ppcOffset) >= 0x194 ? offsetof(M699CharacterWorkPrefix, animating) + (ppcOffset) - 0x194 : \
++    (ppcOffset) >= 0x190 ? offsetof(M699CharacterWorkPrefix, relatedObjects) + sizeof(void *) + (ppcOffset) - 0x190 : \
++    (ppcOffset) >= 0x18C ? offsetof(M699CharacterWorkPrefix, relatedObjects) + (ppcOffset) - 0x18C : \
++    (ppcOffset) >= 0x14C ? offsetof(M699CharacterWorkPrefix, countdown) + (ppcOffset) - 0x14C : \
++    (ppcOffset) >= 0x148 ? offsetof(M699CharacterWorkPrefix, collisionSource) + (ppcOffset) - 0x148 : \
++    (ppcOffset) >= 0x0F0 ? offsetof(M699CharacterWorkPrefix, callbackState) + (ppcOffset) - 0x0F0 : \
++    (ppcOffset) >= 0x0EC ? offsetof(M699CharacterWorkPrefix, callback_ec) + (ppcOffset) - 0x0EC : \
++    (ppcOffset) >= 0x030 ? offsetof(M699CharacterWorkPrefix, savedPosition) + (ppcOffset) - 0x030 : \
++    (ppcOffset) >= 0x02C ? offsetof(M699CharacterWorkPrefix, positionAddress) + (ppcOffset) - 0x02C : \
++    (ppcOffset) >= 0x028 ? offsetof(M699CharacterWorkPrefix, initialPositionAddress) + (ppcOffset) - 0x028 : \
++    (ppcOffset) >= 0x024 ? offsetof(M699CharacterWorkPrefix, callback) + (ppcOffset) - 0x024 : \
++    (ppcOffset) >= 0x020 ? offsetof(M699CharacterWorkPrefix, target_bytes_020) + (ppcOffset) - 0x020 : \
++    (ppcOffset) >= 0x01C ? offsetof(M699CharacterWorkPrefix, update) + (ppcOffset) - 0x01C : \
++    (ppcOffset) >= 0x018 ? offsetof(M699CharacterWorkPrefix, target_bytes_018) + (ppcOffset) - 0x018 : \
++    (ppcOffset) >= 0x014 ? offsetof(M699CharacterWorkPrefix, object) + (ppcOffset) - 0x014 : \
++    (ppcOffset))
++_Static_assert(sizeof(M699Record) == M699_WORK_OFFSET(0x39C),
++    "m699 full model work allocation");
++
+@@ -56,4 +88,0 @@
+-typedef struct M699SequenceWork {
+-    u8 target_bytes_000[0x10];
+-    s32 gameTimeRemaining;
+-} M699SequenceWork;
+@@ -66 +95,3 @@
+-/* Collision actor fields used by the sweep test. */
++/* Legacy sweep view; active collision code uses M699CollisionRecord.
++ * Keep its named fields aligned with that canonical record on every target.
++ */
+@@ -71,2 +102,2 @@
+-    u8 otherFields[0x18];
+-    void (*callback)(void *actor, void *bounds);
++    u8 otherFields[offsetof(M699CollisionRecord, shape) - 3 * sizeof(u32)];
++    s32 (*callback)(void *actor, void *bounds);
+@@ -76,0 +108,21 @@
++
++_Static_assert(offsetof(M699SweepActor, flags) ==
++    offsetof(M699CollisionRecord, flags), "m699 sweep flags");
++_Static_assert(offsetof(M699SweepActor, mask) ==
++    offsetof(M699CollisionRecord, mask), "m699 sweep mask");
++_Static_assert(offsetof(M699SweepActor, state) ==
++    offsetof(M699CollisionRecord, mode), "m699 sweep mode");
++_Static_assert(offsetof(M699SweepActor, callback) ==
++    offsetof(M699CollisionRecord, shape) + offsetof(M699CollisionActor, callback),
++    "m699 sweep callback");
++_Static_assert(offsetof(M699SweepActor, position) ==
++    offsetof(M699CollisionRecord, shape) + offsetof(M699CollisionActor, position),
++    "m699 sweep position");
++_Static_assert(offsetof(M699SweepActor, motion) ==
++    offsetof(M699CollisionRecord, shape) + offsetof(M699CollisionActor, velocity),
++    "m699 sweep velocity");
++_Static_assert(offsetof(M699SweepActor, previousPosition) ==
++    offsetof(M699CollisionRecord, shape) + offsetof(M699CollisionActor, savedPosition),
++    "m699 sweep saved position");
++_Static_assert(sizeof(M699SweepActor) <= sizeof(M699CollisionRecord),
++    "m699 sweep view fits collision record");
+@@ -89 +141 @@
+-void fn_1_59CC(int argument);
++void fn_1_59CC(OMOBJ *object);

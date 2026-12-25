@@ -1,0 +1,15 @@
+--- a/include/REL/m673DLL/moving_actor.h
++++ b/include/REL/m673DLL/moving_actor.h
+@@ -22,0 +23 @@
++    MP6_REL_ALLOCATORS
+@@ -49 +50 @@
+-    std::auto_ptr<OwnedModel> model; // Model positioned with the moving actor.
++    std::unique_ptr<OwnedModel> model; // Model positioned with the moving actor.
+@@ -52 +53 @@
+-    std::vector<Vec> points; // Path points in the order chosen for this run.
++    RelVector<Vec> points; // Path points in the order chosen for this run.
+@@ -54,2 +55,2 @@
+-    std::auto_ptr<BurstEmitter> collidingParticles; // Directional particle effect.
+-    std::auto_ptr<FollowEffect> followEffect; // Quad drawn at the effect position.
++    std::unique_ptr<BurstEmitter> collidingParticles; // Directional particle effect.
++    std::unique_ptr<FollowEffect> followEffect; // Quad drawn at the effect position.

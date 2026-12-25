@@ -7,8 +7,10 @@ history: a request for the source *before* a given patch now skips."""
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import tarfile
 import unittest
 
 from setup.lib import step_aurora
@@ -23,6 +25,43 @@ AURORA_SOURCE = ROOT / "third_party/aurora"
 def vendored(target: str) -> str:
     """Current port-modified Aurora source of *target* (e.g. lib/gx/gx.cpp)."""
     return (AURORA_SOURCE / target).read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def pinned_rmlui_source(target: str) -> str:
+    """Read one original RmlUi file from a verified local FetchContent archive."""
+    recipe = vendored("extern/CMakeLists.txt")
+    pin = re.search(
+        r"FetchContent_Declare\(rmlui\s+URL\s+(\S+)\s+URL_HASH\s+SHA256=([0-9a-fA-F]{64})\b",
+        recipe,
+    )
+    if pin is None:
+        raise AssertionError("missing RmlUi archive pin in Aurora's CMake recipe")
+    url, expected = pin.groups()
+    archive_name = url.rsplit("/", 1)[-1]
+    fetch_path = Path("rmlui-subbuild/rmlui-populate-prefix/src") / archive_name
+    dependency_roots = (
+        ROOT / "build/aurora-release/_deps",
+        Path(build.AURORA_DEPS_RMLUI),
+        Path(build.AURORA_LEGACY_CHECKOUT) / "build-rmlui/_deps",
+    )
+    for root in dependency_roots:
+        archive = root / fetch_path
+        if archive.is_file():
+            break
+    else:
+        raise unittest.SkipTest(f"pinned local RmlUi archive is unavailable: {archive_name}")
+
+    if step_aurora._sha256_file(archive) != expected.lower():
+        raise AssertionError(f"local RmlUi archive does not match Aurora's pin: {archive}")
+    with tarfile.open(archive, mode="r:*") as bundle:
+        matches = [
+            member for member in bundle.getmembers()
+            if member.isfile() and member.name.endswith("/" + target)
+        ]
+        if len(matches) != 1:
+            raise AssertionError(f"expected one {target} in {archive}, found {len(matches)}")
+        with bundle.extractfile(matches[0]) as source:
+            return source.read().decode("utf-8", "surrogateescape")
 
 
 def git_executable() -> str:

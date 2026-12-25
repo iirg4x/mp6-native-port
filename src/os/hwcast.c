@@ -48,8 +48,3 @@ void mp6_hwcast_saturation_report(float value, const char *site)
         fflush(stderr);
     }
 }
-
-long mp6_hwcast_saturation_count(void)
-{
-    return g_hwcastSaturations;
-}

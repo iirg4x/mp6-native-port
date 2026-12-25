@@ -12,6 +12,8 @@ void shutdown();
 void request_snapshot() noexcept;
 bool read_latest(uint16_t x, uint16_t y, uint32_t& z) noexcept;
 
+// An outstanding reader keeps the frame's depth even before the rate limit expires.
+bool has_pending_snapshot() noexcept;
 // Non-consuming worker-side check before choosing the final depth store.
 bool needs_frame_snapshot() noexcept;
 void encode_frame_snapshot(const wgpu::CommandEncoder& cmd, const wgpu::TextureView& depthView,

@@ -153,7 +153,14 @@ static void scene(void) {
         rows = {row['source']: row for row in audit_widescreen.port_inventory()}
         self.assertIn('src/gx/aurora_bridge.c', rows)
         ao = rows['src/hsf/mp6_ambient_occlusion.c']
-        self.assertTrue({'GXSetViewportRender', 'GXSetScissorRender'} <= {c['api'] for c in ao['calls']})
+        self.assertIn(('mp6_coverage_camera', 'GX2SetEfbCoverageViewport'),
+                      {(c['function'], c['api']) for c in ao['calls']})
+        # The front end records the offsets; the decoder places the viewport
+        # and scissor (GX2_SET_EFB_COVERAGE_VIEWPORT), so it calls no adapter.
+        backend = rows['third_party/aurora/lib/dolphin/gx/GXAurora.cpp']
+        coverage_calls = [c['api'] for c in backend['calls']
+                          if c['function'] == 'GX2SetEfbCoverageViewport']
+        self.assertEqual(coverage_calls, [])
         calls = list(audit_widescreen.calls('/* GXSetScissor(1,2,3,4) */\nGXSetViewportJitter(0,0,w,h,0,1,f);'))
         self.assertEqual([c['api'] for c in calls], ['GXSetViewportJitter'])
 

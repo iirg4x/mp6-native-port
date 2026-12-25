@@ -1,0 +1,12 @@
+--- a/src/REL/m615DLL/startup.c
++++ b/src/REL/m615DLL/startup.c
+@@ -7,3 +7,3 @@
+-#include "include/game/mg/actman.h"
+-
+-#include "include/game/mg/seqman.h"
++#include "game/mg/actman.h"
++
++#include "game/mg/seqman.h"
+@@ -53 +53 @@
+-#include "include/humath.h"
++#include "humath.h"

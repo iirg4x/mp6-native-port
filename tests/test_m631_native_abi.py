@@ -18,7 +18,7 @@ def patched(unit):
     decomp = Path(apply_patches.require_pinned_decomp())
     relative = f"src/REL/{MODULE}/{unit}.c"
     source = (decomp / relative).read_text(encoding="utf-8")
-    patch = ROOT / "compat/decomp" / (relative + ".patch")
+    patch = ROOT / "compat/decomp" / (relative.replace('/', '__') + ".patch")
     if patch.exists():
         source = apply_patches.apply_unified_diff(source, patch.read_text(encoding="utf-8"), relative)
     return apply_patches.with_rel_state(source, relative)
@@ -51,7 +51,7 @@ class M631NativeABI(unittest.TestCase):
                 function_definition_body(utilities, "fn_1_B120"),
                 function_definition_body(utilities, "fn_1_B1AC"),
                 function_definition_body(actor, "fn_1_A4FC"),
-                function_definition_body(game, "fn_1_A0"),
+                function_definition_body(game, "ObjectSetup"),
                 reset_tail(actor),
                 reset_tail(game),
                 reset_tail(utilities),

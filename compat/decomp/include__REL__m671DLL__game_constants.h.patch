@@ -1,0 +1,7 @@
+--- a/include/REL/m671DLL/game_constants.h
++++ b/include/REL/m671DLL/game_constants.h
+@@ -5 +5,3 @@
+-static float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * gravityAcceleration);
++/* PC: gravityAcceleration's initial value written out, so each copy is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++static float gravity = (1.0 / 60.0) * ((1.0 / 60.0) * 980.665f);

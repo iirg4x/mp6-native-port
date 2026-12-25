@@ -1,0 +1,15 @@
+--- a/src/REL/mgmtournamentdll/bracket.c
++++ b/src/REL/mgmtournamentdll/bracket.c
+@@ -0,0 +1,2 @@
++#include "mp6_widescreen.h"
++#include "mp6_mgmtournament_native.h"
+@@ -28,3 +30,3 @@
+-void fn_1_31B8(void);
+-void fn_1_4424(OMOBJ *object);
+-void fn_1_4850(void);
++
++
++
+@@ -65,0 +68,2 @@
++    /* Extend the scenery before binding the playing surface as a shadow receiver. */
++    mp6_widescreen_extend_mount(lbl_1_bss_DC->mdlId[0], lbl_1_bss_DC->mdlId[1]);

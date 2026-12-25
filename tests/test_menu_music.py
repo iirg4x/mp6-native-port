@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from tools import build
+from tests.disc_support import DISC_FILES
 from tests.test_frame_resource_lifetimes import function
 from tests.source_tokens import compact_source
 
@@ -36,14 +37,14 @@ class MenuMusic(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_ui_cues_decode_safely(self):
-        bank = ROOT / 'build/disc-cache/orig/GP6E01/files/sound/MP6_SND.msm'
+        bank = DISC_FILES / 'sound/MP6_SND.msm'
         result = subprocess.run([str(self.sfx), *([str(bank)] if bank.is_file() else [])],
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         print(result.stdout.strip())
 
     def test_all_available_retail_music_decodes(self):
-        bank = ROOT / 'build/disc-cache/orig/GP6E01/files/sound/MP6_Str.pdt'
+        bank = DISC_FILES / 'sound/MP6_Str.pdt'
         if not bank.is_file():
             self.skipTest('User-linked disc bank is not available; synthetic tests still run')
         result = subprocess.run([str(self.exe), str(bank)], capture_output=True, text=True, timeout=60)

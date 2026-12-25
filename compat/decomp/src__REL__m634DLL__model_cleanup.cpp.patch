@@ -1,0 +1,10 @@
+--- a/src/REL/m634DLL/model_cleanup.cpp
++++ b/src/REL/m634DLL/model_cleanup.cpp
+@@ -6 +6 @@
+-void fn_1_CF58(std::vector<OwnedModel *> *models)
++void fn_1_CF58(RelVector<OwnedModel *> *models)
+@@ -8,2 +8,2 @@
+-    OwnedModel **first = models->begin();
+-    OwnedModel **last = models->end();
++    auto first = models->begin();
++    auto last = models->end();

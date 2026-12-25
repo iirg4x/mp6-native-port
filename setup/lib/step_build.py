@@ -143,6 +143,14 @@ def assemble_dist(native_root, dist_dir=None, headless=True, windowed=True, coro
             else:
                 shutil.copy2(src, dst)
                 copied.append(name)
+        # The helper is built only when a Windows SDK with DXC and MSVC are
+        # available. Omit any leftover DLL from an earlier build.
+        if windowed:
+            name = "mp6_rt.dll"
+            src = os.path.join(build_dir, name)
+            if os.path.isfile(src) and (built_after is None or os.path.getmtime(src) >= built_after):
+                shutil.copy2(src, os.path.join(staging, name))
+                copied.append(name)
         # Debug symbols are optional, but only the PDB paired with a selected
         # executable belongs in this exact staging manifest. Copying every
         # *.pdb from build/ leaked stale symbols from unselected build modes.

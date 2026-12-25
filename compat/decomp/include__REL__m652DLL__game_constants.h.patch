@@ -1,0 +1,17 @@
+--- a/include/REL/m652DLL/game_constants.h
++++ b/include/REL/m652DLL/game_constants.h
+@@ -4,0 +5,3 @@
++/* PC: camera_view, item, man_map and player include this inside extern "C"; the
++ * conversion templates need C++ linkage. */
++extern "C++" {
+@@ -7,2 +10,5 @@
+-static long gameDuration = minutesToFrames(5L);
+-static long timeLimit = secondsToFrames(30L);
++}
++/* PC: the conversions written out as constants, so each copy is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++static long gameDuration = (60 * (5L * 60));
++static long timeLimit = (60 * static_cast<long>(30));
+@@ -10 +16 @@
+-static float gravity = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++static float gravity = 0.016666666666666666 * (0.016666666666666666 * (980.665f));

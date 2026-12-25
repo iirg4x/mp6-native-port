@@ -1,0 +1,30 @@
+--- a/src/REL/m671DLL/scene_object.cpp
++++ b/src/REL/m671DLL/scene_object.cpp
+@@ -31,3 +31,2 @@
+-extern "C" unsigned long OSGetTick(void);
+-
+-void RandomSeed(unsigned long);
++/* PC: OSGetTick comes from dolphin/os.h (OSTick, 32-bit); RandomSeed is the framework's u32 one. */
++void RandomSeed(u32);
+@@ -41 +40 @@
+-void collectGameObjects(int category, std::vector<GameObject *> *list);
++void collectGameObjects(int category, RelVector<GameObject *> *list);
+@@ -137,0 +137,4 @@
++/* PC: file scope instead of a function-scope static, so it restarts at 0 on each load
++ * (with the REL's DATA) like a freshly loaded REL. */
++static float elapsed = 0.0f;
++
+@@ -140 +142,0 @@
+-    static float elapsed = 0.0f;
+@@ -150 +152 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;
+@@ -173 +175 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;
+@@ -188 +190 @@
+-    std::vector<GameObject *> firstList;
++    RelVector<GameObject *> firstList;
+@@ -202 +204 @@
+-    std::vector<GameObject *> secondList;
++    RelVector<GameObject *> secondList;

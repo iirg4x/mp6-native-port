@@ -1,0 +1,6 @@
+--- a/include/REL/m667dll/recovered.h
++++ b/include/REL/m667dll/recovered.h
+@@ -4,0 +5 @@
++#include <stdint.h>
+@@ -318,0 +320 @@
++void fn_1_7EF0(Point3d *start, Point3d *end, Point3d *out, f32 blend);

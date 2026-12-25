@@ -1,0 +1,5 @@
+--- a/src/REL/m648DLL/player.cpp
++++ b/src/REL/m648DLL/player.cpp
+@@ -40 +40 @@
+-extern "C" { ListRoot<CPlayer> lbl_1_bss_5FC; }
++extern "C" { MP6_REL_OBJECT(ListRoot<CPlayer>, lbl_1_bss_5FC); }

@@ -55,7 +55,7 @@ def instrument_tournament_scene(source):
     )
     source = replace_once(
         source,
-        '    _SetFlag(FLAG_INST_MG_MODE);',
+        '    fn_8006A1C4(196609);',
         '''    if (getenv("MP6_QA_MGMTOURNAMENT_GAME")) {
         /* m662 is the recovered Trick or Tree Duel; keep this fixture QA-only. */
         MgModeWork[0] = (u8)MgNoGet(DLL_m662dll);
@@ -71,7 +71,7 @@ def instrument_tournament_scene(source):
         }
         mp6_event_post("qa.mgmtournament.fixture", MgModeWork[0], "m662dll");
     }
-    _SetFlag(FLAG_INST_MG_MODE);''',
+    fn_8006A1C4(196609);''',
     )
     source = replace_once(
         source,
@@ -87,8 +87,8 @@ def instrument_tournament_scene(source):
     )
     source = replace_once(
         source,
-        '        GwSystem.mgInstDispF = 1;\n',
-        '        GwSystem.mgInstDispF = 1;\n'
+        '        GWMgInstDispSet(1);\n',
+        '        GWMgInstDispSet(1);\n'
         '        mp6_event_post("qa.mgmtournament.route", 1, "inst");\n',
     )
     return replace_once(
@@ -104,13 +104,13 @@ def instrument_tournament_bracket(source):
     source = '#include "mp6_widescreen.h"\n#include <stdlib.h>\n#include <stdio.h>\n' + source
     return replace_once(
         source,
-        '        Hu3DModelCameraSet(lbl_1_bss_DC->mdlId[modelIndex], 1);',
+        '        fn_80026B64(lbl_1_bss_DC->mdlId[modelIndex], 1);',
         '''        if (getenv("MP6_WS_HSF_DIAG")) {
             char label[32];
             snprintf(label, sizeof(label), "tournament-layer-%d", modelIndex);
             mp6_widescreen_debug_dump_model(lbl_1_bss_DC->mdlId[modelIndex], label);
         }
-        Hu3DModelCameraSet(lbl_1_bss_DC->mdlId[modelIndex], 1);''',
+        fn_80026B64(lbl_1_bss_DC->mdlId[modelIndex], 1);''',
     )
 
 
@@ -184,26 +184,26 @@ def instrument_instruction(source):
     source = '#include "mp6_events.h"\n' + source
     source = replace_once(
         source,
-        '    lbl_1_bss_36 = GwSystem.mgNo;\n',
-        '    lbl_1_bss_36 = GwSystem.mgNo;\n'
+        '    lbl_1_bss_36 = lbl_80265B70.mgNo;\n',
+        '    lbl_1_bss_36 = lbl_80265B70.mgNo;\n'
         '    mp6_event_post("qa.mgmtournament.inst", lbl_1_bss_36, "entered");\n',
     )
     source = replace_once(
         source,
-        '    flag_2 = 0;\n'
+        '    allCpu = 0;\n'
         '    if (lbl_1_bss_20->type != MG_TYPE_KETTOU) {',
-        '    flag_2 = 0;\n'
+        '    allCpu = 0;\n'
         '    mp6_event_post("qa.mgmtournament.inst", lbl_1_bss_36, "ready");\n'
         '    if (lbl_1_bss_20->type != MG_TYPE_KETTOU) {',
     )
     return replace_once(
         source,
         '            if (lbl_1_bss_24 & PAD_BUTTON_START) {\n'
-        '                HuAudFXPlay(MSM_SE_CMN_03);\n'
-        '                GWMgPlayNumAdd(1);',
+        '                HuAudFXPlay(MSM_SE_CMN_MENU_ADVANCE);\n'
+        '                fn_8003D3B0(1);',
         '            if (lbl_1_bss_24 & PAD_BUTTON_START) {\n'
-        '                HuAudFXPlay(MSM_SE_CMN_03);\n'
-        '                GWMgPlayNumAdd(1);\n'
+        '                HuAudFXPlay(MSM_SE_CMN_MENU_ADVANCE);\n'
+        '                fn_8003D3B0(1);\n'
         '                mp6_event_post("qa.mgmtournament.inst_start", 0, "game");',
     )
 

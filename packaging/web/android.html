@@ -28,25 +28,17 @@
 
   <h1>Android</h1>
   <p class="lede">
-    The Android build doesn't need this site's packager at all -- it imports your disc's game
-    content itself, on-device, the first time you open it. This page is just the APK link and
-    the exact steps.
+    Starlit Party runs on 64-bit ARM devices with Android 9 or newer.
+    You can link your own disc directly on the device.
   </p>
 
   <div class="card">
     <h2>1. Get the APK</h2>
     <p>
-      Grab the latest <code>arm64</code> APK from the project's
-      <a href="https://github.com/iirg4x/mp6-native-port/releases/latest">GitHub Releases</a>
-      page (look for the <code>.apk</code> asset, roughly 30MB). It's a clean build: no game
-      code or assets are in it, same policy as the Windows build -- see
-      <a href="index.html#legal">the legal section</a> on the home page.
-    </p>
-    <p>
-      Your device will warn you about installing from outside the Play Store ("unknown
-      sources") -- that's expected for a small unsigned/independently-signed fan project, not a
-      sign anything's wrong. Enable it for the browser or file manager you're installing from,
-      install the APK, then you can turn that setting back off.
+      Download the file ending in <code>-android-arm64.apk</code> from
+      <a href="https://github.com/iirg4x/mp6-native-port/releases/latest">GitHub Releases</a>.
+      If you’re updating, back up your in-game saves and install over the previous version.
+      Uninstalling first can remove your saves and settings.
     </p>
   </div>
 
@@ -71,23 +63,17 @@
       </li>
     </ul>
     <p>
-      Either way, the app is doing the same job this site's packager does for Windows, just
-      on-device instead of in a browser tab: it verifies the disc is really Mario Party 6 (USA),
-      then imports the roughly 740MB subset of files the port actually needs (everything under
-      <code>data/</code>, <code>mess/</code>, <code>mic/</code> and <code>movie/</code>, plus the
-      opening banner and the two streamed-audio containers; the rest is skipped). A progress bar
-      tracks bytes and file count as it copies.
+      Allow about 740 MB for the import. The app checks the disc and copies
+      the files it needs into its own storage. With an older import, link
+      the disc again when prompted to add the missing graphics.
     </p>
   </div>
 
   <div class="card">
     <h2>3. Play</h2>
     <p>
-      Once the import finishes, the content is kept on your device (under the app's own storage
-      area) and every later launch finds it automatically -- you only do this once per disc. As
-      with the Windows build, gameplay currently stops at the mode-select menu; see the
-      project's <a href="https://github.com/iirg4x/mp6-native-port#status">README</a> for
-      what's implemented so far.
+      Choose Play when the import finishes. To move or resize the touch
+      controls, tap the gear and choose Controls.
     </p>
   </div>
 

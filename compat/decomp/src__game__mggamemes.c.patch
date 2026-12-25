@@ -1,0 +1,54 @@
+--- a/src/game/mggamemes.c
++++ b/src/game/mggamemes.c
+@@ -21,2 +21,3 @@
+-static float WinnerMesNameY[4];
+-static float WinnerMesNameX[4];
++/* Entry zero is the heading. Entries 1 through 4 hold player names. */
++static float WinnerMesNameY[5];
++static float WinnerMesNameX[5];
+@@ -2414,3 +2415,14 @@
+-    /* This condition rejects no value; the consumed type does not select text,
+-     * which is always the winner message. */
+-    if(type < 0 && type >= 6) {
++    if(type < 0 || type >= 6) {
++        return FALSE;
++    }
++    charCount = 0;
++    chars[0] = chars[1] = chars[2] = chars[3] = -1;
++    for(i=0; i<4; i++) {
++        charNo = va_arg(args, int);
++        if(charNo >= 0 && charNo < (int)(sizeof(WinnerMesNameTbl)/sizeof(WinnerMesNameTbl[0])/6)) {
++            chars[charCount] = charNo;
++            charCount++;
++        }
++    }
++    /* Do not allocate a heading group if no valid player can be printed. */
++    if(charCount == 0) {
+@@ -2431,9 +2442,0 @@
+-    charCount = 0;
+-    chars[0] = chars[1] = chars[2] = chars[3] = -1;
+-    for(i=0; i<4; i++) {
+-        charNo = va_arg(args, int);
+-        if(charNo >= 0) {
+-            chars[charCount] = charNo;
+-            charCount++;
+-        }
+-    }
+@@ -2462,0 +2466,3 @@
++        /* GameMesStrCreate packs real sprites first. Spaces only count
++         * toward the layout width and have no priority to change. */
++        WinnerMesSprNum[WinnerMesCharNum+1] = mes->charNum;
+@@ -2482,4 +2487,0 @@
+-        WinnerMesSprNum[WinnerMesCharNum] = mes->charNum;
+-    }
+-    if(WinnerMesCharNum == 0) {
+-        return FALSE;
+@@ -2559 +2561 @@
+-        } else if(WinnerMesCharNum == 4) {
++        } else { /* four winners */
+@@ -2581,2 +2582,0 @@
+-        /* Four winners and the heading make five entries, indexing one past the four-entry X/Y
+-         * arrays. */
+@@ -2736,2 +2735,0 @@
+-        /* Restored name spaces include an empty member with sprite ID -1 in this loop; HuSprPriSet
+-         * does not skip it. */

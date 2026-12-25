@@ -1,0 +1,82 @@
+--- a/src/REL/m634DLL/scene.cpp
++++ b/src/REL/m634DLL/scene.cpp
+@@ -24,4 +23,0 @@
+-
+-struct PointTable {
+-    Vector3 entries[16];
+-};
+@@ -42 +38 @@
+-extern const u8 lbl_1_rodata_52C[192];
++extern const Vec lbl_1_rodata_52C[16];
+@@ -97,26 +93,18 @@
+-/* Decoded float vectors in lbl_1_rodata_52C:
+- * {-491.0f, 0.0f, 352.0f},
+- * {-317.0f, 0.0f, 352.0f},
+- * {-185.0f, 0.0f, 333.0f},
+- * {-24.0f, 0.0f, 374.0f},
+- * {197.0f, 0.0f, 377.0f},
+- * {310.0f, 0.0f, 215.0f},
+- * {433.0f, 0.0f, 38.0f},
+- * {549.0f, 0.0f, -108.0f},
+- * {409.0f, 0.0f, -279.0f},
+- * {299.0f, 0.0f, -320.0f},
+- * {191.0f, 0.0f, -212.0f},
+- * {105.0f, 0.0f, -68.0f},
+- * {-96.0f, 0.0f, 99.0f},
+- * {-158.0f, 0.0f, 208.0f},
+- * {-365.0f, 0.0f, 254.0f},
+- * {163.0f, 0.0f, 96.0f},
+- */
+-const u8 lbl_1_rodata_52C[192] = { 195, 245, 128, 0, 0, 0, 0, 0, 67, 176, 0, 0, 195, 158, 128, 0, 0,
+-    0, 0, 0, 67, 176, 0, 0, 195, 57, 0, 0, 0, 0, 0, 0, 67, 166, 128, 0, 193, 192, 0, 0, 0, 0, 0, 0,
+-    67, 187, 0, 0, 67, 69, 0, 0, 0, 0, 0, 0, 67, 188, 128, 0, 67, 155, 0, 0, 0, 0, 0, 0, 67, 87, 0,
+-    0, 67, 216, 128, 0, 0, 0, 0, 0, 66, 24, 0, 0, 68, 9, 64, 0, 0, 0, 0, 0, 194, 216, 0, 0, 67, 204,
+-    128, 0, 0, 0, 0, 0, 195, 139, 128, 0, 67, 149, 128, 0, 0, 0, 0, 0, 195, 160, 0, 0, 67, 63, 0, 0,
+-    0, 0, 0, 0, 195, 84, 0, 0, 66, 210, 0, 0, 0, 0, 0, 0, 194, 136, 0, 0, 194, 192, 0, 0, 0, 0, 0,
+-    0, 66, 198, 0, 0, 195, 30, 0, 0, 0, 0, 0, 0, 67, 80, 0, 0, 195, 182, 128, 0, 0, 0, 0, 0, 67,
+-    126, 0, 0, 67, 35, 0, 0, 0, 0, 0, 0, 66, 192 };
++const Vec lbl_1_rodata_52C[16] = {
++    { -491.0f, 0.0f, 352.0f },
++    { -317.0f, 0.0f, 352.0f },
++    { -185.0f, 0.0f, 333.0f },
++    { -24.0f, 0.0f, 374.0f },
++    { 197.0f, 0.0f, 377.0f },
++    { 310.0f, 0.0f, 215.0f },
++    { 433.0f, 0.0f, 38.0f },
++    { 549.0f, 0.0f, -108.0f },
++    { 409.0f, 0.0f, -279.0f },
++    { 299.0f, 0.0f, -320.0f },
++    { 191.0f, 0.0f, -212.0f },
++    { 105.0f, 0.0f, -68.0f },
++    { -96.0f, 0.0f, 99.0f },
++    { -158.0f, 0.0f, 208.0f },
++    { -365.0f, 0.0f, 254.0f },
++    { 163.0f, 0.0f, 96.0f },
++};
+@@ -141,0 +130,7 @@
++static Vector3 scenePoint(const Vec &source)
++{
++    Vector3 point;
++    static_cast<Vec &>(point) = source;
++    return point;
++}
++
+@@ -145,2 +140,2 @@
+-    std::vector<GameObject *> firstPieces;
+-    std::vector<GameObject *> secondPieces;
++    RelVector<GameObject *> firstPieces;
++    RelVector<GameObject *> secondPieces;
+@@ -163 +158 @@
+-            static_cast<const Vector3 &>(lbl_1_rodata_46C[firstIndex]));
++            scenePoint(lbl_1_rodata_46C[firstIndex]));
+@@ -172 +167 @@
+-            static_cast<const Vector3 &>(lbl_1_rodata_49C[secondIndex]));
++            scenePoint(lbl_1_rodata_49C[secondIndex]));
+@@ -181 +176 @@
+-    std::vector<GameObject *> players;
++    RelVector<GameObject *> players;
+@@ -200 +194,0 @@
+-    PointTable points = *reinterpret_cast<const PointTable *>(lbl_1_rodata_52C);
+@@ -202 +196 @@
+-        scene->points.push_back(points.entries[index]);
++        scene->points.push_back(scenePoint(lbl_1_rodata_52C[index]));

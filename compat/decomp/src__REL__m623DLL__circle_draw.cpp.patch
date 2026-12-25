@@ -1,0 +1,13 @@
+--- a/src/REL/m623DLL/circle_draw.cpp
++++ b/src/REL/m623DLL/circle_draw.cpp
+@@ -80,0 +81 @@
++            GXEnd();
+@@ -138 +139 @@
+-    std::list<CircleEntry *> &records =
++    CircleRenderer::Records &records =
+@@ -167 +168 @@
+-    drawRecords<std::list<CircleEntry *>::const_iterator>(matrix, owner->cameraOneRecords.begin(),
++    drawRecords<CircleRenderer::Records::const_iterator>(matrix, owner->cameraOneRecords.begin(),
+@@ -175 +176 @@
+-    drawRecords<std::list<CircleEntry *>::const_iterator>(matrix, owner->cameraTwoRecords.begin(),
++    drawRecords<CircleRenderer::Records::const_iterator>(matrix, owner->cameraTwoRecords.begin(),

@@ -1,0 +1,32 @@
+--- a/include/REL/m611DLL/particle_roots.h
++++ b/include/REL/m611DLL/particle_roots.h
+@@ -18 +18 @@
+-extern ListRoot<RadialBurstModel> lbl_1_bss_AC;
++extern ListRoot<RadialBurstModel> &lbl_1_bss_AC;
+@@ -20 +20 @@
+-extern ListRoot<FadingParticleModel> lbl_1_bss_C0;
++extern ListRoot<FadingParticleModel> &lbl_1_bss_C0;
+@@ -22 +22 @@
+-extern ListRoot<RotatingBurstModel> lbl_1_bss_D4;
++extern ListRoot<RotatingBurstModel> &lbl_1_bss_D4;
+@@ -24 +24 @@
+-extern ListRoot<EffectNode> lbl_1_bss_E8;
++extern ListRoot<EffectNode> &lbl_1_bss_E8;
+@@ -26 +26 @@
+-extern ListRoot<EffectModel> lbl_1_bss_FC;
++extern ListRoot<EffectModel> &lbl_1_bss_FC;
+@@ -28 +28 @@
+-extern ListRoot<RotatedSpriteEffect> lbl_1_bss_110;
++extern ListRoot<RotatedSpriteEffect> &lbl_1_bss_110;
+@@ -30 +30 @@
+-extern ListRoot<GroundSpriteEffect> lbl_1_bss_124;
++extern ListRoot<GroundSpriteEffect> &lbl_1_bss_124;
+@@ -32 +32 @@
+-extern ListRoot<MotionParticleOwner> lbl_1_bss_138;
++extern ListRoot<MotionParticleOwner> &lbl_1_bss_138;
+@@ -34 +34 @@
+-extern ListRoot<ParticleStrip> lbl_1_bss_15C;
++extern ListRoot<ParticleStrip> &lbl_1_bss_15C;
+@@ -36 +36 @@
+-extern ListRoot<TimedFlash> lbl_1_bss_170;
++extern ListRoot<TimedFlash> &lbl_1_bss_170;

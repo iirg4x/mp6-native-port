@@ -38,7 +38,8 @@ def main():
         shutil.rmtree(destination / 'CMakeFiles', ignore_errors=True)
     # Third-party sources only; never reuse another tree's objects or CMake
     # cache. Resource-compiler scratch files stay local to this tree.
-    definitions = aurora_deps.copy_sources(str(source_deps), str(destination / '_deps'))
+    definitions = aurora_deps.copy_sources(str(source_deps), str(destination / '_deps'),
+                                           diagnostics=False)
     original_toolchain = common.TOOLCHAIN_DIR
     original_aurora = common.AURORA_DIR
     try:
@@ -51,10 +52,12 @@ def main():
         common.AURORA_DIR = original_aurora
     command = [arg.replace('-DCMAKE_BUILD_TYPE=Debug', '-DCMAKE_BUILD_TYPE=RelWithDebInfo')
                for arg in command]
+    private_paths = f' "-fmacro-prefix-map={ROOT.as_posix()}=."'
     command += definitions + [
         '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',
-        '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g -gcodeview -DNDEBUG -fno-strict-aliasing -Wno-error=date-time',
-        '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g -gcodeview -DNDEBUG -fno-strict-aliasing -Wno-error=date-time',
+        '-DAURORA_PLAYER_BUILD=ON',
+        '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g -gcodeview -DNDEBUG -fno-strict-aliasing -Wno-error=date-time' + private_paths,
+        '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g -gcodeview -DNDEBUG -fno-strict-aliasing -Wno-error=date-time' + private_paths,
     ]
     subprocess.run(command, cwd=ROOT, check=True)
     subprocess.run([cmake, '--build', str(destination), '-j', str(args.j), '--target',

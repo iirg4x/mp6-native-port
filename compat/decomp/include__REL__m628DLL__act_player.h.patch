@@ -1,0 +1,8 @@
+--- a/include/REL/m628DLL/act_player.h
++++ b/include/REL/m628DLL/act_player.h
+@@ -25 +25 @@
+-    std::vector<GXColor> colors; // Character material colors restored after a hit flash.
++    RelVector<GXColor> colors; // Character material colors restored after a hit flash.
+@@ -57 +57 @@
+-    std::vector<s16> m_motion_id; // Motion IDs loaded for this player character.
++    RelVector<s16> m_motion_id; // Motion IDs loaded for this player character.

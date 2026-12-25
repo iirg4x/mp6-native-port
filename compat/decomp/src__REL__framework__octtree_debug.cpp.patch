@@ -1,0 +1,16 @@
+--- a/src/REL/framework/octtree_debug.cpp
++++ b/src/REL/framework/octtree_debug.cpp
+@@ -39 +39 @@
+-void Octree::render(Hu3DModel_s *hookModel, Mtx *transform)
++void Octree::render(::Hu3DModel_s *hookModel, Mtx *transform)
+@@ -69,2 +69,3 @@
+-    std::for_each(selectedNodes.begin(), selectedNodes.end(),
+-                  std::bind1st(std::mem_fun(&Octree::drawNode), tree));
++    for (OctreeDebugNode *node : selectedNodes) {
++        tree->drawNode(node);
++    }
+@@ -88 +89 @@
+-            unsigned short paletteIndex = triangleIterator.color;
++            const unsigned short paletteIndex = triangleIterator.color < 15 ? triangleIterator.color : 0;
+@@ -94,0 +96 @@
++            GXEnd();

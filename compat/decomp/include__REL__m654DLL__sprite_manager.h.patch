@@ -1,0 +1,4 @@
+--- a/include/REL/m654DLL/sprite_manager.h
++++ b/include/REL/m654DLL/sprite_manager.h
+@@ -21,0 +22 @@
++    MP6_REL_ALLOCATORS

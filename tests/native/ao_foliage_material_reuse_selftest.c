@@ -1,7 +1,7 @@
 /* Native behavior fixture for the private AO foliage material-cache guard.
  *
  * The Python test extracts the production private record, its three helper
- * bodies, and the exact adjacent-draw reuse expression into subject.inc.
+ * bodies, replay cleanup and the exact adjacent-draw reuse expression into subject.inc.
  * This file supplies only the real HSF/Dolphin layout and exercises the
  * extracted code against live records; it does not duplicate that private
  * implementation.  No renderer or GPU work is required.
@@ -9,6 +9,7 @@
 #include "dolphin_compat.h"
 #include "game/hu3d.h"
 #include "game/hsfformat.h"
+#include "mp6_rt_scene.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -17,6 +18,16 @@
 int Hu3DShadowF;
 s16 shadowNum;
 HSF_MATERIAL *materialBak;
+
+static BOOL TL32F;
+static unsigned swaps, resets;
+static void mp6HsfMatHookSettle(void) {}
+void GXSetTevSwapMode(GXTevStageID stage, GXTevSwapSel raster, GXTevSwapSel texture)
+{
+    ++swaps;
+    if ((unsigned)stage < GX_MAX_TEVSTAGE && raster == GX_TEV_SWAP0 && texture == GX_TEV_SWAP0)
+        resets |= 1u << stage;
+}
 
 static void math_hook_stub(HU3D_DRAW_OBJ *draw, HSF_MATERIAL *material)
 {
@@ -212,7 +223,7 @@ static void eligibility_cases(void)
     fixture_init(&f);
     f.materials[0].attrNum = 1;
     f.attributes[0].bitmap = &f.bitmap;
-    f.bitmap.dataFmt = HSF_BMPFMT_RGBA8;
+    f.bitmap.dataFmt = 6; /* HSF RGBA8. */
     f.bitmap.sizeX = 1024;
     f.bitmap.sizeY = 1024;
     f.bitmap.pixSize = 4;
@@ -220,7 +231,7 @@ static void eligibility_cases(void)
     fixture_init(&f);
     f.materials[0].attrNum = 2;
     f.attributes[0].bitmap = &f.bitmap;
-    f.bitmap.dataFmt = HSF_BMPFMT_RGBA8;
+    f.bitmap.dataFmt = 6; /* HSF RGBA8. */
     check_case("second-ordinary-attribute-allows", eligible(&f));
 
     /* Keep one fixture clone around so the compile-time exact pair wrapper
@@ -283,6 +294,11 @@ static void reuse_expression_cases(void)
     pair_init(&previous, &current);
     current.saved.unshaded = 1;
     check_case("reuse-unshaded-mask-difference", !exact_reuse(&previous, &current, 1, 1));
+#ifdef _WIN32
+    pair_init(&previous, &current);
+    current.saved.characterLayer = MP6_RT_LAYER_OVER_CHARACTER;
+    check_case("reuse-character-layer-difference", !exact_reuse(&previous, &current, 1, 1));
+#endif
     pair_init(&previous, &current);
     current.saved.batch = 1;
     check_case("reuse-layout-bit2-difference", !exact_reuse(&previous, &current, 1, 1));
@@ -297,6 +313,13 @@ int main(void)
 {
     eligibility_cases();
     reuse_expression_cases();
+    mp6HsfReplayFinish();
+    check_case("no-swap-material", swaps == 0);
+    TL32F = TRUE;
+    mp6HsfReplayFinish();
+    check_case("final-tl32-material", !TL32F && resets == (1u << GX_MAX_TEVSTAGE) - 1);
+    mp6HsfReplayFinish();
+    check_case("no-redundant-swap-resets", swaps == GX_MAX_TEVSTAGE);
     printf("CASES %d FAILED %d\n", g_cases, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

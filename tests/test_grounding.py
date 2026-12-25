@@ -4,7 +4,6 @@ import subprocess
 import tempfile
 import unittest
 from tools import build, apply_patches
-from tests.integration.measure_board_ground import triangles, height
 from tests.source_tokens import compact_source
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -14,8 +13,8 @@ class Grounding(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='grounding-runtime-',dir=ROOT/'build') as tmp:
             rel='src/game/hsfman.c'
             current=apply_patches.apply_unified_diff((Path(build.DECOMP)/rel).read_text(),
-                (ROOT/'compat/decomp'/f'{rel}.patch').read_text())
-            blocks=re.findall(r'Mtx temp;\s*Mtx final;.*?Hu3DDraw\(modelP, final, &modelP->scale\);',
+                (ROOT/'compat/decomp'/f"{rel.replace('/', '__')}.patch").read_text())
+            blocks=re.findall(r'Mtx temp;\s*Mtx final;.*?fn_80017B34\(modelP, final, &modelP->scale\);',
                               current,re.S)
             self.assertEqual(len(blocks),1)
             (Path(tmp)/'grounding_render_path.h').write_text(
@@ -29,8 +28,10 @@ class Grounding(unittest.TestCase):
                     '-I',tmp,'tests/native/grounding_runtime_selftest.c','src/hsf/mp6_grounding.c','-o',str(exe)],
                     cwd=ROOT,capture_output=True,text=True,timeout=90)
                 self.assertEqual(result.returncode,0,result.stderr)
-                result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=10)
-                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                for mode in ('screen-ao', 'ray-ao'):
+                    with self.subTest(mode=mode, headless=headless):
+                        result=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=10)
+                        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_static_floor_intersection(self):
         with tempfile.TemporaryDirectory(prefix='grounding-',dir=ROOT/'build') as tmp:
@@ -41,28 +42,21 @@ class Grounding(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(subprocess.run([str(exe)],timeout=10).returncode,0)
 
-    def test_quad_and_strip_match_submitted_gx_order(self):
-        vertices=[[0,0,0],[0,0,1],[1,0,0],[1,0,1],[2,0,0]]
-        mesh={'vertices':vertices,'faces':[[3,0,1,2,3]]}
-        self.assertEqual(list(triangles(mesh)),[[vertices[i] for i in (0,2,3)],
-                                               [vertices[i] for i in (0,3,1)]])
-        mesh['faces']=[[4,0,1,2,3,4]]
-        self.assertEqual(list(triangles(mesh)),[[vertices[i] for i in idx]
-                         for idx in [(0,2,1),(2,1,3),(1,3,4)]])
-        self.assertAlmostEqual(height(list(triangles(mesh))[0],.2,.2),0)
-
     def test_render_only_and_platform_exclusion(self):
-        source=compact_source((ROOT/'src/hsf/mp6_grounding.c').read_text())
+        code=(ROOT/'src/hsf/mp6_grounding.c').read_text()
+        source=compact_source(code)
         self.assertNotIn('GwPlayer',source)
         self.assertNotIn('mbPlayer',source)
         self.assertNotIn('space_offset',source)
-        self.assertIn(compact_source('mp6_enh_ambient_occlusion() == 0) return 0;'),source)
+        for signature in ('static int active(', 'void mp6_ground_object(', 'HuVecF *mp6_ground_vertices('):
+            body=code.split(signature,1)[1].split('\n}',1)[0]
+            self.assertNotIn('mp6_ao_scene_active()',body)
         self.assertNotIn('Hu3DModelPosSet',source)
         self.assertNotIn('mbPlayerPosSet',source)
         self.assertNotIn('mp6_host_section.h',source)
         rel='src/game/hsfman.c'
         current=apply_patches.apply_unified_diff((Path(build.DECOMP)/rel).read_text(),
-            (ROOT/'compat/decomp'/f'{rel}.patch').read_text())
+            (ROOT/'compat/decomp'/f"{rel.replace('/', '__')}.patch").read_text())
         self.assertNotIn('mp6_ground_',current) # main AND shadow submissions
 
     def test_receiver_decal_is_exactly_registered_and_deferred_before_transparency(self):
@@ -77,17 +71,17 @@ class Grounding(unittest.TestCase):
         """
         rel='src/game/hsfdraw.c'
         current=apply_patches.apply_unified_diff((Path(build.DECOMP)/rel).read_text(),
-            (ROOT/'compat/decomp'/f'{rel}.patch').read_text())
+            (ROOT/'compat/decomp'/f"{rel.replace('/', '__')}.patch").read_text())
         header=(ROOT/'include/mp6_grounding.h').read_text()
         self.assertRegex(header, r'\bint\s+mp6_ground_is_decal\s*\(')
         self.assertIn('mp6_ground_is_decal',current)
 
         objmesh=current[current.index('static void objMesh'):
-                       current.index('BOOL ObjCullCheck')]
+                       current.index('BOOL fn_800186B4')]
         decal=objmesh.index('mp6_ground_is_decal')
         # Use the actual ordinary XLU/NEAR condition, not the diagnostic
         # census copy of that condition earlier in objMesh.
-        ordinary=objmesh.rfind('HU3D_CONST_XLU')
+        ordinary=objmesh.index('constData->attr & ((1 << 16) | (1 << 11) | (1 << 0))')
         solid=objmesh.index('ObjDraw(drawObject);')
         self.assertLess(ordinary,decal)
         self.assertLess(decal,solid)
@@ -102,9 +96,12 @@ class Grounding(unittest.TestCase):
         self.assertNotIn('ObjDraw(drawObject);',objmesh[decal:reserve])
         decal_context=objmesh[max(0,decal-260):decal+160]
         self.assertRegex(decal_context,
-                         r'(?:shadowModelDrawF\s*==\s*(?:FALSE|0)|!\s*shadowModelDrawF)')
+                         r'(?:lbl_802C01B0\s*==\s*(?:FALSE|0)|!\s*lbl_802C01B0)')
 
-        face=re.search(r'^static void FaceDraw\([^;]+?\)\s*\{.*?^\}',
+        entry=re.search(r'^static void FaceDraw\([^;]+?\)\s*\{.*?^\}',
+                        current,re.M|re.S).group()
+        self.assertIn('FaceDrawVisibility(drawObj, face, batches, 0);',entry)
+        face=re.search(r'^static void FaceDrawVisibility\([^;]+?\)\s*\{.*?^\}',
                        current,re.M|re.S).group()
         z_no_write=face.index('GXSetZMode(i, GX_LEQUAL, GX_FALSE)')
         display_list=face.index('GXCallDisplayList')
@@ -120,6 +117,16 @@ class Grounding(unittest.TestCase):
         self.assertNotIn('mp6_ground_is_decal',shadow)
         self.assertIn('GXSetZMode(GX_FALSE, GX_LEQUAL, GX_FALSE)',shadow)
 
+    def _assert_receiver_depth(self, foliage):
+        # Sky panels and tree meshes still test scene depth. Only screen
+        # overlays drawn with depth testing off may bypass the comparison.
+        mask=foliage.split('static void mp6AoFoliageMaskState(void)',1)[1].split('\n}',1)[0]
+        self.assertEqual(re.findall(r'GXSetZMode\(([^)]*)\)',compact_source(mask)),
+                         ['!mp6AoOverlayDrawing,GX_LEQUAL,GX_FALSE'])
+        replay=compact_source(foliage.split('void mp6_ao_foliage_render',1)[1])
+        self.assertEqual(re.findall(r'mp6AoOverlayDrawing=([^;]*);',replay),[
+            'saved->colorLayer&&saved->ui&&(draw->model->attr&HU3D_ATTR_ZCMP_OFF)', '0'])
+
     def test_w01_sky_ao_protection_is_exact_terrain_identity(self):
         source=(ROOT/'src/hsf/mp6_grounding.c').read_text()
         source_tokens=compact_source(source)
@@ -132,8 +139,8 @@ class Grounding(unittest.TestCase):
         begin=source.index('int mp6_ground_is_background')
         end=source.index('\n}\n',begin)+2
         predicate=compact_source(source[begin:end])
-        self.assertIn('mp6_enh_ambient_occlusion()==0',predicate)
-        self.assertNotIn('active()',predicate) # lawn lift success is unrelated
+        self.assertIn('!mp6_ao_scene_active()',predicate)
+        self.assertNotIn('!active()',predicate) # lawn lift success is unrelated
         self.assertIn('m!=Hu3DData+terrainId',predicate)
         self.assertIn('m->hsf!=terrainData',predicate)
         self.assertIn('o!=identity->object',predicate)
@@ -144,50 +151,60 @@ class Grounding(unittest.TestCase):
         self.assertIn('backgroundCount=aoUnshadedCount=0',source_tokens)
         self.assertIn('register_background(id,o)',source_tokens)
 
-        self.assertIn('int background=mp6_ground_is_background(draw->model,draw->object);',foliage)
+        policy=(ROOT/'include/mp6_ao_foreground_policy.h').read_text()
+        scene=(ROOT/'src/hsf/mp6_rt_scene.c').read_text()
+        self.assertIn('mp6_ground_is_background(draw->model, draw->object)',policy)
+        self.assertIn('int background=mp6_ao_background_surface(draw);',foliage)
+        self.assertIn('mp6_ao_background_surface(draw)',scene)
         self.assertIn('int protect=water || background || unshaded || character;',foliage)
-        self.assertIn('if (!protect && !mp6_ao_foreground_eligible(draw,face)) return;',foliage)
-        self.assertIn('int batch, camera, water, background, unshaded, character;',foliage)
+        self.assertIn('if (!protect && !mp6_ao_foreground_eligible(draw,face)) return 0;',foliage)
         self.assertIn('static int mp6AoWaterDrawing, mp6AoBackgroundDrawing;',foliage)
         self.assertIn('if (mp6AoWaterDrawing || mp6AoBackgroundDrawing)',foliage)
         coverage=foliage.split('if (mp6AoWaterDrawing || mp6AoBackgroundDrawing)',1)[1].split(
             '\n    }',1)[0]
-        self.assertIn('GXSetColorUpdate(GX_FALSE);',coverage)
+        self.assertIn('GXSetColorUpdate(mp6AoAuthoredReceiverDrawing);',coverage)
+        self.assertIn('mp6AoAuthoredReceiverDrawing=saved->authoredReceiver;',foliage)
         self.assertIn('GXSetAlphaUpdate(GX_TRUE);',coverage)
         self.assertNotIn('if (mp6AoBackgroundDrawing)',coverage)
         self.assertIn('mp6AoBackgroundDrawing=saved->background;',foliage)
         self.assertIn('mp6AoBackgroundDrawing=0;',foliage)
-        self.assertIn('GXSetZMode(GX_TRUE,GX_LEQUAL,GX_FALSE);',foliage)
+        self._assert_receiver_depth(foliage)
 
     def test_sky_sample_tolerance_is_private_msaa_only_and_restored(self):
         foliage=(ROOT/'include/mp6_ao_foliage_draw.h').read_text()
         source=(ROOT/'src/gx/ambient_occlusion.cpp').read_text()
-        self.assertIn('g_foliageMsaaSeed=source.sampleCount>1;',source)
-        self.assertIn('return g_foliageCamera>=0 && g_foliageMsaaSeed;',source)
-        self.assertIn('const int receiverSampleBias=msaaSeed && !saved->character && (saved->background || saved->unshaded);',foliage)
+        self.assertIn('.depthSamples = source.sampleCount', source)
+        self.assertIn('return g_coverage.depthSamples;', source)
+        self.assertIn('const unsigned depthSamples=mp6_coverage_depth_samples();',foliage)
+        self.assertIn('const int msaaSeed=depthSamples>1;',foliage)
+        # Refractive layers and depth-disabled cursors both use coverage.
+        # Neither may inherit the sky's multisample depth offset.
+        self.assertIn('colorLayer=saved->colorLayer && !mp6AoOverlayDrawing;',foliage)
+        self.assertIn('const int receiverSampleBias=msaaSeed && !saved->character && !colorLayer && !mp6AoOverlayDrawing && '
+                      '(saved->background || saved->unshaded);',' '.join(foliage.split()))
         before=foliage.index('if (receiverSampleBias) GX2SetPolygonOffset(-2.0f,-0.5f,-2.0f,-0.5f,0.0f);')
-        draw=foliage.index('FaceDraw(draw,saved->face);',before)
+        draw=foliage.index('FaceDraw(draw,saved->face,saved->batches);',before)
         after=foliage.index('if (receiverSampleBias) GX2SetPolygonOffset(0.0f,0.0f,0.0f,0.0f,0.0f);',draw)
         self.assertLess(before,draw)
         self.assertLess(draw,after)
-        self.assertIn('GXSetZMode(GX_TRUE,GX_LEQUAL,GX_FALSE);',foliage)
+        self._assert_receiver_depth(foliage)
 
     def test_tree_receiver_replay_keeps_rgb_and_occluder_depth(self):
         foliage=(ROOT/'include/mp6_ao_foliage_draw.h').read_text()
         self.assertIn('int unshaded=mp6_ground_is_ao_unshaded(draw->model,draw->object);',foliage)
         self.assertIn('int protect=water || background || unshaded || character;',foliage)
         self.assertIn('Hu3DCameraNo,water,',foliage)
-        self.assertIn('background || character,unshaded,character}',foliage)
+        self.assertIn('background || character,unshaded,character,',foliage)
         mask=foliage.split('static void mp6AoFoliageMaskState(void)',1)[1].split(
             'static void SetHiliteTexMtx',1)[0]
         self.assertIn('GXSetColorUpdate(GX_TRUE);',mask)
-        self.assertIn('GXSetAlphaUpdate(GX_FALSE);',mask)
-        self.assertIn('GXSetZMode(GX_TRUE,GX_LEQUAL,GX_FALSE);',mask)
+        self.assertIn('GXSetAlphaUpdate(mp6AoLayerBlend);',mask)
+        self._assert_receiver_depth(foliage)
         self.assertNotIn('mp6AoUnshadedDrawing',mask) # no sky/water alpha/depth exclusion
         self.assertIn('if (mp6AoWaterDrawing || mp6AoBackgroundDrawing)',mask)
         replay=foliage.split('void mp6_ao_foliage_render',1)[1]
         self.assertLess(replay.index('mp6_fi_capture_auxiliary_begin'),
-                        replay.index('FaceDraw(draw,saved->face);'))
+                        replay.index('FaceDraw(draw,saved->face,saved->batches);'))
         self.assertIn('mp6AoFoliageMatrices(draw);',replay)
 
     def test_w01_ground_artwork_is_bounded_registered_receiver(self):
@@ -229,10 +246,10 @@ class Grounding(unittest.TestCase):
                     'src/board/masu.c','src/board/effect.c','src/board/capevent.c'):
             with self.subTest(source=rel):
                 current=apply_patches.apply_unified_diff((Path(build.DECOMP)/rel).read_text(),
-                    (ROOT/'compat/decomp'/f'{rel}.patch').read_text())
+                    (ROOT/'compat/decomp'/f"{rel.replace('/', '__')}.patch").read_text())
                 self.assertNotIn('mp6_ground_',current)
         # Decal AO rejection remains: removing the placement hack must not
         # bring back space outlines, alter their alpha test or turn AO off.
-        self.assertIn('mp6_ao_decals', (ROOT/'compat/decomp/src/board/masu.c.patch').read_text())
+        self.assertIn('mp6_ao_decals', (ROOT/'compat/decomp/src__board__masu.c.patch').read_text())
 
 if __name__=='__main__': unittest.main()

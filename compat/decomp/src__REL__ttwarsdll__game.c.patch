@@ -1,0 +1,11 @@
+--- a/src/REL/ttwarsdll/game.c
++++ b/src/REL/ttwarsdll/game.c
+@@ -545 +545 @@
+-    obj->data = HuMemDirectMallocNum(HEAP_HEAP, 36, 0x10000000);
++    obj->data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(TTWarsObjectData), 0x10000000);
+@@ -662,3 +662,2 @@
+-            break;
+-    }
+-    // This transform write also runs after state 3 deletes the object and frees the saved data.
++            return; /* omDelObjEx frees the piece data immediately. */
++    }

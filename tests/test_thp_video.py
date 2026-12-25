@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tools import apply_patches, build
+from tests.disc_support import DISC_FILES
 from tests.test_native_modes import function_body
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,7 @@ class ThpVideo(unittest.TestCase):
             self.assertEqual(v.raw[:64], b"\xA5" * 64)
 
     def test_every_original_preview_frame_decodes_and_changes(self):
-        movie = ROOT / "build/disc-cache/orig/GP6E01/files/movie/m601.thp"
+        movie = DISC_FILES / "movie/m601.thp"
         if not movie.is_file():
             self.skipTest("original disc preview is not extracted")
         data = movie.read_bytes()
@@ -318,19 +319,38 @@ int main(void)
                 f"THP RGBA8 probe failed:\n{result.stdout}\n{result.stderr}",
             )
 
-    def test_unavailable_movie_leaves_its_sprite_to_the_owner(self):
-        # Callers put the movie sprite in a group. Killing it when the file
-        # is missing freed a slot the group still drew (the instruction
-        # screen's red box); only a requested close may release it.
+    def patched_movie_process(self):
         path = "src/game/thpmain.c"
         original = (Path(build.DECOMP) / path).read_text(encoding="utf-8")
-        current = apply_patches.apply_unified_diff(
-            original, (ROOT / "compat/decomp" / (path + ".patch")).read_text())
+        return apply_patches.apply_unified_diff(
+            original, (ROOT / "compat/decomp" / (path.replace('/', '__') + ".patch")).read_text())
+
+    def test_unavailable_movie_leaves_its_sprite_to_the_owner(self):
+        # The caller still owns the group containing a sprite for a missing file.
+        current = self.patched_movie_process()
         body = function_body(current, "THPTestProc")
         self.assertIn("goto cleanup;", body)
         self.assertLess(body.index("HuSprKill(SimpleControl.drawObjectId)"),
                         body.index("cleanup:"))
         self.assertLess(body.index("THP_STATE_CLOSE"), body.index("HuSprKill"))
+
+    def test_movie_turnover_ends_the_player_before_allowing_a_replacement(self):
+        current = self.patched_movie_process()
+        body = function_body(current, "THPTestProc")
+        dispose = function_body(current, "THPDispose")
+        # The sole destructor runs on exit before the process slot is released.
+        self.assertRegex(body, r"cleanup:\s*(?:/\*[^*]*\*/\s*)?HuPrcEnd\(\);\s*}\s*$")
+        self.assertNotIn("THPProc = NULL", body)
+        self.assertNotIn("THPDispose()", body)
+        self.assertLess(dispose.index("THPSimpleQuit()"), dispose.index("THPProc = NULL"))
+        for create in ("HuTHPSprCreateVol", "HuTHP3DCreateVol"):
+            self.assertIn("HuPrcDestructorSet2(THPProc, THPDispose)", function_body(current, create))
+        # A close sent before the old player runs or during its preload wait
+        # must release the draw object without opening or revealing it first.
+        close_requested = "if (THPStat == THP_STATE_CLOSE) goto close;"
+        self.assertLess(body.index(close_requested), body.index("THPSimpleOpen"))
+        self.assertLess(body.rindex(close_requested), body.index("THPStart = 1"))
+        self.assertLess(body.index("close:"), body.index("HuSprKill"))
 
 
 if __name__ == "__main__":

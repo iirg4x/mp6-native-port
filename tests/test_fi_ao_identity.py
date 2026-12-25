@@ -34,6 +34,8 @@ CPP_PAIR_TEST = r"""
 #include "mp6_fi_model.h"
 
 long mp6_tick_count;
+static int test_turn_character;
+static int test_camera_cut;
 
 int mp6_console_cvar_get(int id, int value) {
     (void)id;
@@ -42,7 +44,20 @@ int mp6_console_cvar_get(int id, int value) {
 
 int mp6_fi_model_camera_stable(int camera) {
     (void)camera;
-    return 1;
+    return !test_camera_cut;
+}
+
+int mp6_fi_model_skinned_turn(int model, uint32_t generation, unsigned object) {
+    return test_turn_character && model == 17 && generation == 9 && object == 0x10u;
+}
+
+int mp6_fi_model_camera_views(int camera, float cur[3][4], float prev[3][4]) {
+    (void)camera; (void)cur; (void)prev;
+    return 0;
+}
+
+int mp6_fi_model_cull_camera_views(int camera, float cur[3][4], float prev[3][4]) {
+    return mp6_fi_model_camera_views(camera, cur, prev);
 }
 
 int mp6_enh_unlocked_fps(void) { return 0; }
@@ -54,6 +69,10 @@ int mp6_fi_capture_context_next(int *camera, int *model, uint32_t *generation,
     return 0;
 }
 void mp6_ao_begin_frame(void) {}
+void mp6_scene_post_begin_frame(void) {}
+void mp6_effect_governor_tick(void) {}
+int mp6_scene_post_active(void) { return 0; }
+void mp6_scene_post_apply(const Mp6AoView *view, int noteMarker) { (void)view; (void)noteMarker; }
 void aurora_gx_set_drain_capture(void (*fn)(const void *, uint32_t, void *), void *user) {
     (void)fn; (void)user;
 }
@@ -62,6 +81,36 @@ void aurora_gx_export_vtx_layout(uint8_t *desc, uint8_t *cnt, uint8_t *type) {
 }
 void mp6_fi_model_reset(void) {}
 void mp6_fi_model_snapshot(void) {}
+/* A hidden tick keeps its original shadow prefix but only defers the
+ * remaining bytes. The scanner must see BP masks and live depth state. */
+static int test_hold;
+static const uint8_t *test_fifo;
+static uint32_t test_pending;
+#ifdef _WIN32
+void mp6_rt_scene_retain(const Mp6RtSceneSnapshot *scene) { abort(); }
+#endif
+uint32_t aurora_gx_bound_arrays(const void **data, uint32_t *size, uint32_t max) { abort(); }
+uint32_t aurora_gx_swap_pending(uint8_t **spare, uint32_t *cap) { abort(); }
+uint32_t aurora_gx_pending_read_end(void) { abort(); }
+int mp6_display_vsync_enabled(void) { abort(); }
+int mp6_surface_uses_fifo(void) { abort(); }
+int GX2MaterialDepthRegs(u32 handle, u32 out[4]) { abort(); }
+void aurora_gx_export_write_state(uint32_t *bp, uint32_t *z, uint32_t *color) {
+    *bp = 0x10;
+    *z = 7;
+    *color = 0x18;
+}
+void aurora_gx_drain(void) {}
+void aurora_gx_hold_drains(int hold) { test_hold = hold; }
+uint64_t aurora_gx_held_drains(void) { return 0; }
+uint32_t aurora_gx_pending(const uint8_t **data) {
+    if (data) *data = test_fifo;
+    return test_pending;
+}
+void aurora_gx_take_pending(void (*sink)(const void *, uint32_t, void *), void *user) { (void)sink; (void)user; }
+int mp6_ft_defer_supported(int threaded) { (void)threaded; return 0; }
+void mp6_scene_post_begin_decode(void) { abort(); }
+void mp6_ao_camera_reset_recorded(int camera) { (void)camera; abort(); }
 void mp6_fi_model_animlog(long tick) { (void)tick; }
 uint64_t mp6_host_monotonic_ns(void) { return 0; }
 int mp6_fi_deformed_list(const Mp6FiDeformed **out) { *out = NULL; return 0; }
@@ -86,10 +135,10 @@ typedef struct {
 
 typedef struct {
     FiStream stream;
-    uint8_t data[128];
+    uint8_t data[160];
     uint32_t offsets[2];
     FiPosKey keys[2];
-    FiCmd commands[2];
+    FiCmd commands[3];
 } ReplayStream;
 
 static TestRec rec_ctx(uint16_t sub, uint16_t ordinal, uint8_t payload,
@@ -367,14 +416,16 @@ static void test_key_domains(void) {
     FiPosKey mainHigh = key_from_rec(&(TestRec){0x7fffu, 0, 0x10, 17, 3, 9});
     FiPosKey auxLow = key_from_rec(&(TestRec){0x8000u, 0, 0x10, 17, 3, 9});
     FiPosKey auxHigh = key_from_rec(&(TestRec){0xbfffu, 0, 0x10, 17, 3, 9});
-    FiPosKey c000 = key_from_rec(&(TestRec){0xc000u, 0, 0x10, 17, 3, 9});
+    FiPosKey depthLow = key_from_rec(&(TestRec){0xc000u, 0, 0x10, 17, 3, 9});
+    FiPosKey depthHigh = key_from_rec(&(TestRec){0xfffeu, 0, 0x10, 17, 3, 9});
     FiPosKey immediate = key_from_rec(&(TestRec){0xffffu, 0, 0x10, 17, 3, 9});
     FiPosKey deferred = key_from_rec(&(TestRec){0x0001u, 0, 0x10, 17, 3, 9});
     assert(fi_key_object_group(&mainLow) == 0x4000u);
     assert(fi_key_object_group(&auxLow) == 0x4000u);
     assert(fi_key_object_group(&mainHigh) == 0x7fffu);
     assert(fi_key_object_group(&auxHigh) == 0x7fffu);
-    assert(fi_key_object_group(&c000) == 0);
+    assert(fi_key_object_group(&depthLow) == 0x4000u);
+    assert(fi_key_object_group(&depthHigh) == 0x7ffeu);
     assert(fi_key_object_group(&immediate) == 0);
     assert(fi_key_object_group(&deferred) == 0);
     assert(fi_key_same_group(&mainLow, &auxLow));
@@ -722,8 +773,168 @@ static void test_replay_transform_at_half_alpha(void) {
     free(current.stream.prevPos);
 }
 
+
+static void test_repeated_AO_coverage_matches_unique_main(void) {
+    TestRec before[] = {rec(0x8010u, 0, 0x11), rec(0x4010u, 0, 0x11),
+                        rec(0x8010u, 0, 0x11), rec(0x8010u, 0, 0x11)};
+    TestRec now[] = {rec(0x4010u, 0, 0x22), rec(0x8010u, 0, 0x22),
+                     rec(0x8010u, 0, 0x22), rec(0x8010u, 0, 0x22)};
+    const int32_t blocked4[] = {-1, -1, -1, -1};
+    TestStream predecessor, previous, current;
+
+    for (int scenario = 0; scenario < 13; ++scenario) {
+        TestRec p[4], c[4];
+        memcpy(p, before, sizeof(p)); memcpy(c, now, sizeof(c));
+        int pn = 4, cn = 4;
+        switch (scenario) {
+        case 1: p[3].payload ^= 1; break; /* previous duplicates disagree */
+        case 2: c[3].payload ^= 1; break; /* current duplicates disagree */
+        case 3: c[3].sub = 0x4010u; break; /* ambiguous visible main */
+        case 4: p[1].sub = 0x8010u; break; /* no previous visible main */
+        case 5: pn = 3; break; /* coverage count changes */
+        case 6:
+            for (int i=0; i<4; ++i) {
+                if (p[i].sub == 0x8010u) p[i].ordinal = 0x8000u;
+                if (c[i].sub == 0x8010u) c[i].ordinal = 0x8000u;
+            }
+            break; /* material replay is a distinct contract */
+        case 7: p[1].payload ^= 1; break; /* all copies agree, but not with main */
+        case 8: c[0].sub = 0x8010u; break; /* no current visible main */
+        case 9: p[0].payload ^= 1; break; /* first previous copy remains a conservative veto */
+        case 10: c[1].payload ^= 1; break; /* first current copy remains a conservative veto */
+        case 11: p[3].ordinal = 1; break; /* equal group size cannot hide a changed named count */
+        case 12:
+            for (int i=0; i<4; ++i) {
+                if (p[i].sub == 0x8010u) p[i].sub = 0xc010u;
+                if (c[i].sub == 0x8010u) c[i].sub = 0xc010u;
+            }
+            break; /* depth-of-field coverage keeps the strict lookup */
+        }
+        fi_census_owner_invalidate();
+        init_stream(&predecessor, before, 4);
+        init_stream(&previous, p, pn);
+        init_stream(&current, c, cn);
+        seal_stream(&predecessor, 20); seal_stream(&previous, 21); seal_stream(&current, 22);
+        /* Exercise both unique lookup and the rotated previous census. */
+        fi_pair_stream(&previous.stream, &predecessor.stream);
+        fi_pair_stream(&current.stream, &previous.stream);
+        assert_map(&current, scenario == 0 ? (const int32_t[]){1,1,1,1} : blocked4, cn);
+        dispose_stream(&predecessor); dispose_stream(&previous); dispose_stream(&current);
+    }
+}
+
+static void test_sharp_character_turn_changes_only_interior_translation(void) {
+    const struct {
+        double alpha;
+        float translate, expected;
+        int character, camera_cut, mirror_flip;
+    } cases[] = {
+        {-.5, 10, 5, 1, 0, 0},
+        {-.25, 10, 7.5, 1, 0, 0},
+        {0, 10, 10, 1, 0, 0},
+        {-.5, 10, 10, 0, 0, 0},
+        {-.5, 10, 10, 1, 1, 0},
+        {.5, 10, 10, 1, 0, 0},
+        {-1, 10, 10, 1, 0, 0},
+        {-.5, 50, 50, 1, 0, 0},
+        {-.5, 10, 10, 1, 0, 1},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        ReplayStream previous, current;
+        uint8_t expected[sizeof(current.data)];
+        FiMtx turn = {{{0, 0, 1, cases[i].translate},
+                       {0, 2, 0, 0}, {-1, 0, 0, 0}}};
+        if (cases[i].mirror_flip) turn.m[2][0] = 1;
+        init_replay_stream(&previous, 0);
+        init_replay_stream(&current, cases[i].translate);
+        for (unsigned slot = 0; slot < 2; ++slot)
+            fi_write_mtx(current.data + current.offsets[slot], &turn);
+
+        /* Feed a distinct native normal payload after the auxiliary POS.
+         * Recomputed normals or any basis rewrite fail the byte oracle. */
+        const uint32_t normal = current.stream.size;
+        current.data[normal] = GX_LOAD_XF_REG;
+        be32(current.data + normal + 1, (8u << 16) | 0x409u);
+        for (unsigned n = 0; n < 9; ++n)
+            wr_bef32(current.data + normal + 5 + n * 4, (float)(n + 1));
+        current.commands[2] = (FiCmd){
+            .offset = normal, .size = 41, .op = GX_LOAD_XF_REG,
+            .auroraSub = 0xffffu, .bpReg = 0xffu, .xfAddr = 0x409u, .xfCount = 9,
+        };
+        current.stream.size += 41;
+        current.stream.commandCount = current.stream.commandCap = 3;
+
+        memcpy(expected, current.data, current.stream.size);
+        for (unsigned slot = 0; slot < 2; ++slot)
+            wr_bef32(expected + current.offsets[slot] + 12, cases[i].expected);
+        fi_pair_stream(&current.stream, &previous.stream);
+        assert(current.stream.prevPos[0] == 0 && current.stream.prevPos[1] == 1);
+        test_turn_character = cases[i].character;
+        test_camera_cut = cases[i].camera_cut;
+        fi_replay_memo_invalidate();
+        fi_replay_plan_invalidate();
+        assert(fi_build_replay(&current.stream, &previous.stream, 1, cases[i].alpha) ==
+               current.stream.size);
+        assert(memcmp(s_replayBuf, expected, current.stream.size) == 0);
+        dispose_replay_stream(&previous);
+        dispose_replay_stream(&current);
+    }
+    test_turn_character = test_camera_cut = 0;
+}
+
+static void test_hidden_scene_after_drained_shadows(void) {
+    static const uint8_t suffix[] = {
+        GX_LOAD_BP_REG, 0x40, 0, 0, 0x10,
+        GX_AURORA, GX_AURORA_DRAW_SIZED >> 8, GX_AURORA_DRAW_SIZED & 255, 0x90, 0, 0, 0, 0,
+        GX_AURORA, GX_AURORA_DRAW_SIZED >> 8, GX_AURORA_DRAW_SIZED & 255, 0x90, 0, 0, 0, 0,
+    };
+    static uint8_t prefix[128];
+    FiStream *s = &s_streams[0];
+    fi_stream_reset(s);
+    fi_scan_begin_frame();
+    s_cur = 0;
+    s_active = 1;
+    s->data = prefix;
+    s->size = sizeof(prefix);
+    s->aoCount = 1;
+    mp6_ft_defer_hidden_scene(71);
+    assert(!test_hold && !s->decoded);
+    s->aoCount = 0;
+    test_pending = 1;
+    mp6_ft_defer_hidden_scene(71);
+    assert(!test_hold && !s->decoded);
+    test_pending = 0;
+    mp6_ft_defer_hidden_scene(71);
+    assert(test_hold && mp6_ft_noting() && s->decoded == sizeof(prefix));
+    test_fifo = suffix;
+    test_pending = 5;
+    Mp6FiScanState regs;
+    assert(mp6_fi_scan_state(&regs));
+    assert(regs.zCompare && regs.zFunc == 3 && regs.zUpdate && regs.alphaUpdate && regs.colorUpdate);
+    mp6_fi_note_ao_foliage(0, 0);
+    assert(s->ao[0].offset == sizeof(prefix) + 5);
+    test_pending += 8;
+    /* A draw to private coverage cannot advance the EFB serial. */
+    uint64_t serial;
+    uint32_t frame;
+    assert(mp6_fi_scan_depth_serial(&serial, &frame) && serial == 71);
+    mp6_fi_note_ao_foliage(0, 1);
+    test_pending += 8;
+    assert(mp6_fi_scan_depth_serial(&serial, &frame) && serial == 72);
+    assert(fi_capture_offset(s) == sizeof(prefix) + sizeof(suffix));
+    fi_stream_reset(s);
+    assert(!s->decoded);
+    s->data = NULL;
+    s_active = s_deferFrame = test_hold = 0;
+    s_cur = -1;
+    test_pending = 0;
+}
+
 int main(void) {
+    test_hidden_scene_after_drained_shadows();
     s_diag = 0;
+    test_repeated_AO_coverage_matches_unique_main();
+    test_sharp_character_turn_changes_only_interior_translation();
     test_key_domains();
     test_reordered_main_and_aux();
     test_unrelated_add_and_remove();
@@ -789,10 +1000,11 @@ class FiAoIdentityTests(unittest.TestCase):
         pair_start = source.index("static void fi_pair_stream")
         pairing = source[pair_start:source.index("/* =======================================================================\n * TRS", pair_start)]
         self.assertIn("0x4000u + (key->sub & 0x3FFFu)", object_group)
-        self.assertIn("key->sub < 0xC000u", object_group)
+        # AO copies (0x8000) and depth-of-field depth copies (0xC000) alike.
+        self.assertIn("key->sub < 0xFFFFu", object_group)
         self.assertIn("fi_validate_object_groups(cur, prev)", pairing)
         self.assertIn("s_curGroupTab.rejected", pairing)
-        self.assertIn("gCur != gPrev || oCur != 1 || oPrev != 1", pairing)
+        self.assertIn("gCur != gPrev || (multiple && !equivalentAo)", pairing)
         self.assertIn("memcmp(cur->data + cur->posOff[i]", source)
         self.assertIn("memcmp(prev->data + prev->posOff[copyPrev]", source)
 

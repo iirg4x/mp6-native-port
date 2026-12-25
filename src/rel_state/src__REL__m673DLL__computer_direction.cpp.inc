@@ -1,0 +1,8 @@
+#include "mp6_rel_state.h"
+#define MP6_STATE_M673DLL_COMPUTER_DIRECTION_BSS(X)
+#define MP6_STATE_M673DLL_COMPUTER_DIRECTION_DATA(X)
+MP6_REL_RESET_DEFINE(mp6_state_m673DLL_computer_direction_reset, MP6_STATE_M673DLL_COMPUTER_DIRECTION_BSS, MP6_STATE_M673DLL_COMPUTER_DIRECTION_DATA)
+void mp6_state_m673DLL_computer_direction_construct() {
+}
+void mp6_state_m673DLL_computer_direction_destroy() {
+}

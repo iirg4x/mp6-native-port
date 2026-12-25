@@ -10,18 +10,8 @@ Inter-Regular.ttf, Inter-Bold.ttf
   SIL Open Font License, Version 1.1. Redistributable. Full text: https://openfontlicense.org
   Used as the UI body font (in place of the commercial FOT-NewRodin the upstream UI used).
 
-AlegreyaSC-Regular.ttf, AlegreyaSC-Bold.ttf
-  Alegreya SC — Copyright the Huerta Tipografica authors.
-  SIL Open Font License, Version 1.1. Redistributable.
-
 MaterialSymbolsRounded-Regular.ttf
   Material Symbols — Copyright Google. Apache License 2.0. Redistributable.
-
-N64Party-Monochromatic.otf
-  Display font gifted to the Mario Party R&D / partyboard project by ImWhoreHay.
-  No public license text. The MP6 port maintainer confirmed permission to
-  redistribute this font with the port on 2026-09-12. Original credit retained.
-  See docs/PARTYBOARD_PROVENANCE.md for the permission record and provenance.
 
 TitanOne-Regular.ttf
   Titan One — Copyright Rodrigo Fuenzalida.

@@ -1,0 +1,6 @@
+--- a/include/REL/m610DLL/scene_owner.hpp
++++ b/include/REL/m610DLL/scene_owner.hpp
+@@ -16,0 +17 @@
++    MP6_REL_ALLOCATORS
+@@ -37,0 +39 @@
++    MP6_REL_ALLOCATORS

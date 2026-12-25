@@ -1,0 +1,4 @@
+--- a/include/REL/m677DLL/board_view.h
++++ b/include/REL/m677DLL/board_view.h
+@@ -16,0 +17 @@
++    MP6_REL_ALLOCATORS

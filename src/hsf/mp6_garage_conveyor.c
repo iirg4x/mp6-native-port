@@ -17,15 +17,13 @@
 #include "game/hsfformat.h"
 
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "mp6_host_section.h"
 
 void mp6_garage_conveyor_strip_solid(void)
 {
-    int i, changed = 0;
+    int i;
     for (i = 0; i < HU3D_MODEL_MAX; i++) {
         HSF_DATA *hsf = Hu3DData[i].hsf;
         s32 m;
@@ -36,11 +34,7 @@ void mp6_garage_conveyor_strip_solid(void)
             if (mat->name != NULL && strcmp(mat->name, "ami1") == 0 && fabsf(mat->invAlpha - 0.4f) < 0.01f &&
                 (mat->pass & 0xF) == 0) {
                 mat->invAlpha = 0.0f;
-                changed++;
             }
         }
-    }
-    if (getenv("MP6_HSF_MAT_TRACE") != NULL) {
-        printf("[HSF-MAT] Garage conveyor strip: %d material(s) made opaque\n", changed);
     }
 }

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_inst, native_namespace
+from tools import apply_patches, build, native_overlays
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +68,7 @@ def reset_owner_names(source, unit):
 
 
 def reset_block(unit):
-    return (ROOT / "src/rel_state/REL/instDll" / f"{unit}.c.inc").read_text(encoding="utf-8")
+    return (ROOT / "src/rel_state" / f"src__REL__instDll__{unit}.c.inc").read_text(encoding="utf-8")
 
 
 class InstIntegration(unittest.TestCase):
@@ -88,15 +88,15 @@ class InstIntegration(unittest.TestCase):
             env["MP6_DECOMP_DIR"] = str(missing)
             result = subprocess.run([
                 sys.executable, "-c",
-                "from pathlib import Path; from tools import build, native_inst; "
+                "from pathlib import Path; from tools import build, native_overlays; "
                 "assert Path(build.DECOMP) == Path(r'" + str(missing) + "'); "
                 "assert not Path(build.DECOMP).exists(); "
-                "assert native_inst.UNITS == ('prolog', 'setup', 'stage', 'display', 'name')",
+                "assert native_overlays.inst.UNITS == ('prolog', 'setup', 'stage', 'display', 'name')",
             ], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_only_complete_units_are_selected_and_fully_namespaced(self):
-        units = list(native_inst.sources(self.decomp))
+        units = list(native_overlays.inst.sources(self.decomp))
         expected = [
             "src/REL/instDll/prolog.c",
             "src/REL/instDll/setup.c",
@@ -108,9 +108,9 @@ class InstIntegration(unittest.TestCase):
         self.assertNotIn("runtime.c", "\n".join(rel for rel, _ in units))
 
         source_paths = [self.decomp / rel for rel in expected]
-        namespace = native_namespace.namespace_flags(
+        namespace = native_overlays.namespace_flags(
             source_paths, "inst",
-            extra_names={"_prolog", "_epilog", "_ctors", "_dtors"},
+            extra_names={"_prolog", "_epilog", "_ctors", "_dtors", "ObjectSetup"},
         )
         for rel, flags in units:
             self.assertEqual(flags[:len(namespace)], namespace, rel)
@@ -118,7 +118,7 @@ class InstIntegration(unittest.TestCase):
             for name in set(re.findall(r"\b(?:fn_1_|lbl_1_)\w+", source)):
                 self.assertIn(f"-D{name}=inst_{name}", flags, (rel, name))
         all_flags = set(units[0][1])
-        for name in ("_prolog", "_epilog", "_ctors", "_dtors"):
+        for name in ("_prolog", "_epilog", "_ctors", "_dtors", "ObjectSetup"):
             self.assertIn(f"-D{name}=inst_{name.lstrip('_')}", all_flags)
 
     def test_bridge_exposes_inst_before_unavailable_overlay_fallback(self):
@@ -133,16 +133,18 @@ class InstIntegration(unittest.TestCase):
     def test_movie_capture_uses_owned_decoded_pixels(self):
         display = self.patched("src/REL/instDll/display.c")
         callback = function_definition_body(display, "fn_1_9CB0")
+        self.assertIn("GXGetTexBufferSize(284, 256, GX_TF_RGBA8, 0, 0)", display)
+        self.assertIn("fn_800360D8(lbl_1_bss_4C, 284, 256, GX_TF_RGBA8,", display)
         probe = r'''#include <assert.h>
 #include <stdint.h>
 typedef int16_t s16;
-enum { INST_CAPTURE_WIDTH = 256, INST_CAPTURE_HEIGHT = 256 };
-static unsigned char pixels[256 * 256 * 4];
+static unsigned char pixels[284 * 256 * 4];
 static void *lbl_1_bss_4C = pixels;
 static int started, copies;
 static int HuTHPStartCheck(void) { return started; }
 static int mp6_thp_copy_frame_rgba8(void *out, unsigned w, unsigned h) {
-    assert(out == pixels && w == 256 && h == 256);
+    /* The full 284x256 RGBA8 capture buffer, as allocated and sampled. */
+    assert(out == pixels && w == 284 && h == 256);
     pixels[0] = (unsigned char)++copies;
     return 1;
 }
@@ -213,7 +215,7 @@ int main(void) {
             self.assertIn("if (!THPSimpleInit(2))", body)
             self.assertIn(sentinel, body)
             self.assertLess(body.index("if (!THPSimpleInit(2))"),
-                            body.index("HuPrcCreate"), function_name)
+                            body.index("fn_8000D818"), function_name)
 
     def test_each_inst_unit_has_reload_reset_run_by_constructors(self):
         for unit in ("setup", "stage", "display", "name"):
@@ -232,7 +234,7 @@ int main(void) {
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
             patched = Path(temporary) / "patched"
             apply_patches.apply_all(out_dir=str(patched))
-            for rel, flags in native_inst.sources(self.decomp):
+            for rel, flags in native_overlays.inst.sources(self.decomp):
                 # A unit with no patch or reset block compiles from the pin.
                 source = patched / rel if (patched / rel).exists() else self.decomp / rel
                 obj = Path(temporary) / (Path(rel).stem + ".o")
@@ -256,7 +258,7 @@ int main(void) {
         }
         flags_by_unit = {
             Path(rel).stem: flags
-            for rel, flags in native_inst.sources(self.decomp)
+            for rel, flags in native_overlays.inst.sources(self.decomp)
         }
 
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
@@ -279,14 +281,22 @@ int main(void) {
                 source_path = patched / rel
                 source = source_path.read_text()
                 first_function = re.search(
-                    r"(?m)^[^\n;{}]*\bfn_1_[A-Za-z0-9_]+\([^;{}]*\)\s*\{",
+                    r"(?m)^[^\n;{}]*\b(?:fn_1_[A-Za-z0-9_]+|ObjectSetup)\([^;{}]*\)\s*\{",
                     source)
                 self.assertIsNotNone(first_function, unit)
+                declarations = source[:first_function.start()]
+                if unit in ("setup", "display"):
+                    # Upstream moved these mutable tables below the first functions.
+                    name = "lbl_1_data_A8" if unit == "setup" else "lbl_1_data_798"
+                    table = re.search(
+                        r"(?m)^[^\n;{}]*\b" + name + r"\[\] = \{[^;]*\};", source)
+                    self.assertIsNotNone(table)
+                    declarations += table.group(0)
                 data, bss = owner_sets[unit]
                 lines = [
                     "#include <stddef.h>",
                     "#include <string.h>",
-                    source[:first_function.start()],
+                    declarations,
                     reset_block(unit).replace("void mp6_inst_reset(void)", "static void unused_aggregate(void)"),
                     "",
                     "static int bytes_zero(const void *ptr, size_t size)",
@@ -371,8 +381,89 @@ int main(void) {
             self.assertEqual(result.returncode, 0,
                              f"reset harness reported a mismatch:\n{result.stdout}\n{result.stderr}")
 
+    def test_preview_controls_draw_after_camera_effects(self):
+        display = self.patched("src/REL/instDll/display.c")
+        setup = function_definition_body(display, "fn_1_47E4")
+        # Upstream dropped the INST_PREVIEW_DRAW_NO enum; the preview group
+        # draws in layer 64 and that same layer gets the camera-effect hook.
+        self.assertIn("HuSprGrpDrawNoSet(groupId, 64);", setup)
+        self.assertIn("mp6_spr_exec_layer_camera_set(64, 2, 10, TRUE);", setup)
+        sprites = self.patched("src/game/sprput.c")
+        layout = re.search(r"typedef struct HuSprLayer_s \{[^}]+\} HUSPR_LAYER;", sprites).group(0)
+        hook_begin = sprites.index("void HuSprExecLayerInit(void)")
+        hook_end = sprites.index("/* HuSpr3DSet", hook_begin)
+        harness = r'''#include <assert.h>
+typedef short s16;
+typedef int BOOL;
+enum { FALSE, TRUE };
+''' + layout + r'''
+static HUSPR_LAYER HuSprLayer[16];
+static void (*hooks[16])(s16);
+static s16 lbl_802C01A4;
+static s16 Hu3DCameraNo;
+static int stage;
+static s16 drawn;
+static int expects_effects;
+
+static void HuSprLayerHook(s16);
+static void fn_80025918(s16 layer, void (*hook)(s16)) { hooks[layer] = hook; }
+static void mp6_ao_camera_end(int camera) {
+    assert(expects_effects && stage == 0 && camera == Hu3DCameraNo);
+    stage = 1;
+}
+static void HuSprDispInit(void) {
+    assert(stage == expects_effects);
+    stage = 2;
+}
+static void HuSprExec(s16 draw_no) {
+    assert(stage == 2);
+    drawn = draw_no;
+    stage = 3;
+}
+''' + sprites[hook_begin:hook_end] + r'''
+int main(void) {
+    HuSprExecLayerInit();
+    mp6_spr_exec_layer_camera_set(64, 2, 10, TRUE);
+    HuSprExecLayerCameraSet(7, 2, 9);
+    HuSprExecLayerSet(8, 11);
+
+    lbl_802C01A4 = 1;
+    hooks[10](10);
+    assert(stage == 0);
+
+    lbl_802C01A4 = 2;
+    Hu3DCameraNo = 1;
+    hooks[9](9);
+    assert(stage == 3 && drawn == 7);
+    stage = 0;
+    expects_effects = 1;
+    hooks[10](10);
+    assert(stage == 3 && drawn == 64);
+    stage = 0;
+    expects_effects = 0;
+    hooks[11](11);
+    assert(stage == 3 && drawn == 8);
+
+    HuSprExecLayerInit();
+    HuSprExecLayerCameraSet(10, 2, 10);
+    stage = 0;
+    hooks[10](10);
+    assert(stage == 3 && drawn == 10);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
+            source = Path(temporary) / "sprite_layer_probe.c"
+            source.write_text(harness, encoding="utf-8")
+            executable = Path(temporary) / "sprite_layer_probe.exe"
+            result = subprocess.run([build.ZIG, "cc", "-UNDEBUG", str(source), "-o", str(executable)],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(executable)], cwd=ROOT, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_display_hook_executes_live_wide_geometry_and_jitter(self):
-        """Execute the patched backdrop hook against recorded GX calls."""
+        """Execute the backdrop boundary and its GX draw on native widths."""
         source = self.patched("src/REL/instDll/display.c")
         body = function_definition_body(source, "fn_1_902C")
         call_names = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", body))
@@ -384,6 +475,7 @@ int main(void) {
             "PSMTXIdentity", "PSMTXTrans", "GXLoadPosMtxImm",
             "GXLoadTexMtxImm", "VIGetNextField",
             "mp6_widescreen_half_width_delta", "mp6_widescreen_render_width",
+            "mp6_ao_camera_exclude", "GXInvalidateTexAll",
         }
         generic_names = sorted(call_names - typed)
         macro_names = sorted(set(re.findall(r"\b[A-Z][A-Z0-9_]*\b", body)))
@@ -417,6 +509,8 @@ static int lbl_1_bss_8;
 static void *lbl_1_bss_70[2];
 static u32 test_render_width;
 static int test_field;
+static s16 Hu3DCameraNo;
+static int excluded_camera, excludes_before_draw, exclusion_calls;
 static int ortho_calls, projection_calls;
 static f32 ortho_top, ortho_bottom, ortho_left, ortho_right;
 static int projection_type;
@@ -435,6 +529,8 @@ static int phase_captured;
 f32 mp6_widescreen_half_width_delta(void);
 u32 mp6_widescreen_render_width(void);
 int VIGetNextField(void);
+void mp6_ao_camera_exclude(int);
+void GXInvalidateTexAll(void);
 void C_MTXOrtho(Mtx44, f32, f32, f32, f32, f32, f32);
 void GXSetProjection(Mtx44, int);
 void GXSetViewport(f32, f32, f32, f32, f32, f32);
@@ -462,6 +558,8 @@ f32 mp6_widescreen_half_width_delta(void) {
 }
 u32 mp6_widescreen_render_width(void) { return test_render_width; }
 int VIGetNextField(void) { return test_field; }
+void mp6_ao_camera_exclude(int camera) { excluded_camera = camera; ++exclusion_calls; }
+void GXInvalidateTexAll(void) { excludes_before_draw = exclusion_calls; }
 void C_MTXOrtho(Mtx44 matrix, f32 top, f32 bottom, f32 left, f32 right,
                 f32 nearz, f32 farz) {
     (void)matrix; (void)nearz; (void)farz;
@@ -542,8 +640,13 @@ static int run_case(u32 width, int field_rendering) {
     viewport_calls = jitter_calls = 0;
     begin_calls = end_calls = 0;
     texture_translation_calls = 0;
+    Hu3DCameraNo = field_rendering ? 2 : 0;
+    excluded_camera = -1;
+    exclusion_calls = excludes_before_draw = 0;
     fn_1_902C(0);
 
+    if (excluded_camera != Hu3DCameraNo || exclusion_calls != 1 || excludes_before_draw != 1)
+        return fail("retire covered camera color before changing GX state");
     if (ortho_calls != 1 || projection_calls != 1) return fail("projection call count");
     if (!near(ortho_top, 0.0f) || !near(ortho_bottom, 480.0f) ||
         !near(ortho_left, left) || !near(ortho_right, right))

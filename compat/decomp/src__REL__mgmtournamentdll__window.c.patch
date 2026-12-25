@@ -1,0 +1,16 @@
+--- a/src/REL/mgmtournamentdll/window.c
++++ b/src/REL/mgmtournamentdll/window.c
+@@ -0,0 +1,2 @@
++#include "mp6_window.h"
++#include "mp6_mgmtournament_native.h"
+@@ -17 +19 @@
+-void fn_1_2D1C(HUWINID windowId, u32 messageId, s16 callbackCode);
++
+@@ -52,5 +54,2 @@
+-	char messageText[2] = "";
+-
+-	messageText[0] = messageText[1] = 0;
+-	/* The window keeps the local string's pointer rather than copying its text. */
+-	HuWinInsertMesSet(windowId, (u32) &messageText, insertionSlot);
++    static const char emptyText[] = "";
++    mp6_window_insert_text(windowId, emptyText, insertionSlot);

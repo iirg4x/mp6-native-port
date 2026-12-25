@@ -1,10 +1,11 @@
-// Native presentation of docs/design/storybook-generated. The Rml controls own
+// Native storybook menu (art in res/menu/storybook). The Rml controls own
 // settings and input; this element only consumes their current labels/values.
 // Intent: browsing MP6's playful day/night book. Ivory layered paper, red ribbon,
 // gold cutouts, black Titan One ink and blue descriptions; 73-unit row rhythm.
 #pragma once
 #include "storybook_art_data.hpp"
-#include "storybook_geometry.hpp"
+#include "storybook_controls.hpp"
+#include "storybook_motion.hpp"
 #include "storybook_sky_mesh.hpp"
 #include "ui.hpp"
 #include <aurora/rmlui.hpp>
@@ -22,25 +23,15 @@
 
 namespace mp6::ui {
 
-struct StorybookRow {
-    Rml::String label, value;
-    bool adjustable = false, disabled = false, canLeft = true, canRight = true;
-    bool operator==(const StorybookRow &) const = default;
-};
-struct StorybookState {
-    std::vector<StorybookRow> rows;
-    std::vector<Rml::String> chapters;
-    Rml::String chapter = "Picture", description;
-    int chapterIndex = 0, selected = 0;
-    bool motion = true, inGame = false, detail = false;
-    bool launcher = false, linked = false, wordmark = false;
-    Rml::String version;
-    bool operator==(const StorybookState &) const = default;
-};
-
 class StorybookView final : public Rml::Element {
 public:
     explicit StorybookView(const Rml::String &tag) : Rml::Element(tag) {}
+    // Small glyphs get a higher resolution coverage mask before bending
+    // them over the page. Cap the extra atlas work on large displays.
+    static int ink_pixels(float size, float scale) {
+        const int native = std::max(8, int(std::round(size * scale)));
+        return std::max(native, std::min(80, 2 * native));
+    }
     // Called during UI startup, before either launcher or gameplay is presented.
     // Rml's file-texture database owns these entries for the renderer lifetime;
     // merely calling LoadTexture does not decode them, but GetDimensions does.
@@ -54,8 +45,6 @@ public:
             textures.push_back(texture);
         };
         for (const auto &sprite : storybook_art::sprites) {
-            if (Rml::String(sprite.name) == "book-half")
-                continue; // superseded source art
             load(sprite.name);
         }
         const auto viewport = context.GetDimensions();
@@ -63,10 +52,10 @@ public:
         auto *engine = Rml::GetFontEngineInterface();
         const Rml::String
             glyphs =
-                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 %.,:;!?+-/()[]'\"&<>×…–",
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 %.,:;!?+-/()[]'\"&<>Ã—â€¦â€“",
             language = "en";
         for (float size : {15.f, 20.f, 23.f, 25.f, 26.f, 30.f, 32.f, 34.f, 35.f, 46.f}) {
-            const int pixels = std::max(8, int(std::round(size * scale)));
+            const int pixels = ink_pixels(size, scale);
             const auto face = engine->GetFontFaceHandle("titan one", Rml::Style::FontStyle::Normal,
                                                         Rml::Style::FontWeight::Normal, pixels);
             if (!face)
@@ -85,104 +74,26 @@ public:
                            height = storybook_geometry::design_height, half = 816, bookY = 82,
                            bookH = 779, spine = 836;
     static constexpr float launcherRowTop = 298, launcherRowStride = 112, launcherRowHeight = 84;
-    // Preserve the approved stagger, at half the original intro/outro speed.
-    // Page turns and navigation feedback retain their independent timings.
-    static constexpr double introOutroTimeScale = 2.0;
-    static constexpr double turnDuration = .28, entranceDuration = .68 * introOutroTimeScale,
-                            exitDuration = .40 * introOutroTimeScale;
-    double presentation_progress() const {
-        return mPresentation.progress(clock(), entranceDuration, exitDuration);
-    }
-    void spring_chapters(bool motion, double delay = 0) {
-        mChaptersStart = motion ? clock() + delay : -100;
-    }
-    void enter(bool motion) {
-        const bool fresh = !mPresentation.started || presentation_progress() == 0;
-        mPresentation.target(true, motion, clock(), entranceDuration, exitDuration);
-        if (fresh)
-            spring_chapters(motion, .26);
-    }
-    void leave(bool motion) {
-        mPresentation.target(false, motion, clock(), entranceDuration, exitDuration);
-    }
-    bool exit_finished() const {
-        return !mPresentation.opening && (!mState.motion || presentation_progress() == 0);
-    }
-    // Book is interactive at 600 ms; the decorative hosts finish their later pops.
-    bool entering() const {
-        return mState.motion && mPresentation.opening &&
-               presentation_progress() * entranceDuration < .30 * introOutroTimeScale;
-    }
-    // Copy only the printed spread, never the source's scene/entrance lifecycle.
-    // The destination begins its turn when its first real settings state arrives.
-    void turn_from(const StorybookView &source) {
-        mPrevious = source.mState;
-        mPendingHandoff = source.mInitialized;
-    }
-    bool handing_off() const { return mPendingHandoff || (mHandoff && turning()); }
-    float chapter_offset(int index) const {
-        return mState.motion
-                   ? storybook_geometry::chapter_tab_offset(float(clock() - mChaptersStart), index)
-                   : 0;
-    }
-    void set_state(StorybookState next) {
-        const double now = clock();
-        if (!mPendingHandoff && mInitialized && next == mState)
-            return;
-        ++mStateRevision;
-        if (mPendingHandoff) {
-            mPendingHandoff = false;
-            mHandoff = true;
-            mForward = true;
-            mTurnStart = mChaptersStart = next.motion ? now : -100;
-            mSelectionFrom = float(next.selected % 6);
-            mSelectionStart = mValueStart = mDescriptionStart = mTabStart = -100;
-            mState = std::move(next);
-            mInitialized = true;
-            return;
-        }
-        if (mHandoff && !turning())
-            mHandoff = false;
-        if (mInitialized && next.description != mState.description) {
-            mOldDescription = mState.description;
-            mDescriptionStart = now;
-        }
-        if (mInitialized && next.chapterIndex != mState.chapterIndex)
-            mTabStart = now;
-        if (mInitialized && (next.chapterIndex != mState.chapterIndex ||
-                             next.selected / 6 != mState.selected / 6)) {
-            mPrevious = mState;
-            mForward = next.chapterIndex != mState.chapterIndex
-                           ? next.chapterIndex > mState.chapterIndex
-                           : next.selected > mState.selected;
-            mTurnStart = next.motion && !next.detail ? now : -100;
-        } else if (mInitialized && next.selected != mState.selected) {
-            mSelectionFrom = row_position(now);
-            mSelectionStart = now;
-        }
-        if (mInitialized && next.selected < int(next.rows.size()) &&
-            mState.selected < int(mState.rows.size()) &&
-            next.rows[next.selected].value != mState.rows[mState.selected].value)
-            mValueStart = now;
-        if (!mInitialized || next.selected / 6 != mState.selected / 6 ||
-            next.chapterIndex != mState.chapterIndex) {
-            mSelectionFrom = float(next.selected % 6);
-            mSelectionStart = -100;
-        }
-        if (!next.motion) {
-            mTurnStart = mSelectionStart = mValueStart = mDescriptionStart = mTabStart = -100;
-        }
-        mState = std::move(next);
-        mInitialized = true;
-    }
-    bool turning() const { return mState.motion && clock() - mTurnStart < turnDuration; }
-    const StorybookState &state() const { return mState; }
+    void spring_chapters(bool motion) { mMotion.spring_chapters(motion, wall_clock()); }
+    void enter(bool motion) { mMotion.enter(motion, wall_clock()); }
+    void leave(bool motion) { mMotion.leave(motion, wall_clock()); }
+    bool exit_finished() const { return mMotion.exit_finished(wall_clock()); }
+    bool entering() const { return mMotion.entering(wall_clock()); }
+    bool turning() const { return mMotion.turning(wall_clock()); }
+    bool handing_off() const { return mMotion.handing_off(wall_clock()); }
+    void turn_from(const StorybookView &source) { mMotion.turn_from(source.mMotion); }
+    void set_state(StorybookState next) { mMotion.set_state(std::move(next), wall_clock()); }
+    const StorybookState &state() const { return mMotion.state(); }
+    double presentation_progress() const { return mMotion.progress(wall_clock()); }
+    float chapter_offset(int index) const { return mMotion.sample(wall_clock()).chapter_offset(index); }
+#ifdef MP6_SETTINGS_QA
     size_t render_batch_count() const { return mRenderBatches; }
     size_t geometry_build_count() const { return mGeometryBuilds; }
     size_t geometry_reuse_count() const { return mGeometryReuses; }
     size_t text_generation_count() const { return mTextGenerations; }
     size_t text_cache_count() const { return mText.size(); }
     size_t render_call_count() const { return mRenderCalls; }
+#endif
     // Design-space y shift of the prompt strip; footer hit tests add it.
     float footer_lift() const { return mFooterLift; }
     static constexpr float footerBottom = 933;
@@ -248,18 +159,66 @@ public:
         return layout;
     }
 
+    // Prepare the actual book shaders and font runs in the private startup
+    // pass. A settled pose needs no clock, focus or visible document.
+    void prime_paint(Rml::Vector2i viewport) {
+        if (!mMotion.initialized() || !GetRenderManager())
+            return;
+        StorybookPose pose;
+        pose.cursor = state().selected_top();
+        paint({float(viewport.x), float(viewport.y)}, pose, 0.f);
+    }
+
 protected:
     void OnRender() override {
-        if (!mInitialized || !GetRenderManager())
+        if (!mMotion.initialized() || !GetRenderManager())
             return;
-        const auto size = GetBox().GetSize(Rml::BoxArea::Content);
+        const double now = wall_clock();
+        paint(GetBox().GetSize(Rml::BoxArea::Content), mMotion.sample(now),
+              state().motion ? float(now) : 0.f);
+    }
+
+private:
+    void paint(Rml::Vector2f size, const StorybookPose &pose, float t) {
         const float nextScale = std::min(size.x / width, size.y / height);
         if (nextScale <= 0)
             return;
-        mFrameTime = wall_clock();
-        mRendering = true;
+
+        mPose = pose;
+#ifdef MP6_SETTINGS_QA
         ++mRenderCalls;
         mRenderBatches = 0;
+#endif
+        prepare_layout(size, nextScale);
+        recycle_frame_geometry();
+        mGeometry.clear();
+        mSide = -1;
+        mMoving = false;
+        const auto oldScissor = GetRenderManager()->GetScissorRegion();
+        GetRenderManager()->SetScissorRegion(Rml::Rectanglei::FromPositionSize(
+            {int(mOffset.x), int(mOffset.y)}, {int(size.x), int(size.y)}));
+
+        // The scenery fills the window. Paper stays centred at a uniform scale.
+        // Apply one subpixel translation to the retained spread, then draw the
+        // hosts in their own coordinate system between the book and its prompts.
+        retained(Cache::Sky, !state().motion, {mMotion.opening()}, [&] { scenery(t); });
+        mAxisScale = {mScale, mScale};
+        mLayerOffset = mBookOffset;
+        mLayer = Layer::Book;
+        translated(mBookShift, [&] { draw_book(t); });
+        mSide = -1;
+        retained(Cache::Hosts, !state().motion, {mMotion.opening()}, [&] { foreground(t); });
+        mLayer = Layer::Book;
+        translated(mBookShift, [&] {
+            retained(Cache::Footer, true, {state().launcher, state().canReset, mFooterLift},
+                     [&] { footer(); });
+        });
+        flush_mask_batch();
+        flush_batch(); // Submit before restoring the element's scissor.
+        GetRenderManager()->SetScissorRegion(oldScissor);
+    }
+
+    void prepare_layout(Rml::Vector2f size, float nextScale) {
         // Compiled ink retains font-atlas UVs. A changed atlas must invalidate
         // retained pages as well as the unprojected text runs.
         auto *engine = Rml::GetFontEngineInterface();
@@ -291,41 +250,44 @@ protected:
         mLayerOffset = {0, 0};
         const auto fit = storybook_geometry::fit_book(size.x, size.y);
         mBookOffset = {fit.offset.x, fit.offset.y};
-        mBookTravel = (size.y - fit.offset.y) / mScale + 16;
-        mSkyReveal = reveal(0, .16);
-        mBookReveal = reveal(.08, .22);
-        mLeftReveal = host_reveal(.29, .26);
-        mRightReveal = host_reveal(.40, .26);
-        mSkyTravel = width * .55f * (1 - out(mSkyReveal));
-        mBookTranslation = mBookTravel * (1 - out(mBookReveal));
+        const float travel = size.y - fit.offset.y + 16 * mScale;
+        mBookShift = travel * (1 - mPose.book);
+        mSkyTravel = width * .55f * (1 - mPose.sky);
+        // Both the slip and its prompts need the new safe area on this frame.
+        const float inset = safe_area_insets(GetContext()).bottom;
+        const float spare = size.y - (fit.offset.y + footerBottom * fit.scale);
+        mFooterLift = inset > 0 ? std::round(std::max(0.f, (inset - spare) / fit.scale + 6.f)) : 0.f;
         const auto scene = aurora::rmlui::scene_dimensions();
         if (scene != mLastScene) {
             mLastScene = scene;
             ++mPhotoRevision;
         }
-        // Explicit painter order. No depth testing, coplanar layers or cached row
-        // ink behind the moving copy. Borders are part of the paper below print.
-        recycle_frame_geometry();
-        mGeometry.clear();
-        mSide = -1;
-        mMoving = false;
-        const float t = mState.motion ? float(clock()) : 0;
-        const auto oldScissor = GetRenderManager()->GetScissorRegion();
-        GetRenderManager()->SetScissorRegion(Rml::Rectanglei::FromPositionSize(
-            {int(mOffset.x), int(mOffset.y)}, {int(size.x), int(size.y)}));
-        retained(Cache::Sky, !mState.motion, mPresentation.opening, [&] { scenery(t); });
-        // Keep the sky full-window, then contain the complete book composition
-        // with one uniform scale. Its hosts, controls and paper move together.
-        mAxisScale = {mScale, mScale};
-        mLayerOffset = {fit.offset.x, fit.offset.y};
-        mLayer = Layer::Book;
-        const bool bookStill = mBookReveal == 1;
-        const bool tabsStill =
-            !mState.motion ||
-            (clock() - mTabStart >= .48 &&
-             clock() - mChaptersStart >= .48 + .1 * std::max(0, int(mState.chapters.size()) - 1));
-        retained(Cache::Tabs, bookStill && tabsStill, mStateRevision, [&] { tabs(t); });
-        retained(Cache::Binding, bookStill, 0, [&] {
+    }
+
+    template <class Paint> void translated(float pixels, Paint paint) {
+        if (pixels == 0) {
+            paint();
+            return;
+        }
+        // Geometry::Render rounds its offset. Preserve fractional pixels in the
+        // transform instead, including a tab spring nested in the book slide.
+        // Flush on both sides so a neighbour never inherits this transform.
+        flush_mask_batch();
+        flush_batch();
+        auto *manager = GetRenderManager();
+        const auto saved = manager->GetState().transform;
+        const auto moved = saved * Rml::Matrix4f::TranslateY(pixels);
+        manager->SetTransform(&moved);
+        paint();
+        flush_mask_batch();
+        flush_batch();
+        manager->SetTransform(saved == Rml::Matrix4f::Identity() ? nullptr : &saved);
+    }
+
+    void draw_book(float t) {
+        retained(Cache::Slip, true, {state().launcher, 0, mFooterLift}, [&] { slip(); });
+        tabs();
+        retained(Cache::Binding, true, {}, [&] {
             binding();
             for (int side = 0; side < 2; ++side) {
                 mSide = side;
@@ -339,79 +301,50 @@ protected:
             mSide = -1;
             crease();
         });
-        mSide = -1;
-        const bool turn = turning();
-        const float progress = float(std::clamp((clock() - mTurnStart) / turnDuration, 0., 1.));
-        if (turn) {
-            mSide = 0;
-            const auto &left = mForward ? mPrevious : mState;
-            retained(Cache::TurnLeft, bookStill, mStateRevision,
-                     [&] { page(left, t, false, Print::Ink); });
-            page(left, t, false, Print::Cursor);
-            mSide = 1;
-            auto &underlay = mRetained[size_t(Cache::TurnRight)];
-            if (mTurnPhotoRevision != mPhotoRevision) {
-                mTurnPhotoRevision = mPhotoRevision;
-                underlay.valid = false;
-            }
-            retained(Cache::TurnRight, bookStill, mStateRevision,
-                     [&] { page(mForward ? mState : mPrevious, t, false, Print::Ink); });
-            mTurn = mForward ? ease(progress) : 1 - ease(progress);
-            prepare_mesh();
-            mMoving = true;
-            mSide = mTurn < .5f ? 1 : 0;
-            // A single opaque sheet and its print use exactly the same mesh.
-            const auto &face =
-                mSide == 1 ? (mForward ? mPrevious : mState) : (mForward ? mState : mPrevious);
-            moving_print(face, t);
-            if (mSide == 0)
-                page(face, t, false, Print::Cursor);
-            mMoving = false;
-        } else {
-            mSide = 0;
-            const bool inkStill = !mState.motion || (clock() - mSelectionStart >= .19 &&
-                                                     clock() - mValueStart >= .24);
-            retained(Cache::LeftPage, bookStill && inkStill, mStateRevision,
-                     [&] { page(mState, t, true, Print::Ink); });
-            retained(Cache::Cursor, bookStill && !mState.motion, mStateRevision,
-                     [&] { page(mState, t, true, Print::Cursor); });
-            mSide = 1;
-            if (!mState.detail) {
-                // The borrowed texture handle is stable; Aurora resolves its
-                // current GPU view on every draw, including after AA/resize.
-                auto &right = mRetained[size_t(Cache::RightPage)];
-                if (mPhotoStateRevision != mStateRevision) {
-                    mPhotoStateRevision = mStateRevision;
-                    right.valid = false;
-                }
-                const size_t photoRevision = mPhotoRevision;
-                retained(Cache::RightPage,
-                         bookStill && (!mState.motion || clock() - mDescriptionStart >= .20),
-                         photoRevision, [&] { page(mState, t, true, Print::Ink); });
-            }
-        }
-        mSide = -1;
-        retained(Cache::Hosts, !mState.motion, mPresentation.opening, [&] { foreground(t); });
-        mLayer = Layer::Book;
-        // Lift the prompt strip clear of the system's bottom gesture zone
-        // (iOS swipe-home / Safari's toolbar) when the safe area says so; the
-        // rest of the book keeps its place.
-        {
-            const float inset = safe_area_insets(GetContext()).bottom;
-            const float spare = size.y - (fit.offset.y + footerBottom * fit.scale);
-            mFooterLift = inset > 0 ? std::round(std::max(0.f, (inset - spare) / fit.scale + 6.f)) : 0.f;
-        }
-        retained(Cache::Footer, bookStill, size_t(mState.launcher) + size_t(mFooterLift) * 2, [&] { footer(); });
-        flush_mask_batch();
-        flush_batch(); // Submit before restoring the element's scissor.
-        GetRenderManager()->SetScissorRegion(oldScissor);
-        mRendering = false;
+        if (mPose.turn < 1)
+            draw_turn(t);
+        else
+            draw_spread(t);
     }
 
-private:
+    void draw_turn(float t) {
+        const auto &left = mMotion.forward() ? mMotion.previous() : state();
+        const auto &right = mMotion.forward() ? state() : mMotion.previous();
+        mSide = 0;
+        retained(Cache::TurnLeft, true, {mMotion.revision()}, [&] { page(left, t, false, Print::Ink); });
+        page(left, t, false, Print::Cursor);
+        mSide = 1;
+        retained(Cache::TurnRight, true, {mMotion.revision(), mPhotoRevision},
+                 [&] { page(right, t, false, Print::Ink); });
+        mTurn = mMotion.forward() ? mPose.turn : 1 - mPose.turn;
+        prepare_mesh();
+        mMoving = true;
+        mSide = mTurn < .5f ? 1 : 0;
+        // One opaque sheet and its print use the same curl and perspective.
+        const auto &face = mSide == 1 ? left : right;
+        moving_print(face, t);
+        if (mSide == 0)
+            page(face, t, false, Print::Cursor);
+        mMoving = false;
+    }
+
+    void draw_spread(float t) {
+        mSide = 0;
+        retained(Cache::LeftPage, mPose.ink_settled(), {mMotion.revision()},
+                 [&] { page(state(), t, true, Print::Ink); });
+        retained(Cache::Cursor, !state().motion, {mMotion.revision()},
+                 [&] { page(state(), t, true, Print::Cursor); });
+        mSide = 1;
+        // The borrowed handle resolves to the latest GPU view, even when
+        // the frame around it and the rest of the ink are retained.
+        retained(Cache::RightPage, true, {mMotion.revision(), mPhotoRevision},
+                 [&] { page(state(), t, true, Print::Ink); });
+    }
+
     struct TextRun {
         Rml::TexturedMeshList meshes;
         float width = 0;
+        float pixelScale = 1;
         int version = 0;
         Rml::FontFaceHandle face = 0;
     };
@@ -423,7 +356,6 @@ private:
         Sky,
         DayPanel,
         NightPanel,
-        Tabs,
         Binding,
         LeftPage,
         Cursor,
@@ -431,6 +363,7 @@ private:
         TurnLeft,
         TurnRight,
         Hosts,
+        Slip,
         Footer,
         Count
     };
@@ -439,9 +372,17 @@ private:
         Rml::Texture texture;
         const Rml::CompiledShader *shader = nullptr;
     };
+    // Geometry is local to a layer. A slide changes only the transform.
+    // Layout/atlas changes invalidate every key via mLayoutRevision.
+    struct DrawKey {
+        size_t content = 0, variant = 0;
+        float lift = 0;
+        bool operator==(const DrawKey &) const = default;
+    };
     struct Retained {
         std::vector<Draw> draws;
-        size_t layout = 0, revision = 0;
+        size_t layout = 0;
+        DrawKey revision;
         bool valid = false;
     };
     struct PrintDraw {
@@ -458,20 +399,13 @@ private:
     };
     enum class Layer { Day, Night, Book, Brighton, Twila };
     Layer mLayer = Layer::Book;
-    StorybookState mState, mPrevious;
-    bool mInitialized = false, mForward = true, mMoving = false, mProportional = false,
-         mPendingHandoff = false, mHandoff = false;
+    StorybookMotion mMotion;
+    StorybookPose mPose;
+    bool mMoving = false, mProportional = false;
     int mSide = -1;
-    float mScale = 1, mTurn = 0, mSelectionFrom = 0;
-    float mFooterLift = 0; // design units the prompt strip moves up (see render)
-    double mTurnStart = -100, mSelectionStart = -100, mValueStart = -100, mDescriptionStart = -100,
-           mTabStart = -100;
-    double mChaptersStart = -100;
-    storybook_geometry::BookTransition mPresentation;
-    float mSkyReveal = 1, mBookReveal = 1, mLeftReveal = 1, mRightReveal = 1,
-          mBookTravel = height + 16;
-    float mSkyTravel = 0, mBookTranslation = 0;
-    Rml::String mOldDescription;
+    float mScale = 1, mTurn = 0;
+    float mFooterLift = 0, mSkyTravel = 0;
+    float mBookShift = 0; // physical pixels, applied after projection
     Rml::Vector2f mOffset, mAxisScale{1, 1}, mShapeOrigin, mLayerOffset;
     std::array<Lift, 65> mLift{};
     std::map<Rml::String, Rml::Texture> mTextures;
@@ -480,21 +414,22 @@ private:
     bool mRetryText = false;
     std::map<Rml::String, std::vector<Rml::String>> mWrapped;
     std::vector<storybook_geometry::MaskTile> mMaskTiles;
-    size_t mMaskLayout = size_t(-1), mPhotoRevision = 0, mPhotoStateRevision = 0;
-    size_t mTurnPhotoRevision = 0;
+    size_t mMaskLayout = size_t(-1), mPhotoRevision = 0;
     std::array<PrintedFace, 2> mPrintedFaces;
     std::vector<PrintDraw> *mRecordingPrint = nullptr;
     Rml::Vector2i mLastScene;
     Rml::Vector2f mBookOffset;
     std::vector<Draw> mGeometry;
     std::array<Retained, size_t(Cache::Count)> mRetained;
+    std::vector<Retained> mTabDraws;
     std::vector<Draw> *mRecording = nullptr;
-    size_t mStateRevision = 0, mLayoutRevision = 0, mRenderBatches = 0, mGeometryBuilds = 0,
+    size_t mLayoutRevision = 0;
+#ifdef MP6_SETTINGS_QA
+    size_t mRenderBatches = 0, mGeometryBuilds = 0,
            mGeometryReuses = 0, mTextGenerations = 0, mRenderCalls = 0;
+#endif
     Rml::Vector2f mLastSize;
     float mLastDpi = 0;
-    double mFrameTime = 0;
-    bool mRendering = false;
     Rml::Mesh mBatch;
     Rml::Texture mBatchTexture;
     Rml::Mesh mMaskBatch;
@@ -531,13 +466,14 @@ private:
         static const auto start = C::now();
         return std::chrono::duration<double>(C::now() - start).count();
     }
-    double clock() const { return mRendering ? mFrameTime : wall_clock(); }
     void render_draw(const Draw &draw) {
         if (draw.shader)
             draw.geometry.Render(mOffset, draw.texture, *draw.shader);
         else
             draw.geometry.Render(mOffset, draw.texture);
+#ifdef MP6_SETTINGS_QA
         ++mRenderBatches;
+#endif
     }
     static size_t scratch_capacity(const Rml::Mesh &mesh) {
         return mesh.vertices.capacity() + mesh.indices.capacity();
@@ -607,22 +543,28 @@ private:
                       const Rml::CompiledShader *shader = nullptr) {
         auto &draws = mRecording ? *mRecording : mGeometry;
         draws.push_back({GetRenderManager()->MakeGeometry(std::move(mesh)), texture, shader});
+#ifdef MP6_SETTINGS_QA
         ++mGeometryBuilds;
+#endif
         render_draw(draws.back());
     }
-    template <class Build> void retained(Cache id, bool reusable, size_t revision, Build build) {
+    template <class Build> void retained(Cache id, bool reusable, DrawKey key, Build build) {
+        retained(mRetained[size_t(id)], reusable, key, build);
+    }
+    template <class Build> void retained(Retained &cache, bool reusable, DrawKey revision, Build build) {
         if (mRecording) {
             build();
             return;
         } // The no-motion sky owns its nested panels.
         flush_mask_batch();
         flush_batch();
-        auto &cache = mRetained[size_t(id)];
         if (reusable && cache.valid && cache.layout == mLayoutRevision &&
             cache.revision == revision) {
             for (const auto &draw : cache.draws) {
                 render_draw(draw);
+#ifdef MP6_SETTINGS_QA
                 ++mGeometryReuses;
+#endif
             }
             return;
         }
@@ -640,23 +582,6 @@ private:
         cache.layout = mLayoutRevision;
         cache.revision = revision;
         cache.valid = true;
-    }
-    static float ease(float v) { return v * v * (3 - 2 * v); }
-    static float out(float v) { return 1 - std::pow(1 - v, 3.f); }
-    float reveal(float delay, float duration) const {
-        if (!mState.motion)
-            return mPresentation.opening ? 1.f : 0.f;
-        return std::clamp(
-            float((presentation_progress() * entranceDuration / introOutroTimeScale - delay) /
-                  duration),
-            0.f, 1.f);
-    }
-    float host_reveal(float delay, float duration) const {
-        return storybook_geometry::host_spring(reveal(delay, duration));
-    }
-    float row_position(double now) const {
-        const float p = std::clamp(float((now - mSelectionStart) / .19), 0.f, 1.f);
-        return mSelectionFrom + (mState.selected % 6 - mSelectionFrom) * out(p);
     }
     static Rml::ColourbPremultiplied color(unsigned rgb, float alpha = 1) {
         return Rml::Colourb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255,
@@ -715,10 +640,8 @@ private:
             p.x -= mSkyTravel;
         else if (mLayer == Layer::Night)
             p.x += mSkyTravel;
-        else if (mLayer == Layer::Book)
-            p.y += mBookTranslation;
-        else {
-            const float spring = mLayer == Layer::Brighton ? mLeftReveal : mRightReveal;
+        else if (mLayer == Layer::Brighton || mLayer == Layer::Twila) {
+            const float spring = mLayer == Layer::Brighton ? mPose.leftHost : mPose.rightHost;
             const Rml::Vector2f anchor{mLayer == Layer::Brighton ? 100.f : 1572.f, 860};
             // Translation and scale rebound together; a linear translation
             // would cancel the spring and stop abruptly at the resting pose.
@@ -853,7 +776,7 @@ private:
     }
     void moving_print(const StorybookState &state, float t) {
         auto &cache = mPrintedFaces[mSide];
-        if (cache.valid && cache.layout == mLayoutRevision && cache.state == mStateRevision &&
+        if (cache.valid && cache.layout == mLayoutRevision && cache.state == mMotion.revision() &&
             cache.photo == mPhotoRevision) {
             const bool proportional = mProportional;
             const auto origin = mShapeOrigin;
@@ -875,7 +798,7 @@ private:
         page(state, t, false, Print::Ink);
         mRecordingPrint = nullptr;
         cache.layout = mLayoutRevision;
-        cache.state = mStateRevision;
+        cache.state = mMotion.revision();
         cache.photo = mPhotoRevision;
         cache.valid = true;
     }
@@ -941,16 +864,16 @@ private:
     }
     void end_sky_mesh(SkyMeshGroup &group) {
         for (auto &batch : group.batches) {
-            if (group.building) {
+            if (group.building)
                 batch.geometry = GetRenderManager()->MakeGeometry(std::move(batch.mesh));
-                ++mGeometryBuilds;
-            } else
-                ++mGeometryReuses;
+#ifdef MP6_SETTINGS_QA
+            ++(group.building ? mGeometryBuilds : mGeometryReuses);
+            ++mRenderBatches;
+#endif
             // The backend copies these values into this frame's uniform arena
             // synchronously; neither the worker nor a retained draw borrows it.
             aurora::rmlui::set_geometry_transform_palette({batch.transforms.data(), batch.count});
             batch.geometry.Render(mOffset, {}, mSkyTransformShader);
-            ++mRenderBatches;
         }
     }
     int sky_ellipse_count(float rx, float ry) const {
@@ -1220,8 +1143,7 @@ private:
     void art(const char *id, float x, float y, float w, float h, float angle = 0, bool flip = false,
              bool print = true, unsigned tint = 0xffffff, float alpha = 1) {
         const Rml::String name = id;
-        if (name.find("book-") != 0 && name.find("paper-") != 0 && name != "selection-ribbon" &&
-            name != "game-preview") {
+        if (name.find("book-") != 0 && name.find("paper-") != 0 && name != "selection-ribbon") {
             const float nw = w * mScale / mAxisScale.x, nh = h * mScale / mAxisScale.y;
             x += (w - nw) / 2;
             y += (h - nh) / 2;
@@ -1338,8 +1260,9 @@ private:
         mRetryText = false;
     }
     TextRun &run(const Rml::String &value, float size) {
-        const int px = std::max(8, int(std::round(size * mScale)));
-        const auto key = std::to_string(px) + ":" + value;
+        const int native = std::max(8, int(std::round(size * mScale)));
+        const int px = ink_pixels(size, mScale);
+        const auto key = std::to_string(native) + ":" + value;
         auto &r = mText[key];
         auto *engine = Rml::GetFontEngineInterface();
         // FontEngineInterface accepts the normalized family, unlike RCSS's
@@ -1355,10 +1278,13 @@ private:
         if (r.meshes.empty() || r.version != version) {
             r.meshes.clear();
             static const Rml::String language = "en";
+#ifdef MP6_SETTINGS_QA
             ++mTextGenerations;
+#endif
+            r.pixelScale = float(native) / float(px);
             r.width = float(engine->GenerateString(*GetRenderManager(), r.face, 0, value, {0, 0},
                                                    color(0xffffff), 1, {language}, r.meshes)) /
-                      mScale;
+                      mScale * r.pixelScale;
             r.version = engine->GetVersion(r.face);
         }
         // Check each face once per frame, not once per cached string. Keep a
@@ -1374,20 +1300,19 @@ private:
         float left;
         Rml::Vector2f scale;
     };
-    PlacedText place_text(const Rml::String &value, float x, float size, int center, float maxWidth,
-                          float pop = 1) {
+    PlacedText place_text(const Rml::String &value, float x, float size, int center, float maxWidth) {
         auto &r = run(value, size);
         const float sx = mScale / mAxisScale.x;
-        const float fit = std::min(1.f, maxWidth / std::max(1.f, r.width * sx)) * pop;
+        const float fit = std::min(1.f, maxWidth / std::max(1.f, r.width * sx));
         return {&r,
                 x - (center ? r.width * fit * sx / 2 : 0),
-                {fit / mAxisScale.x, fit / mAxisScale.y}};
+                {fit * r.pixelScale / mAxisScale.x, fit * r.pixelScale / mAxisScale.y}};
     }
     void text(const Rml::String &value, float x, float y, float size, unsigned rgb = 0,
-              int center = 0, float maxWidth = 10000, float alpha = 1, float pop = 1) {
+              int center = 0, float maxWidth = 10000, float alpha = 1) {
         if (value.empty())
             return;
-        const auto placed = place_text(value, x, size, center, maxWidth, pop);
+        const auto placed = place_text(value, x, size, center, maxWidth);
         for (const auto &item : placed.run->meshes) {
             auto mesh = item.mesh;
             for (auto &v : mesh.vertices) {
@@ -1549,7 +1474,7 @@ private:
             masked(bottomHalf, 4, mask, shade);
         };
         mLayer = Layer::Day;
-        retained(Cache::DayPanel, mSkyReveal == 1, 0,
+        retained(Cache::DayPanel, mPose.sky == 1, {},
                  [&] { skyPanel(mask, 0xfff48a, 0xf8cc35, 0xd79016); });
         for (int i = 0; i < 14; ++i) {
             const float a = i * 3.14159265f / 7 + t * .11f;
@@ -1558,7 +1483,7 @@ private:
             masked(ray.points.data(), ray.size, mask, [&](float) { return color(0xfff98d); });
         }
         mLayer = Layer::Night;
-        retained(Cache::NightPanel, mSkyReveal == 1, 0,
+        retained(Cache::NightPanel, mPose.sky == 1, {},
                  [&] { skyPanel(mask, 0x343ab2, 0x1c175f, 0x0b062d); });
         flush_mask_batch();
         struct SkyDot {
@@ -1576,7 +1501,7 @@ private:
                        .55f + random() * 1.1f, random() * 6.28f};
             return result;
         }();
-        const bool rigidSky = mState.motion;
+        const bool rigidSky = state().motion;
         SkyMeshGroup *dotMesh = rigidSky ? &begin_sky_mesh(0) : nullptr;
         for (const auto &dot : dots) {
             float x = dot.x, y = dot.y, r = dot.r, phase = dot.phase;
@@ -1746,7 +1671,7 @@ private:
         // Only interiors of the two opaque, stationary paper leaves qualify.
         // Never cull during a book entrance/exit: the fully populated sky must
         // be revealed behind it. Bounds include the entire glow and AA fringe.
-        if (mBookReveal != 1)
+        if (mPose.book != 1)
             return false;
         const auto p = project({x, y}, false);
         const float r = radius * mScale + 3;
@@ -1759,60 +1684,64 @@ private:
                 return true;
         return false;
     }
-    void tabs(float t) {
-        const int count = int(mState.chapters.size());
-        const float tw = count > 4 ? 218.f : 245.f,
-                    start = (width - count * tw - (count - 1) * 16) / 2;
-        for (int i = 0; i < count; ++i) {
-            const float x = start + i * (tw + 16);
-            const bool active = i == mState.chapterIndex;
-            const float drop = chapter_offset(i);
-            const float lift =
-                active ? 11 * std::sin(std::clamp(float((clock() - mTabStart) / .48), 0.f, 1.f) *
-                                       3.14159265f)
-                       : 0;
-            if (active) {
-                for (const auto &a : storybook_art::sprites)
-                    if (Rml::String(a.name) == "tab-selected") {
-                        // Shared integer-pixel vertices: no independently alpha-covered
-                        // nine-slice boundaries (the updated preview's seam fix).
-                        const float edge = 36, sx[] = {a.x, a.x + 40, a.x + a.w - 40, a.x + a.w},
-                                    sy[] = {a.y, a.y + 40, a.y + a.h - 40, a.y + a.h};
-                        const float dx[] = {x, x + edge, x + tw - edge, x + tw},
-                                    dy[] = {17 + drop - lift, 17 + drop - lift + edge,
-                                            121 + drop - lift - edge, 121 + drop - lift};
-                        Rml::Mesh mesh;
-                        const auto c = color(0xffffff);
-                        for (int r = 0; r < 4; ++r)
-                            for (int j = 0; j < 4; ++j)
-                                mesh.vertices.push_back({{std::round(dx[j] * mScale) / mScale,
-                                                          std::round(dy[r] * mScale) / mScale},
-                                                         c,
-                                                         {sx[j] / a.width, sy[r] / a.height}});
-                        for (int r = 0; r < 3; ++r)
-                            for (int j = 0; j < 3; ++j) {
-                                int k = r * 4 + j;
-                                mesh.indices.insert(mesh.indices.end(),
-                                                    {k, k + 1, k + 5, k, k + 5, k + 4});
-                            }
-                        submit(std::move(mesh), texture(a.name));
-                        break;
-                    }
-            } else {
-                rounded(x - 2, 27 + drop, tw + 4, 110, 13, 0xdfca96, 0xd1ba79);
-                rounded(x, 29 + drop, tw, 106, 11, 0xfffef6, 0xf1e7c9);
-            }
-            text(mState.chapters[i], x + tw / 2, 71 + drop - lift, 34, active ? 0xffffff : 0, 1,
-                 tw - 30);
+    void tabs() {
+        const storybook_controls::Tabs layout{int(state().chapters.size())};
+        mTabDraws.resize(state().chapters.size());
+        for (int i = 0; i < layout.count; ++i) {
+            const bool active = i == state().chapterIndex;
+            const float lift = active && mPose.tab < 1 ? 11 * std::sin(mPose.tab * 3.14159265f) : 0;
+            const float shift = mPose.chapter_offset(i) - lift;
+            translated(shift * mScale, [&] {
+                // A row edit leaves every tab intact. Switching chapters only
+                // changes the active and formerly active tabs.
+                retained(mTabDraws[size_t(i)], true, {mMotion.chapter_labels_revision(), active},
+                         [&] { tab(i, layout.left(i), layout.width(), active); });
+            });
         }
     }
-    void value(const Rml::String &value, float y, unsigned rgb, float alpha, float pop) {
+
+    void tab(int i, float x, float tw, bool active) {
+        if (active) {
+            for (const auto &a : storybook_art::sprites)
+                if (Rml::String(a.name) == "tab-selected") {
+                    // Shared integer-pixel vertices: no independently alpha-covered
+                    // nine-slice boundaries (the updated preview's seam fix).
+                    const float edge = 36, sx[] = {a.x, a.x + 40, a.x + a.w - 40, a.x + a.w},
+                                sy[] = {a.y, a.y + 40, a.y + a.h - 40, a.y + a.h};
+                    const float dx[] = {x, x + edge, x + tw - edge, x + tw},
+                                dy[] = {17, 17 + edge,
+                                        121 - edge, 121};
+                    Rml::Mesh mesh;
+                    const auto c = color(0xffffff);
+                    for (int r = 0; r < 4; ++r)
+                        for (int j = 0; j < 4; ++j)
+                            mesh.vertices.push_back({{std::round(dx[j] * mScale) / mScale,
+                                                      std::round(dy[r] * mScale) / mScale},
+                                                     c,
+                                                     {sx[j] / a.width, sy[r] / a.height}});
+                    for (int r = 0; r < 3; ++r)
+                        for (int j = 0; j < 3; ++j) {
+                            int k = r * 4 + j;
+                            mesh.indices.insert(mesh.indices.end(),
+                                                {k, k + 1, k + 5, k, k + 5, k + 4});
+                        }
+                    submit(std::move(mesh), texture(a.name));
+                    break;
+                }
+        } else {
+            rounded(x - 2, 27, tw + 4, 110, 13, 0xdfca96, 0xd1ba79);
+            rounded(x, 29, tw, 106, 11, 0xfffef6, 0xf1e7c9);
+        }
+        text(state().chapters[i], x + tw / 2, 71, 34, active ? 0xffffff : 0, 1,
+             tw - 30);
+    }
+    void value(const Rml::String &value, float y, unsigned rgb, float alpha, float room) {
         const auto split = value.find(" (");
         if (split != Rml::String::npos) {
-            text(value.substr(0, split), 655.5f, y - 7, 32, rgb, 1, 169, alpha, pop);
-            text(value.substr(split + 1), 655.5f, y + 13, 15, rgb, 1, 176, alpha);
+            text(value.substr(0, split), 655.5f, y - 7, 32, rgb, 1, room, alpha);
+            text(value.substr(split + 1), 655.5f, y + 13, 15, rgb, 1, room + 7, alpha);
         } else
-            text(value, 655.5f, y, 32, rgb, 1, 169, alpha, pop);
+            text(value, 655.5f, y, 32, rgb, 1, room, alpha);
     }
     void media_frame(storybook_geometry::Rect p) {
         // A paper photo slipped into an album, not a rigid picture frame.
@@ -1850,35 +1779,65 @@ private:
             return;
         }
         if (mSide == 0) {
-            const int offset = state.selected / 6 * 6;
-            float position = live ? row_position(clock()) : float(state.selected % 6);
+            const int pageIndex = state.page_of(state.selected),
+                      offset = state.page_begin(pageIndex), end = state.page_end(pageIndex);
+            const float position = live ? mPose.cursor : state.selected_top();
             if (print != Print::Cursor) {
-                art("selection-ribbon", 145, 147 + position * 73, 666, 72);
-                for (int i = offset; i < std::min(offset + 6, int(state.rows.size())); ++i) {
-                    const auto &row = state.rows[i];
-                    const float y = 195 + (i - offset) * 73;
+                art("selection-ribbon", 145, position, 666, 72);
+                for (const auto &heading : state.headings)
+                    if (heading.page == pageIndex)
+                        group_rule(heading.title, heading.top);
+                float foot = StorybookState::pageTop;
+                for (int i = offset; i < end; ++i) {
+                    const auto &row = state.rows[size_t(i)];
                     const bool active = i == state.selected;
-                    const unsigned coverage = unsigned(
-                        255 * std::clamp(1 - std::abs(float(i - offset) - position), 0.f, 1.f));
-                    const unsigned ink = coverage * 0x010101;
                     const float a = row.disabled ? .42f : 1;
-                    const float vp = live ? std::clamp(float((clock() - mValueStart) / .24), 0.f,
-                                                       1.f)
-                                          : 1,
-                                pop = active ? 1 + .07f * std::sin(vp * 3.14159265f) : 1;
-                    text(row.label, 183, y, 35, ink, 0, row.adjustable ? 350 : 580, a);
-                    value(row.value, y, ink, a, pop);
-                    if (row.adjustable) {
-                        const float kick = active ? 7 * std::sin(vp * 3.14159265f) : 0;
+                    foot = row.top + StorybookState::rowHeight;
+                    const float y = row.top + 48;
+                    const unsigned coverage = unsigned(
+                        255 * std::clamp(1 - std::abs(row.top - position) /
+                                                 StorybookState::rowHeight,
+                                         0.f, 1.f));
+                    const unsigned ink = coverage * 0x010101;
+                    const float vp = live ? mPose.value : 1;
+                    // A value with no arrows (a key name) may use their room.
+                    const float room = row.adjustable ? 169 : 236;
+                    text(row.label, 183, y, 35, ink, 0, row.value.empty() ? 580 : 350, a);
+                    value(row.restart ? row.value + " (after a restart)" : row.value, y, ink, a, room);
+                    if (!row.value.empty()) {
+                        // Dotted leader from the label to its value, as in a contents page.
+                        const float unit = mScale / mAxisScale.x;
+                        const float from =
+                            183 + std::min(350.f, run(row.label, 35).width * unit) + 14;
+                        const float half = std::min(
+                            room, run(row.value.substr(0, row.value.find(" (")), 32).width *
+                                      unit) / 2;
+                        const float to = active && row.adjustable ? 534 : 655.5f - half - 12;
+                        for (float x = from; x < to; x += 13)
+                            quad(x, y - 11, 4, 4, coverage > 127 ? 0xffffff : 0xa89f86,
+                                 a * (coverage > 127 ? .8f : 1), true);
+                    }
+                    if (row.adjustable && active) {
+                        const float kick = 7 * std::sin(vp * 3.14159265f);
                         arrow(555 - (row.canLeft ? kick : 0), y - 14, -1, 1,
                               row.canLeft && !row.disabled ? 0xffbc16 : 0xa4a39b);
                         arrow(756 + (row.canRight ? kick : 0), y - 14, 1, 1,
                               row.canRight && !row.disabled ? 0xffbc16 : 0xa4a39b);
                     }
                 }
-                if (state.rows.size() > 6) {
-                    text(std::to_string(offset / 6 + 1) + " / " +
-                             std::to_string((state.rows.size() + 5) / 6),
+                if (end > offset && !state.rows[size_t(end) - 1].group.empty() &&
+                    (end == int(state.rows.size()) ||
+                     state.rows[size_t(end)].group != state.rows[size_t(end) - 1].group)) {
+                    // The page's last group ends here: close it with the same rule
+                    // and star as the right page's divider.
+                    const float y = foot + 18;
+                    rule(y, 470 - StorybookState::ruleHalf, 445);
+                    art("bubble-star", 454, y - 16, 32, 32);
+                    rule(y, 495, 470 + StorybookState::ruleHalf);
+                }
+                if (state.pages.size() > 1) {
+                    text(std::to_string(pageIndex + 1) + " / " +
+                             std::to_string(state.pages.size()),
                          470, 662, 23, 0, 1);
                     arrow(400, 652, -1);
                     arrow(540, 652, 1);
@@ -1887,12 +1846,9 @@ private:
             if (print == Print::Ink)
                 return;
             const float pulse = 1 + .035f * std::sin(t * 3),
-                        hop = live ? std::sin(std::clamp(float((clock() - mSelectionStart) / .19),
-                                                         0.f, 1.f) *
-                                              3.14159265f)
-                                   : 0;
+                        hop = live ? std::sin(mPose.selection * 3.14159265f) : 0;
             art("cursor-star", 119 - (pulse - 1) * 28.5f - 7 * hop,
-                156 + position * 73 - (pulse - 1) * 29.5f, 57 * pulse, 59 * pulse,
+                position + 9 - (pulse - 1) * 29.5f, 57 * pulse, 59 * pulse,
                 std::sin(t * 2) * .065f);
             return;
         }
@@ -1928,57 +1884,105 @@ private:
             }
             media_corners(photo);
         }
-        help(state, live, 552);
-        line(909, 622, 1180, 622, 2, 0xf6d000);
-        line(1227, 622, 1422, 622, 2, 0xf6d000);
-        art("bubble-star", 1189, 606, 32, 32);
-        text("Changes are saved automatically.", 1210, 669, 25, 0, 1, 570);
-    }
-    void help(const StorybookState &state, bool live, float baseline) {
-        const float dp =
-            live ? std::clamp(float((clock() - mDescriptionStart) / .20), 0.f, 1.f) : 1;
-        const bool leaving = dp < .35f;
-        const auto &description = leaving ? mOldDescription : state.description;
-        const float fade = leaving ? 1 - dp / .35f : std::clamp((dp - .35f) / .65f, 0.f, 1.f),
-                    slide = leaving ? -10 * (1 - fade) : 10 * (1 - fade);
-        auto found = mWrapped.find(description);
-        if (found == mWrapped.end()) {
-            if (mWrapped.size() >= 32)
-                mWrapped.clear();
-            std::vector<Rml::String> lines;
-            Rml::String current, word;
-            auto flush = [&]() {
-                if (word.empty())
-                    return;
-                const auto next = current.empty() ? word : current + " " + word;
-                if (!current.empty() && run(next, 26).width > 600) {
-                    lines.push_back(current);
-                    current = word;
-                } else
-                    current = next;
-                word.clear();
-            };
-            for (char ch : description) {
-                if (ch == ' ' || ch == '\n')
-                    flush();
-                else
-                    word += ch;
-            }
-            flush();
-            if (!current.empty())
-                lines.push_back(current);
-            found = mWrapped.emplace(description, std::move(lines)).first;
+        // Centred down the page with room between each part: the description,
+        // the divider, the choices and the note.
+        help(state, 532);
+        rule(608, 1216 - StorybookState::ruleHalf, 1191);
+        rule(608, 1241, 1216 + StorybookState::ruleHalf);
+        art("bubble-star", 1200, 592, 32, 32);
+        const StorybookRow *row =
+            state.selected < int(state.rows.size()) ? &state.rows[size_t(state.selected)] : nullptr;
+        const bool strip =
+            row && row->adjustable && !(state.before.empty() && state.after.empty());
+        if (strip) {
+            // The choices either side of the current one: what Left and Right pick.
+            // The current value is printed at full size; the arrows stand clear of
+            // it and the neighbours run outwards from the arrows.
+            // A second part such as "(keep current)" goes on its own smaller line.
+            const float unit = mScale / mAxisScale.x;
+            const auto split = row->value.find(" (");
+            const auto current = row->value.substr(0, split);
+            const auto note = split == Rml::String::npos ? Rml::String {} : row->value.substr(split + 1);
+            const float half = std::min(
+                150.f, std::max(run(current, 27).width,
+                                note.empty() ? 0 : run(note, 16).width) * unit / 2);
+            const float left = 1216 - half - 34, right = 1216 + half + 34;
+            const float room = left - 26 - 912;
+            const float before = std::min(room, run(state.before, 22).width * unit);
+            text(state.before, left - 26 - before, 668, 22, 0x8a8778, 0, room);
+            arrow(left, 659, -1, 1, state.before.empty() ? 0xa4a39b : 0xffbc16);
+            text(current, 1216, note.empty() ? 668 : 662, 27, 0, 1, 300);
+            text(note, 1216, 684, 16, 0, 1, 300);
+            arrow(right, 659, 1, 1, state.after.empty() ? 0xa4a39b : 0xffbc16);
+            text(state.after, right + 26, 668, 22, 0x8a8778, 0, 1456 - right - 26);
         }
-        const auto &lines = found->second;
+        text(row && row->restart    ? "Takes effect after a restart."
+             : row && row->modified ? "Changed from the default. Reset puts it back."
+             : row && !row->adjustable && !row->value.empty() ? "These keys are fixed."
+                                                              : "Changes are saved automatically.",
+             1216, strip ? 726 : 672, 21, 0x6b6453, 1, 480);
+    }
+    // A ruled heading: the group's name between two stars, in the same gold
+    // rule and star as the right page's divider.
+    void group_rule(const Rml::String &title, float top) {
+        const float y = top + 31;
+        const float half = std::min(190.f, run(title, 24).width * mScale / mAxisScale.x / 2);
+        rule(y - 8, 470 - StorybookState::ruleHalf, 470 - half - 42);
+        art("bubble-star", 470 - half - 33, y - 19, 22, 22);
+        text(title, 470, y, 24, 0x6b5320, 1, 380);
+        art("bubble-star", 470 + half + 11, y - 19, 22, 22);
+        rule(y - 8, 470 + half + 42, 470 + StorybookState::ruleHalf);
+    }
+    // A gold rule across the page, in short spans so it bends with the paper.
+    void rule(float y, float from, float to) {
+        for (float x = from; x < to; x += 48)
+            line(x, y, std::min(to, x + 48), y, 2, 0xf6d000);
+    }
+    // Words wrapped to a width in design units, cached per text and size.
+    const std::vector<Rml::String> &wrap(const Rml::String &value, float size, float width) {
+        const auto key = value + "|" + std::to_string(int(size)) + "|" + std::to_string(int(width));
+        auto found = mWrapped.find(key);
+        if (found != mWrapped.end())
+            return found->second;
+        if (mWrapped.size() >= 48)
+            mWrapped.clear();
+        std::vector<Rml::String> lines;
+        Rml::String current, word;
+        auto flush = [&]() {
+            if (word.empty())
+                return;
+            const auto next = current.empty() ? word : current + " " + word;
+            if (!current.empty() && run(next, size).width > width) {
+                lines.push_back(current);
+                current = word;
+            } else
+                current = next;
+            word.clear();
+        };
+        for (char ch : value) {
+            if (ch == ' ' || ch == 10)
+                flush();
+            else
+                word += ch;
+        }
+        flush();
+        if (!current.empty())
+            lines.push_back(current);
+        return mWrapped.emplace(key, std::move(lines)).first->second;
+    }
+    // Keep the current explanation fully readable during rapid navigation.
+    // Motion belongs to the book, cursor and arrows. Text changes in place.
+    void help(const StorybookState &state, float baseline) {
+        const auto &lines = wrap(state.description, 26, 540);
         for (size_t i = 0; i < lines.size() && i < 4; ++i)
-            text(lines[i], 1216, baseline - float(lines.size() - 1) * 16 + float(i) * 32 + slide,
-                 26, 0x0900ed, 1, 600, fade);
+            text(lines[i], 1216, baseline - float(lines.size() - 1) * 16 + float(i) * 32,
+                 26, 0x0900ed, 1, 540);
     }
     // Opening spread: the same paper, ink, star and motion as Settings. Semantic
     // launcher buttons still own all actions; this only paints their state.
     void launcher_page(const StorybookState &state, float t, bool live, Print print = Print::All) {
         if (mSide == 0) {
-            const float position = live ? row_position(clock()) : float(state.selected),
+            const float position = live ? mPose.cursor : float(state.selected),
                         top = launcherRowTop + position * launcherRowStride;
             if (print != Print::Cursor) {
                 text("Ready to party?", 470, 224, 35, 0, 1, 570);
@@ -2018,7 +2022,7 @@ private:
             art("bubble-star", 1179, 206, 74, 74);
             text("Starlit Party", 1216, 363, 46, 0, 1, 590);
         }
-        help(state, live, 553);
+        help(state, 553);
         line(965, 622, 1180, 622, 2, 0xf6d000);
         line(1227, 622, 1467, 622, 2, 0xf6d000);
         art("bubble-star", 1189, 606, 32, 32);
@@ -2037,32 +2041,44 @@ private:
                                                               : 94;
             art(id, x - 6 + drift, y - 6, 264, h, 0, flip);
         };
-        if (mLeftReveal > 0) {
+        if (mPose.leftHost > 0) {
             mLayer = Layer::Brighton;
             cloud("cloud-round", -167, 593);
             cloud("cloud-bank", -84, 738);
             cloud("cloud", 24, 787);
-            art("brighton", -9, 607 + std::sin(t * 1.2f) * 2, 234, 250, std::sin(t * .9f) * .025f);
+            art("sky-sun", -9, 617 + std::sin(t * 1.2f) * 2, 234, 226, std::sin(t * .9f) * .025f);
             cloud("cloud-round", -99, 792);
         }
-        if (mRightReveal > 0) {
+        if (mPose.rightHost > 0) {
             mLayer = Layer::Twila;
             cloud("cloud-round", 1564, 610, true);
             cloud("cloud-bank", 1392, 773, true);
-            art("twila", 1468, 628 + std::sin(t * .9f) * 3, 172, 199, std::sin(t * .8f) * .028f);
+            art("sky-moon", 1468, 633 + std::sin(t * .9f) * 3, 172, 190, std::sin(t * .8f) * .028f);
             art("cursor-star", 1405, 785, 53, 54, -.13f);
             cloud("cloud-bank", 1453, 802, true);
         }
     }
+    // A slip of the book's paper showing below it. Drawn before the book, so
+    // its top edge is hidden; the launcher's is shorter than Settings' five prompts.
+    void slip() {
+        const float left = state().launcher ? 440 : 318, right = state().launcher ? 1232 : 1354;
+        const float top = 770, bottom = 936 - mFooterLift;
+        rounded(left - 3, top, right - left + 6, bottom - top + 3, 31, 0xdfca96, 0xc9ae6a);
+        rounded(left, top, right - left, bottom - top, 28, 0xfffef6, 0xf3ead0);
+    }
     void footer() {
         // Capsule footer; A/B are one grayscale sprite with per-instance tint.
-        quad(466, 877 - mFooterLift, 740, 56, 0x0c115d);
-        ellipse(466, 905 - mFooterLift, 28, 28, 0x0c115d);
-        ellipse(1206, 905 - mFooterLift, 28, 28, 0x0c115d);
-        quad(466, 879 - mFooterLift, 740, 52, 0xfaf8f0);
-        ellipse(466, 905 - mFooterLift, 26, 26, 0xfaf8f0);
-        ellipse(1206, 905 - mFooterLift, 26, 26, 0xfaf8f0);
-        if (mState.launcher) {
+        // The prompts are printed on the slip() tucked under the book.
+        if (mFooterLift > 0) {
+            // Lifted off the system's gesture zone (phones), the prompts sit
+            // on the book itself and the slip's visible part is under it:
+            // they get the same paper as a strip of their own, on top.
+            const float left = state().launcher ? 440 : 318, right = state().launcher ? 1232 : 1354;
+            const float top = 870 - mFooterLift, bottom = 936 - mFooterLift;
+            rounded(left - 3, top - 3, right - left + 6, bottom - top + 6, 31, 0xdfca96, 0xc9ae6a);
+            rounded(left, top, right - left, bottom - top, 28, 0xfffef6, 0xf3ead0);
+        }
+        if (state().launcher) {
             art("button-round", 555, 881 - mFooterLift, 49, 49, 0, false, true, 0x11f64e);
             text("A", 579.5f, 915 - mFooterLift, 30, 0xffffff, 1);
             text("Choose", 620, 914 - mFooterLift, 26);
@@ -2070,18 +2086,26 @@ private:
             text("Up / Down: Move", 835, 914 - mFooterLift, 23, 0, 0, 335);
             return;
         }
-        art("button-round", 524, 881 - mFooterLift, 49, 49, 0, false, true, 0x11f64e);
-        art("button-round", 727, 881 - mFooterLift, 49, 49, 0, false, true, 0xff1818);
-        art("button-shoulder", 904, 885 - mFooterLift, 54, 42);
-        art("button-shoulder", 989, 885 - mFooterLift, 54, 42, 0, true);
-        text("A", 548.5f, 915 - mFooterLift, 30, 0xffffff, 1);
-        text("B", 751.5f, 915 - mFooterLift, 30, 0xffffff, 1);
-        text("L", 932, 919 - mFooterLift, 30, 0xffffff, 1);
-        text("R", 1017, 919 - mFooterLift, 30, 0xffffff, 1);
-        text("Choose", 584, 914 - mFooterLift, 26);
-        text("Back", 786, 914 - mFooterLift, 26);
-        text("/", 975, 919 - mFooterLift, 35, 0, 1);
-        text("Chapters", 1059, 914 - mFooterLift, 26);
+        namespace prompts = storybook_controls;
+        const float reset = state().canReset ? 1 : .35f;
+        arrow(376, 905 - mFooterLift, -1);
+        arrow(400, 905 - mFooterLift, 1);
+        art("button-round", prompts::choose.left, 881 - mFooterLift, 49, 49, 0, false, true, 0x11f64e);
+        art("button-round", prompts::reset.left, 881 - mFooterLift, 49, 49, 0, false, true, 0x8f93a8, reset);
+        art("button-round", prompts::back.left, 881 - mFooterLift, 49, 49, 0, false, true, 0xff1818);
+        art("button-shoulder", prompts::previous.left, 885 - mFooterLift, 54, 42);
+        art("button-shoulder", prompts::next.left, 885 - mFooterLift, 54, 42, 0, true);
+        text("A", 571.5f, 915 - mFooterLift, 30, 0xffffff, 1);
+        text("X", 760.5f, 915 - mFooterLift, 30, 0xffffff, 1, 10000, reset);
+        text("B", 924.5f, 915 - mFooterLift, 30, 0xffffff, 1);
+        text("L", 1077, 919 - mFooterLift, 30, 0xffffff, 1);
+        text("R", 1162, 919 - mFooterLift, 30, 0xffffff, 1);
+        text("Change", 418, 914 - mFooterLift, 26);
+        text("Choose", 607, 914 - mFooterLift, 26);
+        text("Reset", 796, 914 - mFooterLift, 26, 0, 0, 10000, reset);
+        text("Back", 960, 914 - mFooterLift, 26);
+        text("/", 1120, 919 - mFooterLift, 35, 0, 1);
+        text("Chapters", 1204, 914 - mFooterLift, 26);
     }
 };
 } // namespace mp6::ui

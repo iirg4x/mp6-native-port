@@ -1,0 +1,10 @@
+--- a/include/REL/m671DLL/resources.h
++++ b/include/REL/m671DLL/resources.h
+@@ -14,2 +14,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> models;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> models;
+@@ -31 +31 @@
+-void fn_1_773C(std::vector<OwnedModel *> *models);
++void fn_1_773C(RelVector<OwnedModel *> *models);

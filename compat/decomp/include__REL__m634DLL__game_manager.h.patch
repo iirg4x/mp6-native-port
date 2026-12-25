@@ -1,0 +1,10 @@
+--- a/include/REL/m634DLL/game_manager.h
++++ b/include/REL/m634DLL/game_manager.h
+@@ -13,2 +13,2 @@
+-    std::vector<ANIMDATA *> animations;
+-    std::vector<OwnedModel *> models;
++    RelVector<ANIMDATA *> animations;
++    RelVector<OwnedModel *> models;
+@@ -32 +32 @@
+-void fn_1_CF58(std::vector<OwnedModel *> *models);
++void fn_1_CF58(RelVector<OwnedModel *> *models);

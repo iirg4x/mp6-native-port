@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools import apply_patches, build, native_mgmfree, native_namespace
+from tools import apply_patches, build, native_overlays
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +33,8 @@ class MgmfreeIntegration(unittest.TestCase):
         return apply_patches.generated_source(self.decomp, rel)
 
     def test_only_complete_game_units_are_selected_and_fully_namespaced(self):
-        self.assertEqual(native_mgmfree.UNITS, ("menu", "mode_flow"))
-        units = list(native_mgmfree.sources(self.decomp))
+        self.assertEqual(native_overlays.mgmfree.UNITS, ("menu", "mode_flow"))
+        units = list(native_overlays.mgmfree.sources(self.decomp))
         self.assertEqual([rel for rel, _ in units], [
             "src/REL/mgmfreedll/menu.c",
             "src/REL/mgmfreedll/mode_flow.c",
@@ -51,14 +51,14 @@ class MgmfreeIntegration(unittest.TestCase):
 
     def test_namespace_flags_share_scanner_across_both_units(self):
         files = [self.decomp / "src/REL/mgmfreedll" / f"{unit}.c"
-                 for unit in native_mgmfree.UNITS]
-        expected = native_namespace.namespace_flags(
+                 for unit in native_overlays.mgmfree.UNITS]
+        expected = native_overlays.namespace_flags(
             files, "mgmfree",
             extra_names={"_prolog", "_epilog", "_ctors", "_dtors", "ObjectSetup"},
         )
-        self.assertEqual(native_mgmfree.namespace_flags(self.decomp), expected)
-        self.assertEqual(native_mgmfree.namespace_flags(self.decomp),
-                         native_mgmfree.namespace_flags(self.decomp))
+        self.assertEqual(native_overlays.mgmfree.namespace_flags(self.decomp), expected)
+        self.assertEqual(native_overlays.mgmfree.namespace_flags(self.decomp),
+                         native_overlays.mgmfree.namespace_flags(self.decomp))
 
     def test_pointer_owners_use_native_width_without_aliasing_byte_arrays(self):
         menu = self.patched("menu")
@@ -66,25 +66,34 @@ class MgmfreeIntegration(unittest.TestCase):
         for source in (menu, flow):
             self.assertNotIn("OMOBJ **", source)
             self.assertNotRegex(source, r"(?:extern\s+)?u8 lbl_1_bss_(?:C|28)\[")
-        self.assertIn("OMOBJ *lbl_1_bss_C;", menu)
-        self.assertIn("OMOBJ *lbl_1_bss_28;", menu)
-        self.assertIn("extern OMOBJ *lbl_1_bss_28;", flow)
-        self.assertIn("obj = lbl_1_bss_28;", flow)
+        # Both owners are typed records whose first word is the object
+        # pointer, so it is pointer-wide natively and nothing views it as bytes.
+        self.assertRegex(menu, r"struct \{\s*OMOBJ \*object;[^{}]*\} lbl_1_bss_C;")
+        self.assertIn("MGMFREE_ITEM_WINDOW lbl_1_bss_28;", menu)
+        self.assertIn("extern MGMFREE_ITEM_WINDOW lbl_1_bss_28;", flow)
+        self.assertIn("obj = lbl_1_bss_28.object;", flow)
+        header = (self.decomp / "include/REL/mgmfreedll/menu_state.h").read_text()
+        self.assertRegex(header, r"typedef struct \{\s*OMOBJ \*object;[^{}]*\} MGMFREE_ITEM_WINDOW;")
 
     def test_big_endian_halfword_owner_has_identical_logical_values(self):
-        original = (self.decomp / "src/REL/mgmfreedll/menu.c").read_text()
-        raw = re.search(r"u8 lbl_1_data_2B8\[200\] = \{([^}]*)\}",
-                        original, re.S).group(1)
-        bytes_ = [int(value) for value in re.findall(r"\d+", raw)]
-        expected = [(bytes_[i] << 8) | bytes_[i + 1]
-                    for i in range(0, len(bytes_), 2)]
+        # The GameCube table was 200 bytes read as big-endian halfwords:
+        # these are its logical values (6 orders of 4 per row, 4 rows, then
+        # one trailing order). The typed table must hold exactly them.
+        expected = [0, 1, 2, 3, 1, 0, 2, 3, 2, 0, 1, 3, 3, 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3,
+                    0, 1, 2, 3, 0, 2, 1, 3, 0, 3, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
+                    0, 1, 2, 3, 0, 2, 1, 3, 0, 3, 1, 2, 1, 2, 0, 3, 1, 3, 0, 2, 2, 3, 0, 1,
+                    0, 1, 2, 3, 0, 2, 1, 3, 0, 3, 1, 2, 1, 2, 0, 3, 1, 3, 0, 2, 2, 3, 0, 1,
+                    0, 1, 2, 3]
         patched = self.patched("menu")
-        typed = re.search(r"s16 lbl_1_data_2B8\[100\] = \{([^}]*)\}",
-                          patched, re.S).group(1)
-        self.assertEqual([int(value) for value in re.findall(r"\d+", typed)],
+        record = re.search(r"struct \{\s*s16 orders\[4\]\[6\]\[4\];\s*s16 \w+\[4\];[^{}]*\}"
+                           r" lbl_1_data_2B8 = \{(.*?)\n\};", patched, re.S)
+        self.assertIsNotNone(record, "lbl_1_data_2B8 is no longer a typed s16 table")
+        self.assertEqual([int(value) for value in re.findall(r"\d+", record.group(1))],
                          expected)
-        self.assertIn("&lbl_1_data_2B8[rowNo * 24 + selection * 4]", patched)
-        self.assertIn("&lbl_1_data_2B8[16]", patched)
+        # Byte offsets rowNo * 48 + selection * 8 and 32 of the original.
+        self.assertEqual(patched.count("fn_1_CAD4(lbl_1_data_2B8.orders[rowNo][selection], 1);"), 2)
+        self.assertIn("fn_1_CAD4(lbl_1_data_2B8.orders[0][4], 0);", patched)
+        self.assertIn("void fn_1_CAD4(s16 *order, s16 mode)", patched)
         self.assertNotIn("(s16 *)(lbl_1_data_2B8", patched)
 
     def test_every_bss_owner_and_mutable_initializer_resets_on_each_prolog(self):
@@ -123,7 +132,11 @@ class MgmfreeIntegration(unittest.TestCase):
         menu = self.patched("menu")
         self.assertIn("mp6_widescreen_camera_centered_scissor(HU3D_CAM1 | HU3D_CAM2 | HU3D_CAM3 |\n"
                       "                                         HU3D_CAM4 | HU3D_CAM5, TRUE);", menu)
-        self.assertLess(menu.index("Hu3DCameraCreate(HU3D_CAM_ALL);"),
+        active = re.search(r"const int menuCameras\s*=\s*([^;]+);", menu)
+        self.assertIsNotNone(active)
+        self.assertCountEqual([bit.strip() for bit in active.group(1).split("|")],
+                              [f"HU3D_CAM{i}" for i in range(6)] + ["(1 << 6)"])
+        self.assertLess(menu.index("Hu3DCameraCreate(menuCameras);"),
                         menu.index("mp6_widescreen_camera_centered_scissor("))
         # Original projection, model positions and mask dimensions stay native;
         # the shared executable camera test verifies mapping and aspect toggles.
@@ -134,8 +147,12 @@ class MgmfreeIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
             patched = Path(temporary) / "patched"
             apply_patches.apply_all(out_dir=str(patched))
-            for rel, flags in native_mgmfree.sources(self.decomp):
+            for rel, flags in native_overlays.mgmfree.sources(self.decomp):
                 source = patched / rel
+                if not source.is_file():
+                    # No port patch: the build compiles the pinned file
+                    # (build.resolve_source), as zig cannot open a missing one.
+                    source = self.decomp / rel
                 obj = Path(temporary) / (Path(rel).stem + ".o")
                 result = subprocess.run([
                     build.ZIG, "cc", "-I", str(patched / "include"),

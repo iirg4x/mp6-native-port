@@ -1,0 +1,49 @@
+--- a/src/REL/resultDll/player_results.c
++++ b/src/REL/resultDll/player_results.c
+@@ -0,0 +1,5 @@
++#include "mp6_board_compat.h"
++#include "mp6_rt_scene.h"
++#include "mp6_widescreen.h"
++#include "game/hsfex.h"
++#include "game/esprite.h"
+@@ -159,0 +165,8 @@
++    /* Validate the unsigned game ID against the same sentinel as MgNoGet.
++     * The old negative check happened after the first two table reads. */
++    for (s32 index = 0; index <= lbl_80265B70.mgNo; ++index) {
++        if (MgDataTbl[index].ovl == (u16)-1) {
++            fn_8003A5E4(1, 1);
++            return;
++        }
++    }
+@@ -176,3 +188,0 @@
+-    }
+-    if (lbl_1_bss_628 <= -1) {
+-        lbl_1_bss_628 = 0;
+@@ -378,0 +389 @@
++        mp6_widescreen_esp_scroll_update(&lbl_1_bss_320[0][0]);
+@@ -511,0 +523 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -519,0 +532 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -529,0 +543 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -537,0 +552 @@
++        mp6_rt_scene_mark_ui(displayId, 1);
+@@ -557,0 +573,3 @@
++    /* 80-unit tiles wrap after 697 x 601 units: one seamless grid in the
++     * wide view, moving with the native tiles. */
++    mp6_widescreen_esp_scroll_begin(&lbl_1_bss_320[0][0], 80.0f, 697.0f, 601.0f);
+@@ -606,0 +625 @@
++    mp6_widescreen_esp_scroll_forget(&lbl_1_bss_320[0][0]);
+@@ -618,2 +637 @@
+-    extern void espAttrSet();
+-    extern void espAttrReset();
++    /* Typed espAttrSet/Reset declarations come from game/esprite.h. */
+@@ -1262 +1280,2 @@
+-        for (player = 0; player < 4; player++) {
++        /* Graphs are one-based. A pre-turn result has no history entry. */
++        for (player = 0; turnNo > 0 && player < 4; player++) {
+@@ -1344,0 +1364,3 @@
++
++/* Native overlay storage is restored only at the REL load boundary. */
++

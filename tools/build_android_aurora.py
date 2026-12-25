@@ -7,7 +7,9 @@ tools/aurora_deps.py patches the copy; no downloads), builds the Aurora
 archives and records them in the Aurora artifact stamp. Needs the r27d NDK
 (port/android-sdk or ANDROID_NDK_ROOT).
 
-    python tools/build_android_aurora.py [-j N]
+    python tools/build_android_aurora.py [-j N] [--diagnostics]
+
+The default builds the player renderer. Use --diagnostics only with a debug game build.
 """
 import argparse
 import os
@@ -59,6 +61,8 @@ def main():
     host_cpus.apply_cpu_exclusion()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-j", type=int, default=host_cpus.allowed_cpu_count())
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="include timing queries, profiling and capture for debug builds")
     args = parser.parse_args()
     ndk = find_ndk()
     tree = Path(build.AURORA_BUILD_ANDROID_RMLUI)
@@ -75,8 +79,16 @@ def main():
         if "CMAKE_HOME_DIRECTORY:INTERNAL=" + Path(build.AURORA_SOURCE).as_posix() not in text:
             cache.unlink()
             shutil.rmtree(tree / "CMakeFiles", ignore_errors=True)
-    definitions = aurora_deps.copy_sources(str(source_deps), str(tree / "_deps"))
+    definitions = aurora_deps.copy_sources(str(source_deps), str(tree / "_deps"),
+                                           diagnostics=args.diagnostics)
     section = Path(step_aurora._host_section_header()).as_posix()
+    forced = f'-include "{section}"'
+    if not args.diagnostics:
+        # Third-party logging macros expand __FILE__ into constant strings
+        # even in stripped libraries. Remove host directories at compile time.
+        for path in (ROOT, Path(ndk)):
+            forced += f' "-fmacro-prefix-map={path.as_posix()}=."'
+
     command = [
         cmake, "-S", Path(build.AURORA_SOURCE).as_posix(), "-B", tree.as_posix(), "-G", "Ninja",
         "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
@@ -86,9 +98,10 @@ def main():
         "-DAURORA_DAWN_PROVIDER=package",
         "-DAURORA_SDL3_PROVIDER=vendor", "-DAURORA_SDL3_LINKAGE=static",
         "-DBUILD_SHARED_LIBS=OFF", "-DAURORA_ENABLE_RMLUI=ON",
+        f"-DAURORA_PLAYER_BUILD={'OFF' if args.diagnostics else 'ON'}",
         # The savestate carve-out, as for every other Aurora tree.
-        f"-DCMAKE_C_FLAGS=-include {section}",
-        f"-DCMAKE_CXX_FLAGS=-include {section}",
+        f"-DCMAKE_C_FLAGS={forced}",
+        f"-DCMAKE_CXX_FLAGS={forced}",
         "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON",
         "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g -DNDEBUG -fno-strict-aliasing",
         "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g -DNDEBUG -fno-strict-aliasing",

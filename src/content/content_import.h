@@ -1,40 +1,18 @@
-/* MP6 native port -- first-run content import engine.
+/* First-run content import: the C interface between the launcher UI
+ * (content_setup.cpp) and the worker (content_import.cpp). Extracts only the
+ * files the port needs (local visual data, sys/fst.bin, opening.bnr, MP6_SND.msm,
+ * MP6_Str.pdt, files/data, mess, mic; movie/ is optional) from:
+ *   - a disc image (.iso/.gcm/.ciso/.gcz/.rvz/.wia), read with nod v2 (the
+ *     version Aurora pins; MIT/Apache-2.0) through an SDL_IOStream, so Android
+ *     content:// URIs work;
+ *   - an extracted GP6E01 folder (Windows only; Android trees are imported by
+ *     Mp6Activity.java).
+ * Runs on its own thread before boot (never a coroutine stack); the UI polls
+ * mp6_import_poll() each frame.
  *
- * C interface between the launcher UI (src/gx/ui/content_setup.cpp)
- * and the import worker (src/content/content_import.cpp). The worker
- * extracts EXACTLY the file set the port needs (a ~401MB subset --
- * sys/fst.bin, files/opening.bnr,
- * files/sound/MP6_SND.msm, files/sound/MP6_Str.pdt, and everything under
- * files/data, files/mess, files/mic; movie/ deliberately deferred, its
- * 336MB is only needed by THP-playing paths and the DVD layer degrades
- * honestly) from either:
- *
- *   - a GameCube disc image (.iso/.gcm/.ciso/.gcz/.rvz/.wia/...), read via
- *     nod (encounter/nod v2 C FFI -- the exact library+version aurora's own
- *     AURORA_ENABLE_DVD row pins; dual-licensed MIT/Apache-2.0). The image
- *     is opened as an SDL_IOStream and served to nod through a NodDiscStream callback
- *     shim -- partyboard's proven iso_validate.cpp shape -- which is what
- *     makes Android SAF content:// URIs work unmodified (SDL_IOFromFile
- *     opens content:// via the ContentResolver fd bridge).
- *
- *   - an already-extracted GP6E01 tree (folder source), plain stream copy
- *     of the same wanted set. Windows folder picks come through the SDL3
- *     folder dialog; Android trees are imported by the Java side instead
- *     (SAF trees have no filesystem path -- see Mp6Activity.java), so this
- *     backend never sees a content:// source.
- *
- * The import runs on a dedicated std::thread (NEVER a game coroutine stack
- * -- the no-JNI-from-coroutine-stack law; this whole engine is pre-boot only).
- * The UI polls mp6_import_poll() once per frame. The destination is always
- * a plain filesystem "disc root" directory that will directly contain
- * sys/ and files/.
- *
- * Torn-import safety: imports are written into a sibling `.incoming` tree,
- * fully validated (boot ID, FST structure, mandatory files), marked complete,
- * and directory-swapped into place while the prior root is held as
- * `.previous`. Startup recovery repairs either rename interruption window;
- * a partial tree is never selected as bootable content.
- */
+ * Writes go to a sibling `.incoming` tree, validated, then swapped in while the
+ * old root is kept as `.previous`; startup recovery repairs an interrupted
+ * swap, so a partial tree is never bootable. */
 #ifndef MP6_CONTENT_IMPORT_H
 #define MP6_CONTENT_IMPORT_H
 

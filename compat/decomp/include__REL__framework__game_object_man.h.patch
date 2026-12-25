@@ -1,0 +1,16 @@
+--- a/include/REL/framework/game_object_man.h
++++ b/include/REL/framework/game_object_man.h
+@@ -13,0 +14 @@
++    MP6_REL_ALLOCATORS
+@@ -25 +26 @@
+-    GameObject *end() { return reinterpret_cast<GameObject *>(this); }
++    GameObject *end() { return static_cast<GameObject *>(static_cast<Node *>(this)); }
+@@ -44,2 +45,3 @@
+-    typedef std::map<int, GameObjectGroup *> GroupMap;
+-    typedef std::map<int, void (*)()> HookMap;
++    MP6_REL_ALLOCATORS
++    typedef RelMap<int, GameObjectGroup *> GroupMap;
++    typedef RelMap<int, void (*)()> HookMap;
+@@ -63 +65 @@
+-void collectGameObjects(int category, std::vector<GameObject *> *list);
++void collectGameObjects(int category, RelVector<GameObject *> *list);

@@ -9,6 +9,7 @@
  * Method IDs are cached once. Every entry point checks + clears pending
  * Java exceptions so a Java-side failure degrades to an error return, not
  * a JNI abort. */
+#include "mp6_build.h"
 #include "saf_bridge.h"
 #include "saf_safe.h"
 
@@ -44,9 +45,6 @@ static SafJni g_jni;
 static int saf_clear_exception(JNIEnv *env, const char *where)
 {
     if ((*env)->ExceptionCheck(env)) {
-        printf("[CONTENT] saf_bridge: Java exception in %s (cleared)\n", where);
-        fflush(stdout);
-        (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
         return 1;
     }
@@ -64,15 +62,11 @@ static SafJni *saf_jni(void)
     memset(&candidate, 0, sizeof(candidate));
     env = SDL_GetAndroidJNIEnv();
     if (env == NULL) {
-        printf("[CONTENT] saf_bridge: no JNI env available\n");
-        fflush(stdout);
         return NULL;
     }
     activity = (jobject)SDL_GetAndroidActivity();
     if (saf_clear_exception(env, "SDL_GetAndroidActivity") || activity == NULL) {
         if (activity != NULL) (*env)->DeleteLocalRef(env, activity);
-        printf("[CONTENT] saf_bridge: no Android activity available\n");
-        fflush(stdout);
         return NULL;
     }
     cls = (*env)->GetObjectClass(env, activity);
@@ -114,8 +108,6 @@ static SafJni *saf_jni(void)
     return &g_jni;
 
 method_failure:
-    printf("[CONTENT] saf_bridge: Mp6Activity mp6* methods not found (Java glue out of date?)\n");
-    fflush(stdout);
     (*env)->DeleteLocalRef(env, cls);
     return NULL;
 }
@@ -207,10 +199,6 @@ int mp6_saf_tree_import_start(const char *treeUri, const char *destDiscRoot)
     }
     if (juri != NULL) (*env)->DeleteLocalRef(env, juri);
     if (jdest != NULL) (*env)->DeleteLocalRef(env, jdest);
-    if (ok) {
-        printf("[CONTENT] import (SAF folder) starting: %s -> %s\n", treeUri, destDiscRoot);
-        fflush(stdout);
-    }
     return ok ? 0 : -1;
 }
 

@@ -5,14 +5,22 @@
 #include "../../gfx/texture.hpp"
 #include "../../window.hpp"
 #include "../../gfx/clear.hpp"
+#include "../../gx/fifo.hpp"
 #include "../../webgpu/gpu.hpp"
 #include "../vi/vi_internal.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <utility>
 
 namespace {
+struct CopyClearQuery {
+  const void* destination;
+  bool cleared = false;
+};
+CopyClearQuery* s_copyClearQuery = nullptr;
+
 aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
   if (g_gxState.viewportPolicy == AURORA_VIEWPORT_NATIVE) {
     return {logicalWidth, logicalHeight};
@@ -33,6 +41,31 @@ aurora::Vec2<uint32_t> scale_copy_dst(u32 logicalWidth, u32 logicalHeight) {
 } // namespace
 
 namespace aurora::gx {
+// Each destination owns one backing in copyTextureCache. Its sampled
+// copyTextures entry can temporarily borrow another destination's image.
+// Before reusing a shared backing, hand it to a remaining reader and use
+// that reader's idle backing. Revisions always travel with the image.
+static GXState::CopyTextureRef prepare_rgb565_copy(GXState& state, GXState::CopyTextureKey key,
+                                                  GXState::CopyTextureRef& backing, gfx::ClipRect rect,
+                                                  bool mayShare) {
+  for (const auto& [reader, image] : state.copyTextures) {
+    if (reader == key.dest || image.handle != backing.handle) continue;
+    key.dest = reader;
+    auto other = state.copyTextureCache.find(key);
+    ASSERT(other != state.copyTextureCache.end(), "Shared copy has no backing");
+    std::swap(backing, other->second);
+    break;
+  }
+  if (mayShare) {
+    if (const auto* previous = gfx::previous_efb_copy(rect, *backing.handle)) {
+      for (const auto& [_, copy] : state.copyTextures) {
+        if (copy.handle.get() == previous) return copy;
+      }
+    }
+  }
+  return {};
+}
+
 void copy_tex(const void* dest, GXBool clear) noexcept {
   const auto rect = map_logical_scissor(g_gxState.texCopySrc);
   const auto [dstWidth, dstHeight] = scale_copy_dst(g_gxState.texCopyDstWidth, g_gxState.texCopyDstHeight);
@@ -96,17 +129,30 @@ void copy_tex(const void* dest, GXBool clear) noexcept {
             .clearColor = false,
             .clearAlpha = true,
             .clearDepth = false,
+            .motionVectors = static_cast<uint8_t>(gfx::recording_motion_pass() ? 1 : 0),
+            .materialTarget = static_cast<uint8_t>(gfx::recording_material_pass() ? 1 : 0),
         }),
         .color = wgpu::Color{0.f, 0.f, 0.f, g_gxState.dstAlpha / 255.f},
+        .writesDepth = false,
     });
   }
   const auto clearColor = clear && g_gxState.colorUpdate;
   const auto clearAlpha = clear && g_gxState.alphaUpdate;
   const auto clearDepth = clear && g_gxState.depthUpdate;
-  gfx::resolve_pass_into(handle.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
-                         clear_depth_value(), texCopyFmt);
-  ++handle.revision;
-  g_gxState.copyTextures[dest] = handle;
+  GXState::CopyTextureRef image;
+  if (texCopyFmt == GX_TF_RGB565 && mips == 1) {
+    image = prepare_rgb565_copy(g_gxState, key, handle, rect, !clear && g_gxState.texCopySoften == 0);
+  }
+  if (!image) {
+    gfx::resolve_pass_into(handle.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
+                           clear_depth_value(), texCopyFmt, static_cast<float>(g_gxState.texCopySoften));
+    ++handle.revision;
+    image = handle;
+  }
+  if (s_copyClearQuery && s_copyClearQuery->destination == dest) {
+    s_copyClearQuery->cleared = clearColor && clearDepth && !gfx::is_offscreen();
+  }
+  g_gxState.copyTextures[dest] = std::move(image);
   note_copy_texture(dest);
 
   // With stable texObjIds a texture object bound BEFORE the first copy into
@@ -248,6 +294,11 @@ void GXSetDispCopyGamma(GXGamma gamma) {}
 
 void GXCopyDisp(void* dest, GXBool clear) {}
 
+void GX2CopyTexClear(void) {
+  GX_WRITE_AURORA(GX_AURORA_REPLAY_COPY_CLEAR);
+  GX_WRITE_U8(1);
+}
+
 void GXCopyTex(void* dest, GXBool clear) {
   GX_WRITE_AURORA(GX_AURORA_LOAD_COPY_DEST);
   GX_WRITE_U64(reinterpret_cast<u64>(dest));
@@ -256,6 +307,36 @@ void GXCopyTex(void* dest, GXBool clear) {
   SET_REG_FIELD(0, __gx->cpTex, 1, 14, 0);
   SET_REG_FIELD(0, __gx->cpTex, 8, 24, 0x52);
   GX_WRITE_RAS_REG(__gx->cpTex);
+  aurora::gx::fifo::note_read(); // the copy takes what was drawn before it
+}
+
+int GX2CopyTexAndTestEfbClear(void* dest, void (*beforeCopy)(int), int camera) {
+  if (aurora::gx::fifo::in_display_list()) {
+    GXCopyTex(dest, GX_TRUE);
+    return 0;
+  }
+  if (beforeCopy) {
+    // Use the guest's decoded state, including BP writes from display lists.
+    // The receiver pass can leave different masks installed; they must not
+    // change which EFB attachments the game clears.
+    aurora::gx::fifo::drain();
+    const auto colorWrite = g_gxState.colorUpdate;
+    const auto alphaWrite = g_gxState.alphaUpdate;
+    const auto depthTest = g_gxState.depthCompare;
+    const auto depthCompare = g_gxState.depthFunc;
+    const auto depthWrite = g_gxState.depthUpdate;
+    beforeCopy(camera);
+    GXSetColorUpdate(colorWrite);
+    GXSetAlphaUpdate(alphaWrite);
+    GXSetZMode(depthTest, depthCompare, depthWrite);
+  }
+  // Observe this copy after the FIFO applies the original GX write masks.
+  CopyClearQuery query{dest};
+  s_copyClearQuery = &query;
+  GXCopyTex(dest, GX_TRUE);
+  aurora::gx::fifo::drain();
+  s_copyClearQuery = nullptr;
+  return query.cleared;
 }
 
 // TODO GXGetYScaleFactor

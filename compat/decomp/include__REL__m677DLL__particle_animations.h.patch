@@ -1,0 +1,6 @@
+--- a/include/REL/m677DLL/particle_animations.h
++++ b/include/REL/m677DLL/particle_animations.h
+@@ -11 +11,2 @@
+-    std::vector<ANIMDATA *> animations;
++    MP6_REL_ALLOCATORS
++    RelVector<ANIMDATA *> animations;

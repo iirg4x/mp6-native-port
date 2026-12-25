@@ -3,30 +3,23 @@
 Everything is driven by `tools/build.py` (no CMake for the game itself;
 the top-level `CMakeLists.txt` is a thin historical shim). The compiler
 is the workspace's own zig toolchain (`port/toolchain/`) for Windows and
-the Android NDK's clang for Android. Prerequisites in all cases: the
-port-owned decomp checkout (`build/deps/marioparty6`; see
-`DECOMP_DEPENDENCY.md`) and the extracted disc tree (`sys/` and `files/`,
-pulled from the user's own disc — never checked in).
+the Android NDK's clang for Android. Build from the pinned decomp checkout
+(`build/deps/marioparty6`, see `DECOMP_DEPENDENCY.md`). Players import their
+own USA disc. The compiler uses no disc-derived graphics headers.
 
-To keep generated assets outside the decomp checkout, the build accepts
-`MP6_DISC_ROOT` (the extracted directory containing `sys/` and `files/`) and
-`MP6_DECOMP_INC_DATA` (DTK's generated `include/` directory). Relative values
-are resolved from the Port repository root, independently of the shell's
-working directory. For a Port-local cache, in PowerShell:
+For local runs, `MP6_DISC_ROOT` selects an extracted directory with `sys/`
+and `files/`. Relative paths resolve from the repository root. For example,
+in PowerShell
 
 ```powershell
 $env:MP6_DISC_ROOT = "build/disc-cache/orig/GP6E01"
-$env:MP6_DECOMP_INC_DATA = "build/disc-cache/split/include"
 python tools/build.py --headless
 ```
 
-These paths must already contain real extracted/split data. Run DTK at the
-decomp's pinned version with `dol split --no-update`, redirecting the config's
-binary inputs and output directory to the local cache. An explicit disc root
-also takes precedence over Windows' automatic sibling-checkout discovery;
-Android retains its device-side runtime paths. Do not use `--clean` with an
-asset cache under `build/`: that option deletes the cache along with the other
-build outputs. The original ISO is never modified or checked in.
+The directory must contain the full extraction, including `sys/main.dol`
+and `files/dll/bootDll.rel`. It takes precedence over automatic Windows
+discovery. Portable builds and Android use player-side imports. Keep your
+original disc and any irreplaceable files outside the build directory.
 
 ## Windows
 
@@ -105,19 +98,11 @@ tree. (`humath.h` gets the same treatment for its `math.h` reference;
 the generated files embed absolute toolchain paths, which is why each
 target builds its own set.)
 
-**SDK shim generation (occasional, not part of every build):**
-`src/null/shims_generated.c` / `shims_generated_aurora.c` (one
-logging no-op per SDK symbol nothing else provides) are checked-in
-generated output, not produced by `build.py` itself. Re-run
-`python tools/gen_shims.py` after adding a new SDK call site or updating
-`port/planning/sdk_surface.json`; it scans the decomp's own
-`include/dolphin`/`include/msm` headers for each missing symbol's real
-prototype (copying the parameter list verbatim so the shim's signature
-always matches), skips symbols a macro resolves away or that expand to
-pure preprocessor arithmetic with no call at all, and excludes any
-symbol in its curated manual-implementation list (those get real
-behavior in `src/null/shims_manual.c`, `src/os/arena.c`, etc.
-instead of a stub).
+**SDK shims:** `src/null/shims_generated.c` (headless) and
+`shims_generated_aurora.c` (windowed) hold one weak logging no-op per SDK
+symbol nothing else defines. A new SDK call site that fails to link gets a
+hand-written shim there, with the prototype copied from the decomp header;
+calls that need real behaviour go in `src/null/shims_manual.c`.
 
 ## Aurora build trees (one-time per Aurora update)
 
@@ -148,13 +133,21 @@ path conversion.
 # headless .so + on-device launcher -> build/android/
 python tools/build.py --target aarch64-android
 
-# windowed (aurora/SDL3/Dawn) .so + APK bootstrap shell -> build/android/aurora/
-#   (requires external_refs/repos/aurora/build-android)
-python tools/build.py --target aarch64-android --windowed
-
-# APK
-cd packaging/android && gradlew.bat assembleDebug
+# Optimized player. Run the first command again after changing the renderer.
+python tools/build_android_aurora.py
+python tools/release_android.py
 ```
+
+The release profile excludes developer tools from the native link. Gradle
+uses the player activity, even if files from an earlier development build
+remain on disk. The APK inspection step checks the native libraries, Java
+bytecode, manifest and packaged UI assets. Sign the verified package with
+the intended distribution key before installation.
+
+For local profiling, configure the renderer with
+`python tools/build_android_aurora.py --diagnostics` and select the debug
+configuration for the native build and Gradle. A release build rejects this
+renderer until it has been rebuilt in player mode.
 
 Needs an NDK (path resolved via `packaging/android/local.properties` —
 create it with `sdk.dir=...` if gradle can't find your SDK). Asset

@@ -1,0 +1,7 @@
+--- a/include/REL/m681DLL/monitor.h
++++ b/include/REL/m681DLL/monitor.h
+@@ -16,0 +17 @@
++    MP6_REL_ALLOCATORS
+@@ -22 +23 @@
+-    std::vector<ANIMDATA *> animations;
++    RelVector<ANIMDATA *> animations;

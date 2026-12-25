@@ -33,7 +33,19 @@ extern "C" void Android_UnlockActivityMutex(void);
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <cstdlib>
 #include <vector>
+#ifdef _WIN32
+#include <SDL3/SDL_system.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "rmlui.hpp"
 #include "dolphin/vi/vi_internal.hpp"
@@ -43,6 +55,119 @@ namespace {
 Module Log("aurora::window");
 
 SDL_Window* g_window;
+
+#ifdef _WIN32
+// mp6: SDL answers every WM_DISPLAYCHANGE by enumerating every display and
+// its modes again (EnumDisplaySettings, DXGI GetDisplayModeList) inside the
+// message pump, on the game thread. While the system's displays are being
+// reconfigured that took 0.5-0.9 s (m648 at 240 Hz: the game thread in
+// NtGdiDdDDIGetDisplayModeList under VIWaitForRetrace). Changes come in
+// bursts, and most leave the outputs as they were (a virtual display
+// reattaching, a remote viewer connecting). So the game thread only notes the
+// message; a watch thread waits until the burst has been quiet for 500 ms,
+// reads the outputs, and tells SDL only if some output's position, size,
+// refresh rate or the number of outputs changed. No display is queried on the
+// game thread unless SDL must refresh. MP6_DISPLAY_FILTER=0 passes every
+// message straight through. Any message SDL takes over 20 ms is logged.
+WNDPROC g_sdlWindowProc = nullptr;
+constexpr UINT kDisplaysChanged = WM_APP + 0x4D5;
+std::mutex g_displayMutex;
+std::condition_variable g_displayWake;
+uint64_t g_displayChanges = 0;
+
+BOOL CALLBACK add_monitor(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+  auto& key = *reinterpret_cast<std::vector<int>*>(data);
+  MONITORINFOEXW info{};
+  info.cbSize = sizeof(info);
+  DEVMODEW mode{};
+  mode.dmSize = sizeof(mode);
+  if (!GetMonitorInfoW(monitor, &info) || !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
+    key.push_back(-1);
+    return TRUE;
+  }
+  key.insert(key.end(), {int(info.rcMonitor.left), int(info.rcMonitor.top), int(info.rcMonitor.right),
+                         int(info.rcMonitor.bottom), int(mode.dmDisplayFrequency), int(mode.dmBitsPerPel)});
+  return TRUE;
+}
+
+std::vector<int> display_key() {
+  std::vector<int> key;
+  EnumDisplayMonitors(nullptr, nullptr, add_monitor, reinterpret_cast<LPARAM>(&key));
+  return key;
+}
+
+bool display_filter_enabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("MP6_DISPLAY_FILTER");
+    return !(value && value[0] == '0');
+  }();
+  return enabled;
+}
+
+void watch_displays(HWND hwnd) {
+  SetThreadDescription(GetCurrentThread(), L"Display change watch");
+  auto known = display_key();
+  std::unique_lock lock{g_displayMutex};
+  uint64_t seen = g_displayChanges;
+  while (true) {
+    g_displayWake.wait(lock, [&] { return g_displayChanges != seen; });
+    // Wait out the burst: 500 ms with no further message.
+    do {
+      seen = g_displayChanges;
+    } while (g_displayWake.wait_for(lock, std::chrono::milliseconds(500), [&] { return g_displayChanges != seen; }));
+    lock.unlock();
+    auto key = display_key();
+    if (key == known) {
+      Log.info("display change: outputs unchanged, SDL not told");
+    } else {
+      known = std::move(key);
+      Log.info("display change: outputs changed, SDL refreshes its displays");
+      PostMessageW(hwnd, kDisplaysChanged, 0, 0);
+    }
+    lock.lock();
+  }
+}
+
+LRESULT CALLBACK display_change_filter(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+  if (display_filter_enabled()) {
+    if (message == WM_DISPLAYCHANGE) {
+      {
+        std::lock_guard lock{g_displayMutex};
+        ++g_displayChanges;
+      }
+      g_displayWake.notify_one();
+      return 0;
+    }
+    if (message == kDisplaysChanged) {
+      message = WM_DISPLAYCHANGE;
+      wParam = 0;
+      lParam = 0;
+    }
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const LRESULT result = CallWindowProcW(g_sdlWindowProc, hwnd, message, wParam, lParam);
+  const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  if (ms >= 20.0) {
+    static int logged = 0;
+    if (logged < 200) {
+      ++logged;
+      Log.warn("[MP6-SLOW-CALL] window message 0x{:04x} took {:.1f} ms", message, ms);
+    }
+  }
+  return result;
+}
+
+void filter_display_changes() {
+  auto* hwnd = static_cast<HWND>(
+      SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+  if (hwnd == nullptr) return;
+  if (display_filter_enabled()) {
+    std::thread(watch_displays, hwnd).detach();
+  }
+  g_sdlWindowProc =
+      reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(display_change_filter)));
+}
+#endif
 SDL_Renderer* g_renderer;
 float g_frameBufferScale = 0.f;
 bool g_frameBufferAspectFit = false;
@@ -196,6 +321,9 @@ void process_event(SDL_Event& event) {
   }
   case SDL_EVENT_MOUSE_WHEEL:
     input::set_mouse_scroll(event.wheel.x, event.wheel.y);
+    break;
+  case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    input::latch_button_down(event.gbutton.which, event.gbutton.button);
     break;
   case SDL_EVENT_QUIT:
     g_events.push_back(AuroraEvent{
@@ -367,6 +495,9 @@ bool create_window(AuroraBackend backend) {
   }
   SDL_SetWindowMinimumSize(g_window, 640, 480);
   set_window_icon();
+#ifdef _WIN32
+  filter_display_changes();
+#endif
   return true;
 }
 

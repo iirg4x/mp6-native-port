@@ -1,0 +1,8 @@
+--- a/src/REL/m624DLL/player_runner.cpp
++++ b/src/REL/m624DLL/player_runner.cpp
+@@ -185 +185 @@
+-extern s32 lbl_1_bss_A4;
++extern "C" s32 lbl_1_bss_A4; /* PC: player.cpp defines it with C linkage */
+@@ -495 +495 @@
+-inline u8 fn_1_911C(PlayerRunner *entry) {
++u8 fn_1_911C(PlayerRunner *entry) { /* PC: not inline; actor_route_update.cpp calls it */

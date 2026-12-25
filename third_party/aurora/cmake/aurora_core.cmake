@@ -5,13 +5,16 @@ add_library(aurora_core STATIC
         lib/input.cpp
         lib/window.cpp
         lib/logging.cpp
-        lib/system_info.cpp
-        lib/system_info.hpp
 )
 add_library(aurora::core ALIAS aurora_core)
 set_target_properties(aurora_core PROPERTIES FOLDER "aurora")
 
 target_compile_definitions(aurora_core PUBLIC AURORA TARGET_PC)
+if (AURORA_PLAYER_BUILD)
+    target_compile_definitions(aurora_core PUBLIC AURORA_PLAYER_BUILD=1)
+else ()
+    target_sources(aurora_core PRIVATE lib/system_info.cpp lib/system_info.hpp)
+endif ()
 target_include_directories(aurora_core PUBLIC include)
 target_link_libraries(aurora_core PUBLIC fmt::fmt ${AURORA_SDL3_TARGET} xxhash)
 target_link_libraries(aurora_core PRIVATE absl::btree absl::flat_hash_map sqlite3 TracyClient)
@@ -20,11 +23,12 @@ if (AURORA_ENABLE_GX AND AURORA_CACHE_USE_ZSTD)
     target_link_libraries(aurora_core PRIVATE zstd::libzstd)
 endif ()
 
-if (CMAKE_SYSTEM_NAME STREQUAL Windows)
-    # stuff for fetching system info.
-    target_link_libraries(aurora_core PRIVATE wbemuuid.lib comsuppw.lib ntdll.lib DXGI.lib)
-elseif (APPLE)
-    target_sources(aurora_core PRIVATE lib/system_info_mac.mm)
+if (NOT AURORA_PLAYER_BUILD)
+    if (CMAKE_SYSTEM_NAME STREQUAL Windows)
+        target_link_libraries(aurora_core PRIVATE advapi32.lib ntdll.lib DXGI.lib)
+    elseif (APPLE)
+        target_sources(aurora_core PRIVATE lib/system_info_mac.mm)
+    endif ()
 endif ()
 
 if (IOS)
@@ -61,6 +65,7 @@ if (AURORA_ENABLE_GX)
             lib/webgpu/gpu.cpp
             lib/webgpu/gpu_cache.cpp
             lib/webgpu/gpu_prof.cpp
+            lib/webgpu/post.cpp
             lib/dawn/BackendBinding.cpp
             lib/dawn/TracyPlatform.cpp
     )

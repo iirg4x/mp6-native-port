@@ -1,0 +1,23 @@
+--- a/include/REL/m604DLL/a_set.h
++++ b/include/REL/m604DLL/a_set.h
+@@ -17 +17,3 @@
+-    static ASet *sm_ptr;
++    /* PC: the slot is a namespace-scope pointer per list (game_sequence.cpp), reached through
++     * this accessor, so the module's state reset clears it on every load. */
++    static ASet *&sm_ptr();
+@@ -21,2 +23,2 @@
+-        assert(sm_ptr == NULL);
+-        sm_ptr = this;
++        assert(sm_ptr() == NULL);
++        sm_ptr() = this;
+@@ -46,2 +48,2 @@
+-        assert(sm_ptr != 0);
+-        return *sm_ptr;
++        assert(sm_ptr() != 0);
++        return *sm_ptr();
+@@ -61,0 +64,2 @@
++            /* PC: upstream read the link of the deleted node; take it first. */
++            T *following = next(node);
+@@ -63 +67 @@
+-            node = next(node);
++            node = following;

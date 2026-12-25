@@ -1,0 +1,4 @@
+--- a/include/REL/m653DLL/resource_handles.h
++++ b/include/REL/m653DLL/resource_handles.h
+@@ -5,0 +6 @@
++    MP6_REL_ALLOCATORS

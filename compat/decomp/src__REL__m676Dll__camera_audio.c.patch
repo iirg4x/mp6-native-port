@@ -1,0 +1,14 @@
+--- a/src/REL/m676Dll/camera_audio.c
++++ b/src/REL/m676Dll/camera_audio.c
+@@ -26 +26 @@
+-HuVecF *fn_1_1AD8();
++HuVecF *fn_1_1AD8(void);
+@@ -193 +193 @@
+-HuVecF *fn_1_1AD8() {
++HuVecF *fn_1_1AD8(void) {
+@@ -707 +707 @@
+-    data = HuMemDirectMallocNum(HEAP_HEAP, 1544, 0x10000000);
++    data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(*data), 0x10000000);
+@@ -709 +709 @@
+-    memset(data, 0, 1544);
++    memset(data, 0, sizeof(*data));

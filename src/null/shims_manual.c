@@ -1,13 +1,18 @@
 /* MP6 native port -- hand-written SDK shims that need REAL behavior, not a
- * logging no-op. See tools/gen_shims.py's MANUAL_SYMBOLS set for why each
- * of these is here instead of in the auto-generated
- * src/null/shims_generated.c.
+ * logging no-op, so they are not in src/null/shims_generated.c.
  */
 #include "dolphin.h"
 #include "mp6_mic.h" /* mp6_mic_host_pump, the headless VIWaitForRetrace below */
 #include "mp6_shim_log.h"
 #include "mp6_boot.h"
 #include "mp6_ambient_occlusion.h"
+#ifdef MP6_HEADLESS_BUILD
+#include "dolphin/gx/GXDraw.h"
+#ifdef _WIN32
+#include "mp6_raytracing.h"
+#include "mp6_rt_scene.h"
+#endif
+#endif
 #include "mp6_unlocked_fps.h"
 #include "mp6_widescreen.h" /* Headless has no window --
                              * fixed-native stand-ins, see below */
@@ -24,45 +29,22 @@
 #include "zlib.h"
 #include "mp6_savestate.h" /* mp6_savestate_tick() -- per-tick hook below */
 #include "mp6_time_rebase.h"
-#include "mp6_load_trace.h"
-#include "mp6_gameplay_trace.h"
+#include "mp6_diag.h"
+#include "mp6_perf.h"
 #include "mp6_decode_ahead.h"
 #include "mp6_parse.h"
 #include "mp6_events.h" /* OSReport tap -> the game-event bus, see OSReport below */
-#ifdef MP6_LEAKHUNT_DEBUG
-#include "game/memory.h"
-#endif
 
-/* -------------------------------------------------------------------
- * OSReport -- the game's OWN diagnostic channel, not hardware.
- * Deliberately NOT rate-limited (unlike every other shim): a readable
- * boot trace matters here, and OSReport's actual formatted text (DLL link
- * steps, memory sizes, ...) carries far more signal than
- * "[SDK] OSReport(...) seen once" ever could -- this is the explicit,
- * deliberate exception to the blanket log-once policy.
- *
- * OSPanic has NO definition here at all -- src/game/fault.c provides a
- * real one (draws an on-screen panic message via its own bitmap-font
- * framebuffer writer, then calls PPCHalt()); see PPCHalt below for where
- * the actual process-exit happens instead.
- * ------------------------------------------------------------------- */
+#if MP6_INPUT_SCRIPTS
+/* Scripted runs consume the game's original OSReport messages as events.
+ * Player builds inline the empty implementation in the SDK compatibility header. */
 void OSReport(const char *msg, ...)
 {
-    /* Formatted into a buffer first, rather than straight to stdout, so the
-     * finished text can also be handed to the game-event bus
-     * (include/mp6_events.h). The game already narrates its own
-     * overlay/DLL lifecycle through this exact function -- objmain.c's
-     * "Start New OVL %d", objdll.c's "Search:dll/...", selmenu.c's
-     * "SMinit:" -- so tapping here republishes that narration as typed,
-     * waitable [EVENT] lines WITHOUT patching a single line of decomp
-     * source to emit parallel markers.
-     *
-     * The buffer is the only cost, and it is bounded: anything that does
-     * not fit falls back to the original direct vfprintf, so no OSReport
-     * output can ever be truncated or lost by this tap (the fallback lines
-     * are simply not scanned -- every pattern the scanner recognises is a
-     * short line far inside the bound). va_copy, not a second va_start,
-     * because the list is consumed by the measuring vsnprintf first. */
+    /* Format into a buffer so the text can also go to the event bus: the game
+         * narrates its overlay and DLL lifecycle here ("Start New OVL",
+         * "Search:dll/..."), which become waitable [EVENT] lines without decomp
+         * changes. Lines too long for the buffer fall back to a direct vfprintf
+         * (unscanned). */
     char buf[512];
     int written;
     va_list ap;
@@ -82,6 +64,7 @@ void OSReport(const char *msg, ...)
     va_end(ap2);
     fflush(stdout);
 }
+#endif
 
 /* Real hardware never returns from this. It's the actual termination step
  * at the end of src/game/fault.c's own OSPanic (see above) -- a clean,
@@ -99,26 +82,12 @@ void PPCHalt(void)
     mp6_savestate_guarded_exit(1);
 }
 
-/* -------------------------------------------------------------------
- * OSGetTick / OSGetTime -- real elapsed wall-clock time, scaled to the
- * GameCube's documented timer rate, so game-side millisecond-based waits
- * (OSTicksToMilliseconds(OSGetTick() - start) < N) resolve like they
- * would on real hardware instead of never (a naive "+1 per call" counter
- * would take ~1.6M calls to reach 1000ms worth of ticks) or immediately.
- * Also backs __OSBusClock/__OSCoreClock with real GameCube constants
- * (libogc-documented: 162MHz bus / 486MHz core) so OS_TIMER_CLOCK
- * (OS_BUS_CLOCK/4, used by the OSTicksToMilliseconds macro) isn't 0 --
- * every dolphin/os.h AT_ADDRESS(...) global defaults to zero-initialized
- * otherwise, which would make that macro a divide-by-zero.
- * ------------------------------------------------------------------- */
+/* OSGetTick/OSGetTime: real elapsed time at the GameCube timer rate, so the
+ * game's millisecond waits resolve as on hardware. */
 void mp6_os_globals_init(void)
 {
-    /* Real GameCube constants (documented widely, e.g. libogc): 162MHz
-     * bus / 486MHz core. Without this, __OSBusClock/__OSCoreClock default
-     * to zero-initialized (dolphin/os.h's AT_ADDRESS(...) globals, empty
-     * under non-MWERKS -> plain tentative definitions), making
-     * OS_TIMER_CLOCK (OS_BUS_CLOCK/4) zero and every OSTicksToMilliseconds
-     * call a divide-by-zero. */
+    /* GameCube bus/core clocks. Left zero, OS_TIMER_CLOCK (bus / 4) would be 0
+         * and every OSTicksToMilliseconds a division by zero. */
     __OSBusClock = 162000000u;
     __OSCoreClock = 486000000u;
 }
@@ -144,25 +113,10 @@ static s64 mp6_days_from_civil(int y, int m, int d)
 static s64 mp6_os_tick64(void)
 {
     if (!g_timebaseInit) {
-        /* Seed the timebase from the host's real-time clock, exactly like
-         * the GC boot ROM seeds the PPC timebase from the EXI RTC (and like
-         * Dolphin does from the host clock) -- OSGetTime() is "ticks since
-         * 2000-01-01 00:00:00" on every platform this game ever ran on, and
-         * game code treats it that way: saveload.c stamps GwCommon.time
-         * with it and fileseldll renders it as the save file's calendar
-         * date. An uptime-based value (~0 at boot) would make every
-         * natively-created save carry a 01/01/2000 date. Local time, not
-         * UTC: the GC RTC counts the user's wall-clock time (it has no
-         * zone), and Dolphin's default RTC source is the host's local
-         * clock too -- the user's own Dolphin save decodes to the local
-         * evening they actually played. Tick DELTAS (all the
-         * OSTicksToMilliseconds(now - start) waits in game code) are
-         * unaffected by the constant base.
-         * Overflow: 2^63 / 40.5e6 ticks/s covers ~7,200 years of seconds --
-         * (secs2000 * OS_TIMER_CLOCK) is nowhere near saturating s64.
-         * The raw primitives live behind the host seam
-         * (mp6_host_wallclock for the local calendar read,
-         * mp6_host_monotonic_ns for the fixed 1e9/s elapsed-time counter). */
+        /* Seed the timebase from the local wall clock as the boot ROM does from the
+                 * RTC: OSGetTime is ticks since 2000-01-01, and saves are stamped and shown
+                 * with it (uptime would date every save 01/01/2000). Local time, like the GC
+                 * RTC and Dolphin. Deltas are unaffected; s64 covers ~7,200 years. */
         Mp6DateTime lt;
         s64 secs2000;
         mp6_host_wallclock(&lt);
@@ -210,19 +164,10 @@ OSTick OSGetTick(void)
     return (OSTick)mp6_os_tick64();
 }
 
-/* -------------------------------------------------------------------
- * OSTicksToCalendarTime -- REAL tick -> calendar decomposition. The
- * auto-generated weak stub writes NOTHING to *td, so the file-select save
- * tags would render mon+1/mday/year from an all-zero struct -- a
- * "01/00/0000" date on every save, no matter how correct GwCommon.time
- * was. This strong definition overrides the weak one at link.
- *
- * Semantics matched to the GC SDK: input is ticks since 2000-01-01
- * 00:00:00 at OS_TIMER_CLOCK (40.5MHz); outputs per dolphin/os.h's own
- * field comments (mon 0-11, year AD, wday 0=Sunday, yday 0-based).
- * Floor semantics for pre-2000 (negative) inputs so a garbage time from
- * a corrupt save decodes to SOME valid calendar date instead of UB.
- * ------------------------------------------------------------------- */
+/* Real tick-to-calendar conversion (the generated stub wrote nothing, so save
+ * tags showed 01/00/0000). GC SDK semantics: ticks since 2000-01-01 at
+ * OS_TIMER_CLOCK, mon 0-11, wday 0 = Sunday, yday 0-based; floor division
+ * for negative input. */
 void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime *td)
 {
     static const int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -273,95 +218,12 @@ void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime *td)
     }
 }
 
-/* -------------------------------------------------------------------
- * VI frame-pacing / tick-budget state. Shared by BOTH build modes (see
- * tools/build.py's --headless flag / MP6_HEADLESS_BUILD):
- *   - --headless: this file's own VIWaitForRetrace (below) calls
- *     mp6_tick_and_maybe_exit(), which exits(0) directly -- no Aurora
- *     device/frame state to worry about tearing down.
- *   - default (aurora) build: src/gx/aurora_bridge.c provides the
- *     REAL VIWaitForRetrace (ends/begins aurora frames, pumps SDL events,
- *     handles window-close) and calls mp6_tick_advance() instead (see
- *     mp6_boot.h's own comment for why a PLAIN exit(0) here -- skipping
- *     aurora_shutdown() -- made Aurora's own teardown treat the device
- *     loss as fatal and abort() instead of exiting cleanly).
- * mp6_max_ticks/mp6_tick_count/mp6_tick_advance() therefore stay
- * unconditional (not `#ifdef MP6_HEADLESS_BUILD`) -- they are the shared
- * state/logic both VIWaitForRetrace implementations build on, not
- * duplicated between them.
- * ------------------------------------------------------------------- */
-int mp6_max_ticks = 60;
 long mp6_tick_count = 0;
-int mp6_ticks_unlimited = 0; /* aurora build's no-arg (double-click) default -- see mp6_boot.h */
+#if MP6_INPUT_SCRIPTS
+int mp6_max_ticks = 60;
+int mp6_ticks_unlimited = 0;
+#endif
 
-/* -------------------------------------------------------------------
- * RSS watchdog: the exe samples its own RSS and aborts loudly past a
- * configurable cap (MP6_RSS_CAP_MB, default 4096) -- a silent
- * multi-gigabyte machine-eater becomes a loud, small, diagnosable
- * failure instead. Lives here rather than in
- * src/gx/aurora_bridge.c for the exact same reason mp6_tick_advance
- * itself does (see this section's own header comment above): this file
- * is shared, unconditionally compiled into BOTH build modes, and
- * mp6_tick_advance() is the one hook both VIWaitForRetrace
- * implementations already call every single tick -- piggybacking the
- * watchdog here guarantees it actually runs in both builds from exactly
- * one call site, with nothing new to wire up per build mode.
- *
- * Deliberately does NOT try to route through Aurora's own clean-shutdown
- * dance (mp6_clean_shutdown_exit, src/gx/aurora_bridge.c) even in
- * the windowed build: this file also links into the headless build,
- * which has no Aurora device to shut down at all, and a hard RSS cap is
- * exactly the "stop right now" case, not a graceful teardown -- printing
- * the reason loudly (both streams, flushed) BEFORE exiting means the
- * actual diagnosis survives on-screen/in-log even if Aurora's own static
- * destructors later treat the abrupt exit as a device loss. */
-#define MP6_RSS_WATCHDOG_INTERVAL_TICKS 600
-#define MP6_RSS_CAP_MB_DEFAULT 4096.0
-
-static double mp6_rss_cap_mb(void)
-{
-    const char *env = getenv("MP6_RSS_CAP_MB");
-    double cap = MP6_RSS_CAP_MB_DEFAULT;
-    double parsed;
-    char *end = NULL;
-    /* Called only once per 600 ticks, so reparsing is effectively free and
-     * avoids any function-static cache that a savestate image can overwrite. */
-    if (env && env[0]) {
-        parsed = strtod(env, &end);
-        if (end != env && *end == '\0' && parsed > 0.0 && isfinite(parsed)) {
-            cap = parsed;
-        }
-    }
-    return cap;
-}
-
-static void mp6_rss_watchdog_check(void)
-{
-    size_t rssBytes;
-    double rssMb, capMb;
-
-    if (mp6_tick_count == 0 || (mp6_tick_count % MP6_RSS_WATCHDOG_INTERVAL_TICKS) != 0) {
-        return;
-    }
-    rssBytes = mp6_host_rss_bytes(); /* behind the host seam, not a direct OS call */
-    if (rssBytes == 0) {
-        return; /* can't sample -- fail open, don't kill the process over a diagnostics failure */
-    }
-    rssMb = (double)rssBytes / (1024.0 * 1024.0);
-    capMb = mp6_rss_cap_mb();
-    if (rssMb > capMb) {
-        fprintf(stderr,
-                "[RSS-WATCHDOG] FATAL: working set %.1f MB exceeded the %.1f MB cap (tick=%ld) "
-                "-- aborting loudly instead of silently eating machine memory. Override with the "
-                "MP6_RSS_CAP_MB env var if this is expected.\n",
-                rssMb, capMb, mp6_tick_count);
-        fflush(stderr);
-        printf("[RSS-WATCHDOG] FATAL: working set %.1f MB exceeded the %.1f MB cap (tick=%ld) "
-               "-- exiting 1\n", rssMb, capMb, mp6_tick_count);
-        fflush(stdout);
-        mp6_savestate_guarded_exit(1); /* C15: teardown over restored state is not safe */
-    }
-}
 
 #ifdef MP6_HEADLESS_BUILD
 /* GXLoadPosMtxImm is unconditionally renamed to this host bridge name by
@@ -376,18 +238,9 @@ void mp6_GXLoadPosMtxImm(const void *mtx, u32 id)
     MP6_LOG_ONCE("GX", "mp6_GXLoadPosMtxImm");
 }
 
-/* C13 (review): MP6_AUTO_START_TICKS used to be consumed ONLY by
- * aurora-only TUs, so the headless build -- the one the savestate
- * regression gate runs -- silently ignored it and never left the
- * boot/title phase. The gate's oracle therefore covered nothing past boot,
- * recreating the exact false-PASS its own docstring warns about. This
- * strong PADRead (overriding shims_generated.c's weak stub) gives headless
- * the same tick-scheduled START injection the windowed build has.
- *
- * Contract with the log-diff gates: with the env UNSET this behaves
- * byte-identically to the weak stub -- same MP6_LOG_ONCE, same return,
- * status untouched. Only an explicitly-set MP6_AUTO_START_TICKS changes
- * behavior, and then only on pad 0. */
+/* Headless MP6_AUTO_START_TICKS: a strong PADRead with the windowed build's
+ * tick-scheduled START (the savestate gate runs headless). Unset, it behaves
+ * exactly like the weak stub. */
 static int g_hlAutoStartTicks[MP6_SS_AUTO_START_MAX];
 static int g_hlAutoStartCount = -1; /* -1 = not yet parsed */
 
@@ -454,13 +307,8 @@ u32 PADRead(PADStatus *status)
             printf("[MP6-INPUT] auto-injecting PAD_BUTTON_START at tick %ld (headless)\n", mp6_tick_count);
             fflush(stdout);
         }
-        /* The scripted half. VIWaitForRetrace() already advanced the engine
-         * for THIS tick (once, before firing the post-retrace callback that
-         * brought us here -- see the advance's own comment for why it is not
-         * called from inside PADRead: game/sreset.c also calls PADRead, off
-         * the retrace path, and would consume script steps out of band).
-         * OR-merged with the START schedule above so the two levers can be
-         * used together. */
+        /* Scripted buttons, advanced once per tick by VIWaitForRetrace (not here:
+                 * game/sreset.c also calls PADRead). */
         status[0].button |= g_hlScriptButtons;
         if (g_hlScriptStickX != 0 || g_hlScriptStickY != 0) {
             status[0].stickX = g_hlScriptStickX;
@@ -476,52 +324,87 @@ void aurora_set_pipeline_scene(uint32_t scene)
 {
     (void)scene;
 }
+
+void aurora_prewarm_pipeline_scene(uint32_t scene)
+{
+    (void)scene;
+}
+
+/* No postprocessing pass in the null renderer. */
+int mp6_trail_merge_enabled(void) { return 0; }
+
+#ifdef _WIN32
+/* Windows shares the game objects between graphical and headless links.
+ * The null backend has no raytracing scene, camera coverage, or lighting. */
+int mp6_ao_camera_tracking(void) { return 0; }
+int mp6_rt_active(void) { return 0; }
+int mp6_rt_replace_authored_shadow(void) { return 0; }
+void mp6_rt_scene_end_world_shadow(int model) { (void)model; }
+void mp6_rt_scene_capture_shadow_grid(int model, const float matrix[3][4], const void *points,
+                                      int rows, int columns, uint8_t intensity, const char *name)
+{
+    (void)model; (void)matrix; (void)points; (void)rows; (void)columns;
+    (void)intensity; (void)name;
+}
+void mp6_rt_scene_shadow_frame_begin(void) {}
+void mp6_rt_scene_shadow_model(int model) { (void)model; }
+int mp6_rt_camera_before_install(int camera) { (void)camera; return 0; }
+int mp6_rt_foreground_hook_begin(int camera) { (void)camera; return 0; }
+int mp6_rt_foreground_hook_is_open(int camera) { (void)camera; return 0; }
+void mp6_rt_foreground_hook_end(int camera) { (void)camera; }
+int mp6_rt_lighting_active(void) { return 0; }
+void mp6_fs_GXCopyProjectedScene(void *destination) { (void)destination; }
+#endif
+
+/* No texture cache either (src/os/heap_index.c reports freed game memory). */
+void aurora_texture_sources_released(const void *begin, const void *end)
+{
+    (void)begin;
+    (void)end;
+}
+void aurora_texture_fingerprint_forget(const void *begin, const void *end)
+{
+    (void)begin;
+    (void)end;
+}
 #endif /* MP6_HEADLESS_BUILD */
 
+#ifdef MP6_HEADLESS_BUILD
 void mp6_shims_savestate_capture_host_config(Mp6SsShimHostConfig *out)
 {
     if (out == NULL) return;
     memset(out, 0, sizeof(*out));
-#ifdef MP6_HEADLESS_BUILD
     memcpy(out->autoStartTicks, g_hlAutoStartTicks, sizeof(g_hlAutoStartTicks));
     out->autoStartCount = g_hlAutoStartCount;
-#endif
 }
 
 void mp6_shims_savestate_apply_host_config(const Mp6SsShimHostConfig *in)
 {
     if (in == NULL) return;
-#ifdef MP6_HEADLESS_BUILD
     memcpy(g_hlAutoStartTicks, in->autoStartTicks, sizeof(g_hlAutoStartTicks));
     g_hlAutoStartCount = (in->autoStartCount >= -1 &&
                           in->autoStartCount <= MP6_SS_AUTO_START_MAX)
                              ? in->autoStartCount : -1;
-#endif
 }
+#endif
 
 int mp6_tick_advance(void)
 {
     mp6_tick_count++;
     mp6_load_trace_tick(mp6_tick_count - 1); /* MP6_LOAD_TRACE: the tick that just ended */
     mp6_decode_ahead_tick();
-    mp6_rss_watchdog_check();
-    mp6_alloc_census_tick_check(); /* leak hunt -- see mp6_boot.h/malloc_direct.c */
-    mp6_motion_leaktest_tick(); /* motion-bank ownership probe -- see mp6_boot.h;
-                                 * no-op unless MP6_MOTION_LEAKTEST is set */
-    /* The one per-tick hook BOTH build modes
-     * already call, so the scripted MP6_SAVESTATE_*_AT_TICK levers behave
-     * identically headless (where the regression gate runs -- it needs a
-     * byte-identical log) and windowed. The interactive hotkey is handled
-     * separately in aurora_bridge.c, at a strictly quieter point in the
-     * tick; see that call site's own comment for why this one is fine for
-     * the scripted path but not for the hotkey. Silent no-op unless a
-     * savestate was actually requested. */
+    /* The player still services quick saves and console resets here. */
     mp6_savestate_tick();
-    mp6_gameplay_trace_tick(); /* MP6_GAMEPLAY_TRACE (mp6_gameplay_trace.h) */
-    if (mp6_ticks_unlimited) return 0;
-    return mp6_tick_count >= mp6_max_ticks;
+    mp6_gameplay_trace_tick(); /* MP6_GAMEPLAY_TRACE (mp6_diag.h) */
+    mp6_perf_tick(mp6_tick_count - 1); /* MP6_PERF (mp6_perf.h) */
+#if MP6_INPUT_SCRIPTS
+    return !mp6_ticks_unlimited && mp6_tick_count >= mp6_max_ticks;
+#else
+    return 0;
+#endif
 }
 
+#ifdef MP6_HEADLESS_BUILD
 void mp6_tick_and_maybe_exit(void)
 {
     if (mp6_tick_advance()) {
@@ -532,23 +415,13 @@ void mp6_tick_and_maybe_exit(void)
     }
 }
 
-#ifdef MP6_HEADLESS_BUILD
-/* -------------------------------------------------------------------
- * --headless only. In the default (aurora) build these same symbol
- * names are provided instead by src/gx/aurora_bridge.c (VI*) and by
- * Aurora's own libaurora_gx.a (GXInit, a real, self-contained CPU-side
- * FIFO/shadow-register reset with no GPU/window dependency, safe to link
- * unconditionally). Excluding them here (rather than relying on the
- * weak-symbol trick gen_shims.py's generated shims use) keeps the
- * --headless path an exact match of this file's own hand-written
- * behavior, with zero risk of ever silently picking up an Aurora symbol
- * by accident.
- * ------------------------------------------------------------------- */
+/* Headless only: the windowed build gets VI* from aurora_bridge.c and GXInit
+ * from Aurora. */
 
 /* Headless has neither a renderer nor interpolated presentation frames.
  * Keep renderer feature probes disabled and accept the Aurora extension as
  * a no-op so common game sources can link without enabling graphics work. */
-int mp6_ao_foliage_uses_msaa_seed(void)
+unsigned mp6_coverage_depth_samples(void)
 {
     return 0;
 }
@@ -561,6 +434,17 @@ void GX2SetPolygonOffset(f32 frontOffset, f32 frontScale,
     (void)backOffset;
     (void)backScale;
     (void)clamp;
+}
+
+/* No renderer: the MP6_GPU_DRAW_TIMES draw tags are never written. */
+int GX2DrawTagsEnabled(void)
+{
+    return 0;
+}
+
+void GX2SetDrawTag(unsigned int tag)
+{
+    (void)tag;
 }
 
 int mp6_unlocked_fps_enabled(void)
@@ -578,17 +462,9 @@ void VIInit(void)
     MP6_LOG_ONCE("VI", "VIInit");
 }
 
-/* C13 (review): real VI fires the registered pre/post retrace callbacks at
- * every retrace, and game/pad.c reads the controllers exclusively from its
- * post-retrace callback (PadReadVSync, pad.c:78). The weak
- * VISetPostRetraceCallback stub DISCARDED the registration, so headless
- * input was structurally dead -- MP6_AUTO_START_TICKS parsed, PADRead's
- * injection existed, and none of it ever ran, which capped the savestate
- * gate's oracle at the boot phase. Storing and invoking the callbacks makes
- * headless faithful to the VI contract the game actually programs against.
- * NOTE: this legitimately extends the headless boot log (pad.c's callback
- * path now runs), so the committed ua1 baseline was regenerated in the same
- * commit -- see docs/ua1/. */
+/* Store and fire the retrace callbacks like real VI: game/pad.c reads the pads
+ * only from its post-retrace callback, so headless input was dead without
+ * this. */
 static VIRetraceCallback g_hlPreRetraceCB;
 static VIRetraceCallback g_hlPostRetraceCB;
 
@@ -627,17 +503,6 @@ void VIWaitForRetrace(void)
     if (g_hlPostRetraceCB) {
         g_hlPostRetraceCB((u32)mp6_tick_count);
     }
-#ifdef MP6_LEAKHUNT_DEBUG
-    if (mp6_tick_count > 0 && mp6_tick_count % 300000 == 0) {
-        /* mp6_host_rss_bytes returns 0 on a failed sample, so this prints
-         * a plain 0.00 rather than propagating an error. */
-        fprintf(stderr, "[LEAKHUNT] tick=%ld rss=%.2fMB HEAP_HEAP=%d HEAP_SOUND=%d HEAP_MODEL=%d HEAP_DVD=%d\n",
-                mp6_tick_count, (double)mp6_host_rss_bytes() / (1024.0*1024.0),
-                HuMemUsedMallocSizeGet(HEAP_HEAP), HuMemUsedMallocSizeGet(HEAP_SOUND),
-                HuMemUsedMallocSizeGet(HEAP_MODEL), HuMemUsedMallocSizeGet(HEAP_DVD));
-        fflush(stderr);
-    }
-#endif
     mp6_tick_and_maybe_exit();
 }
 
@@ -653,24 +518,8 @@ u32 VIGetNextField(void)
     return (u32)(mp6_tick_count & 1);
 }
 
-/* -------------------------------------------------------------------
- * Fixed-native stand-ins for the widescreen accessors.
- *
- * --headless has no window, no SDL, and no widescreen setting at all
- * (mp6_widescreen_set_enabled() is only ever called from
- * src/main_native.c's non-headless branch) -- these four always
- * report "disabled, native size", so compat/decomp/src/game/init.c.patch's
- * ONE new call site (mp6_widescreen_apply_render_width(
- * mp6_widescreen_render_width())), which game/init.c calls
- * UNCONDITIONALLY in BOTH build modes, is a provable no-op here: 640
- * always equals RenderMode->fbWidth's own compiled-in 640
- * (GXNtsc480IntDf), so the decomp-side setter's early-return fires
- * immediately every time. This is the same dual-build-definition pattern
- * VIGetRetraceCount/VIGetNextField above already use. mp6_widescreen_
- * apply_render_width() itself has no headless-specific stand-in here --
- * it is defined exactly once, decomp-side, in game/init.c (shared by both
- * build modes), never in this file.
- * ------------------------------------------------------------------- */
+/* Headless widescreen accessors: always off and native size, so game/init.c's
+ * apply_render_width call is a no-op here. */
 void mp6_widescreen_set_enabled(int enabled)
 {
     (void)enabled; /* never called in this build; kept only so any future
@@ -713,54 +562,17 @@ GXFifoObj *GXInit(void *base, u32 size)
 }
 #endif /* MP6_HEADLESS_BUILD */
 
-/* -------------------------------------------------------------------
- * THPInit -- THP full-motion-video playback is out of scope for this
- * port: this game's THP videos are per-minigame intros under
- * movie/*.thp, never on the boot-to-menu path this port covers.
- * game/THPSimple.c's THPSimpleInit() calls this FIRST, unconditionally,
- * before touching DVD or parsing anything:
- * `if (THPInit() == FALSE) { return 0; }`. Returning FALSE here is a
- * complete, self-contained "no THP codec available" gate -- Initialized
- * (THPSimple.c's own static) never becomes 1, so THPSimpleOpen()'s own
- * very first check (`if (Initialized == 0) return 0;`) then makes EVERY
- * subsequent THPSimpleOpen/THPSimpleRead call fail immediately too, with
- * no DVD access and no big-endian THP-header parsing ever attempted.
- *
- * Traced directly (not guessed): src/REL/bootDll/boot.c's entire
- * BootExec/BootWarningExec/BootTitleExec state machine -- the whole
- * warning -> title -> DLL_fileseldll flow this port covers -- never
- * calls HuTHPSprCreate/HuTHP3DCreate (or anything else THP-named) at all,
- * so this gate is defense-in-depth for a code path this port doesn't
- * reach, not something the current flow exercises.
- *
- * Known residual risk for whoever reaches THP next: game/thpmain.c's
- * THPTestProc (real decomp code, a HuPrc process HuTHPSprCreate/
- * HuTHP3DCreate spawn) retries `while (THPSimpleOpen(...) == 0) { ...
- * HuPrcVSleep(); }` with NO give-up path at all -- THPInit()==FALSE makes
- * each individual retry cheap (no I/O), but the loop itself still spins
- * (and OSReports "THPSimpleOpen fail" every tick) forever if anything
- * ever calls those entry points while THP stays stubbed. Fixing that
- * would mean either patching thpmain.c's retry loop (a real, narrow,
- * justifiable decomp patch) or making THPInit()/THPSimpleOpen() succeed
- * against a fabricated zero-frame/zero-component THP header so the loop
- * exits via success on its first try -- deliberately not done here since
- * it's provably unreachable on this port's own boot-to-menu scope.
- * ------------------------------------------------------------------- */
+/* THPInit = FALSE: no THP codec in this build. THPSimpleInit then never
+ * initializes and every THPSimpleOpen fails without I/O. game/thpmain.c's
+ * THPTestProc retries forever if something opens a movie here. */
 BOOL THPInit(void)
 {
     MP6_LOG_ONCE("THP", "THPInit");
     return FALSE;
 }
 
-/* -------------------------------------------------------------------
- * AR/ARQ -- ARAM as a synchronous DMA: the callback fires immediately
- * (unblocking every `while (HuARDMACheck());`-style busy wait in
- * game/armem.c) rather than after a real async transfer. ARInit/ARQInit/
- * ARCheckInit/ARGetSize below are pure bookkeeping no-ops; the actual
- * byte transfer happens in ARQPostRequest (further below), which gives
- * ARAM a real backing buffer and memcpy's into/out of it synchronously
- * before firing the callback.
- * ------------------------------------------------------------------- */
+/* AR/ARQ: ARAM as a synchronous DMA into a host buffer; the callback fires at
+ * once. The init and size calls are bookkeeping only. */
 #define MP6_FAKE_ARAM_SIZE (16u * 1024u * 1024u)
 
 BOOL ARCheckInit(void)
@@ -802,24 +614,10 @@ static u8 *mp6_aram_buf(void)
     return g_fakeAram;
 }
 
-/* This buffer is the one piece of
- * genuinely load-bearing GAME data that lives on the C runtime heap rather
- * than in the arena, so the savestate has to capture it as its own region
- * kind and hand it back afterwards.
- *
- * Why the CONTENTS matter and not just the pointer: game/armem.c's residency
- * table (ARInfo/ARBase) is ordinary decomp .bss and IS restored, while these
- * 16 MB are not. HuAR_DVDtoARAM early-outs when HuARDirCheck reports a
- * directory already resident, so after a rewind the restored table claims
- * assets are cached that this process's buffer never received -- and the DMA
- * that would refill them never runs again. Restoring only the pointer would
- * convert a loud crash into silent asset corruption on exactly the
- * HuSprAnimRead path this file's comment below already documents.
- *
- * Forces the lazy allocation, so a capture taken before the game's first
- * ARAM traffic still records a correctly-sized (all-zero) region rather than
- * silently omitting it -- keeping the region set identical for every capture
- * point, which the restore path's size check relies on. */
+/* ARAM contents are game data on the C heap, so savestates capture them as
+ * their own region: game/armem.c's residency table is restored and would
+ * otherwise claim assets are cached that this buffer never received. Forces
+ * the allocation so every capture has the same regions. */
 void *mp6_aram_savestate_buffer(size_t *sizeOut)
 {
     u8 *buf = mp6_aram_buf();
@@ -836,13 +634,8 @@ void *mp6_aram_savestate_buffer(size_t *sizeOut)
  * Safe if ARAM was never touched: mp6_aram_buf() allocates on demand. */
 void mp6_aram_savestate_rehydrate(void *liveBuf)
 {
-    /* `liveBuf` is the buffer the restore's commit loop copied the captured
-     * ARAM bytes INTO -- latched before the loop began, because g_fakeAram
-     * itself lives in ordinary .bss and the loop overwrites it with the
-     * capturing process's pointer partway through. Adopting that exact
-     * buffer is the whole point: allocating a fresh one here would discard
-     * the restored contents and leave ARAM zeroed while game/armem.c's
-     * restored residency table still claimed every directory was cached. */
+    /* Adopt the buffer the restore copied into (latched before g_fakeAram itself
+         * was overwritten); a fresh one would lose the restored contents. */
     if (liveBuf != NULL) {
         g_fakeAram = (u8 *)liveBuf;
         return;
@@ -851,29 +644,13 @@ void mp6_aram_savestate_rehydrate(void *liveBuf)
     (void)mp6_aram_buf();   /* and let this process allocate its own */
 }
 
-/* Real hardware's ARAM is a second RAM bank reachable only via DMA
- * (ARQPostRequest/ARStartDMA) -- game/armem.c's HuAR_DVDtoARAM/
- * HuAR_ARAMtoMRAM route every window/font/icon/cursor ANM sprite (and
- * more) through a store-to-ARAM-then-load-back-from-ARAM round trip as a
- * caching optimization. A no-op stub here (fire the callback, touch zero
- * bytes) is not an option once real DVD data flows through this path: it
- * would silently discard every byte crossing it -- HuAR_ARAMtoMRAM's
- * destination buffer would come back as whatever was already sitting in
- * freshly-allocated heap memory, not real file content, corrupting
- * game/window.c's HuWinInit() font/icon/cursor ANM reads (this is not
- * theoretical: it manifested as a zig runtime pointer-overflow panic
- * inside HuSprAnimRead, traced back to a wildly wrong patNum that turned
- * out to be uninitialized memory, not a decode or endianness bug).
- *
- * Fixed by giving ARAM real backing storage (a lazily-allocated
- * MP6_FAKE_ARAM_SIZE-byte host buffer) and actually memcpy'ing between it
- * and real MRAM, dispatched on `type` exactly like real hardware's own DMA
- * engine would: AMEM_PTR (game/armem.h) is always a plain byte OFFSET into
- * ARAM starting at HU_AMEM_BASE (0x808000), never a real CPU-
- * dereferenceable address even on real hardware, so treating it as a
- * direct index into this buffer is the same shape of translation the real
- * DMA hardware performs (source/dest whichever side is "MRAM" is always a
- * real pointer; whichever side is "ARAM" is always ARAM-relative). */
+/* game/armem.c caches window/font/icon sprites by storing them in ARAM and
+ * loading them back, so a no-op DMA returned uninitialized memory (it crashed
+ * in HuSprAnimRead). The transfer is a real memcpy; AMEM_PTR is an offset into
+ * ARAM from HU_AMEM_BASE, as on hardware. */
+/* aurora/aurora.h (GXTexture.cpp); stubbed below in headless builds. */
+void aurora_texture_fingerprint_forget(const void *begin, const void *end);
+
 void ARQPostRequest(ARQRequest *request, u32 owner, u32 type, u32 priority, u32 source, u32 dest, u32 length, ARQCallback callback)
 {
     MP6_LOG_ONCE("AR", "ARQPostRequest");
@@ -892,6 +669,8 @@ void ARQPostRequest(ARQRequest *request, u32 owner, u32 type, u32 priority, u32 
         } else if (type == ARQ_TYPE_ARAM_TO_MRAM
                    && (uint64_t)source + (uint64_t)length <= (uint64_t)MP6_FAKE_ARAM_SIZE) {
             memcpy((void *)(uintptr_t)dest, aram + source, length);
+            aurora_texture_fingerprint_forget((void *)(uintptr_t)dest,
+                                              (const u8 *)(uintptr_t)dest + length);
             mp6_decode_ahead_copy((void *)(uintptr_t)dest, aram + source, length, 0);
         } else {
             fprintf(stderr,
@@ -903,43 +682,19 @@ void ARQPostRequest(ARQRequest *request, u32 owner, u32 type, u32 priority, u32 
     if (callback) callback((u32)(uintptr_t)request);
 }
 
-/* -------------------------------------------------------------------
- * OS-internal globals the headers declare `extern` unconditionally
- * (include/dolphin/os/OSThread.h, OSContext.h) -- on real hardware these
- * live at fixed low-memory addresses the SDK's own internals write; here
- * they just need SOME storage since nothing in this slice's call graph
- * reaches deep enough into thread/context internals to need them to be
- * meaningfully populated.
- * ------------------------------------------------------------------- */
+/* OS internals the headers declare extern; nothing here needs them populated. */
 OSThread *__OSCurrentThread;
 OSThreadQueue __OSActiveThreadQueue;
 volatile OSContext *__OSFPUContext;
 
-/* game/mic.c (`__OSFpscrEnableBits = __OSFpscrEnableBits & 0xffffffef;`)
- * reads/writes this directly with no header declaration anywhere in the
- * tree at all (implicitly declared, tolerated by -Wno-error=implicit-
- * function-declaration... except this one's a plain global, not a call,
- * so it just needs storage to exist for the linker). Real hardware: an
- * FPU status/control-register shadow the OS's own internals maintain. */
+/* game/mic.c touches this FPSCR shadow with no declaration anywhere. */
 u32 __OSFpscrEnableBits;
 
-/* -------------------------------------------------------------------
- * game/mic.c also calls 2 things with NO declaration ANYWHERE in the
- * decomp tree (not even an unguarded one -- genuinely missing headers):
- *   - __frsqrte: the PPC "reciprocal square root ESTIMATE" instruction,
- *     called directly (not via a header macro) from a HAND-INLINED
- *     Newton-Raphson sqrtf in src/REL/fileseldll/filename.c (its own
- *     comment explains it's written this way to match the original
- *     binary's float-constant pooling -- decomp-fidelity, not a bug).
- *     A real reciprocal sqrt makes the following Newton-Raphson
- *     refinement steps redundant-but-harmless rather than needing PPC
- *     hardware; only the ESTIMATE quality would differ from real
- *     hardware, and that level of float-precision fidelity does not
- *     matter here.
- *   - gsapi_EngineGetParam: a 3rd-party voice-recognition/speech engine
- *     call, not part of the Dolphin SDK at all. src/mic/mic_engine.c
- *     implements it with the rest of the gsapi_* engine.
- * ------------------------------------------------------------------- */
+/* Functions called with no declaration in the decomp:
+ *   __frsqrte: the PPC reciprocal square root estimate, used by a hand-inlined
+ *     Newton-Raphson sqrtf in fileseldll/filename.c; an exact value only
+ *     makes the refinement redundant.
+ *   gsapi_EngineGetParam: the speech engine, in src/mic/mic_engine.c. */
 double __frsqrte(double x)
 {
     MP6_LOG_ONCE("CACHE", "__frsqrte");
@@ -957,15 +712,7 @@ double __fabs(double x)
     return fabs(x);
 }
 
-/* src/game/mapspace.c explicitly `#undef HuSetVecF` right after its own
- * includes (line 7) -- humath.h's HuSetVecF is a multi-statement,
- * no-braces macro (classic "if (x) HuSetVecF(...);" footgun if the
- * caller ever omits braces), so this file opts out and calls it as a
- * plain (implicitly declared, tolerated by -Wno-error=implicit-function-
- * declaration) function instead. Matches the macro's own semantics
- * exactly, just as a real callable function instead of inline text
- * substitution; HuVecF is `typedef Vec HuVecF` (humath.h), so Vec* here
- * is the identical type without needing humath.h's own include chain. */
+/* game/mapspace.c #undefs the HuSetVecF macro and calls it as a function. */
 void HuSetVecF(Vec *vec, float x, float y, float z)
 {
     vec->x = x;
@@ -973,51 +720,12 @@ void HuSetVecF(Vec *vec, float x, float y, float z)
     vec->z = z;
 }
 
-/* -------------------------------------------------------------------
- * zlib -- src/game/decode.c's HuDecodeZlib calls real zlib inflate() to
- * decompress HU_DECODE_TYPE_ZLIB asset data. A faked no-op inflate() is
- * not an option once real disc data flows through this path: game/window.c's
- * HuWinInit() font-sprite read (data/win.bin, real disc data) would come
- * back as uninitialized memory instead of decompressed content.
- *
- * NOT hand-written here -- tools/build.py links the real zlib-ng build
- * Aurora's own CMake already fetches+builds
- * (external_refs/repos/aurora/build/_deps/zlib-build/libzlib.dll.a +
- * libzlib1.dll) into BOTH build modes: zlib-ng is plain C with zero
- * Aurora/C++ entanglement of its own, so reusing this already-built
- * artifact for --headless too avoids hand-rolling zlib-ng's own
- * SIMD/CPU-dispatch build machinery from source just for this port.
- * Confirmed ABI-compatible with decomp's OWN include/zlib.h (the header
- * game/decode.c actually compiles against): z_stream's 15 fields match
- * byte-for-byte in type/order between the two headers, and zlib-ng's
- * "zlib-compat" build mode exists specifically to guarantee this. Real
- * inflateInit_/inflate/inflateEnd now simply resolve to that library
- * (nothing here defines them, so there's nothing to conflict with it).
- * ------------------------------------------------------------------- */
+/* zlib comes from the zlib-ng build Aurora already fetches (compat mode,
+ * z_stream matches the decomp's zlib.h), linked into both builds. */
 
-/* -------------------------------------------------------------------
- * GXRenderModeObj data objects -- NOT SDK function calls (excluded from
- * sdk_surface.json's whitelist on purpose, see its methodology notes),
- * but game/init.c and REL/bootDll/boot.c take their address directly
- * (&GXNtsc480IntDf, &GXNtsc480Prog, ...), so real storage has to live
- * somewhere. All 30 are declared in one header (dolphin/gx/GXFrameBuffer.h)
- * so they're all defined here for completeness; only a handful are
- * actually referenced by this slice. Plausible standard-definition values
- * (640x480) for the ones this slice reads fields of; zeroed for the rest.
- *
- * Aurora's OWN lib/dolphin/gx/GXFrameBuffer.cpp provides REAL storage
- * (with real field values, not just plausible placeholders) for exactly
- * 3 of these 30 -- GXNtsc480IntDf, GXPal528IntDf, GXMpal480IntDf (verified
- * via grep: these are the only 3 with a real `= {...}` initializer over
- * there; every other one of the 30 is `extern`-only in Aurora's header,
- * matching decomp's, with no storage behind it at all). Those 3 are
- * `#ifdef MP6_HEADLESS_BUILD`-guarded below so Aurora's real definitions
- * win in the default build (confirmed empirically: this is a genuine
- * "duplicate symbol" link error otherwise, not something -fcommon's
- * tentative-definition merging papers over -- unlike the OTHER 26, which
- * link fine either way since nothing else ever defines them). The
- * remaining 27 stay unconditional, needed as real (if placeholder)
- * storage in BOTH build modes since Aurora allocates none of them. */
+/* GXRenderModeObj objects the game takes the address of. Plausible 640x480
+ * values for those it reads, zero for the rest. Aurora defines three of them
+ * (NTSC/PAL/MPAL 480/528 interlaced), so those are headless-only here. */
 #define MP6_STD_MODE_INIT { 0, 640, 480, 480, 0, 0, 640, 480, 0, 0, 0, {{0}}, {0} }
 
 GXRenderModeObj GXNtsc240Ds;
@@ -1057,59 +765,11 @@ GXRenderModeObj GXEurgb60Hz480IntDf;
 GXRenderModeObj GXEurgb60Hz480Int;
 GXRenderModeObj GXEurgb60Hz480IntAa;
 
-/* -------------------------------------------------------------------
- * The save-data/CARD gate, hand-written for a REAL result instead of the
- * auto-generated `return 0` (see tools/gen_shims.py's MANUAL_SYMBOLS
- * entry for these 4 names).
- *
- * The auto-generated stub claimed CARD_RESULT_READY (0) unconditionally,
- * for EVERY channel, with none of the OUT parameters (memSize/sectorSize/
- * CARDStat*) ever written -- i.e. "a memory card is present and was
- * successfully probed/mounted", a claim this port cannot honor (there is
- * no real memory-card image backing any of this). Traced the real
- * consequence end to end, not guessed:
- *   game/card.c's HuCardSlotCheck/HuCardMount/HuCardSectorSizeGet declare
- *   their local `s32 sectorSize;`/`u32 sectorSize;` UNINITIALIZED and pass
- *   `&sectorSize` straight to CARDProbeEx/CARDGetSectorSize, trusting a
- *   real CARD_RESULT_READY to mean it was actually filled in -- with the
- *   old stub, it never was, so HuCardSectorSizeGet returns whatever
- *   garbage happened to be on the stack.
- *   REL/fileseldll/saveload.c's FileCardMount takes that garbage
- *   "sector size", compares it against the real GC constant (0x2000), and
- *   -- depending on the garbage's value on any given run -- unpredictably
- *   lands on `FileMessOut(8)`/`return -2` (a CARD_RESULT_WRONGDEVICE-
- *   shaped "this card can't be used with Mario Party 6" warning,
- *   confirmed directly: this exact message rendered correctly, in-game)
- *   instead of
- *   the plain, standard, extremely common "no memory card in this slot"
- *   message real hardware shows for a genuinely empty slot.
- *
- * Fixed by being honest instead: CARD_RESULT_NOCARD (-3) for both
- * CARDProbeEx and CARDCheck/CARDMount (in case some other, not-yet-
- * exercised call site invokes either directly rather than through
- * CARDProbeEx first), and 0 for CARDGetSectorSize's *size purely as
- * defense-in-depth (every real caller already returns before reading it,
- * on the negative result -- matching game/card.c's own `if (result < 0)
- * return result;` gate -- so this is never actually consumed, just cheap
- * insurance against a future caller that doesn't check first). This is
- * not a guess at "safe" values: CARD_RESULT_NOCARD is real hardware's own
- * well-tested, well-defined response to an empty slot, and every caller
- * in game/card.c already has correct, working handling for it (this
- * doesn't newly exercise unproven decomp code paths -- "no memory card"
- * is the single most common real-hardware scenario there is). No CARD*
- * function past this point (Open/Read/Write/Create/...) is reachable once
- * the mount gate honestly reports NOCARD, so this alone is the fix -- no
- * "no save data" behavior had to be invented, only reported truthfully.
- *
- * CARD-WIRING UPDATE (user request "setup a memory card on slot A"):
- * these four honest no-card gates are now HEADLESS-ONLY. The aurora build
- * links aurora's complete CARD backend instead (planning/
- * aurora_surface.json gained the CARD family, so shims_generated_aurora.c
- * no longer stubs any CARD symbol), configured by src/os/
- * card_native.c's mp6_CARDInit interposer (GCI-folder storage under
- * ./saves). Keeping these here unguarded would be a duplicate-strong-
- * symbol link error against aurora's real implementations.
- * ------------------------------------------------------------------- */
+/* Headless CARD: report CARD_RESULT_NOCARD, real hardware's answer for an
+ * empty slot. The old stub claimed READY without filling the out-parameters,
+ * so file select read a garbage sector size and showed "this card can't be
+ * used". The windowed build uses Aurora's CARD backend (src/os/card_native.c),
+ * so these are headless-only. */
 #ifdef MP6_HEADLESS_BUILD
 s32 CARDProbeEx(s32 chan, s32 *memSize, s32 *sectorSize)
 {
@@ -1150,20 +810,9 @@ s32 CARDGetSectorSize(s32 chan, u32 *size)
  * recognizer available, MICProbeEx still answers MIC_RESULT_NOCARD, which
  * every real call site treats as "no mic plugged in". */
 
-/* The ANDROID builds rename decomp's
- * PADControlMotor call sites to mp6_PADControlMotor (dolphin_compat.h,
- * #ifdef __ANDROID__ -- see the rationale there: motor commands must not
- * execute on HuPrc coroutine stacks because the Android path can reach a
- * JNI upcall). The windowed/aurora Android build implements it in
- * src/gx/aurora_bridge.c as a defer-to-VIWaitForRetrace queue; THIS
- * definition is the HEADLESS android build's null backend, emitting the
- * byte-identical MP6_LOG_ONCE line the generated plain-name shim
- * (shims_generated.c PADControlMotor) emits on Windows -- the Windows-vs-
- * Android 600-tick logdiff compares that exact
- * "[SDK] PAD.PADControlMotor(...)" line across platforms, so the name
- * string must stay "PADControlMotor",
- * not the renamed symbol. Guarded so Windows builds (no rename, generated
- * shim serves) preprocess this file byte-identically. */
+/* Android headless: the null backend for the renamed motor call. It logs the
+ * same "PAD.PADControlMotor" line Windows does, so cross-platform log diffs
+ * match. */
 #if defined(__ANDROID__) && defined(MP6_HEADLESS_BUILD)
 void mp6_PADControlMotor(s32 chan, u32 cmd)
 {
@@ -1174,12 +823,88 @@ void mp6_PADControlMotor(s32 chan, u32 cmd)
 #endif
 
 #ifdef MP6_HEADLESS_BUILD
-/* SDK calls first reached by the recently integrated native overlays
- * (m643DLL, m649Dll, m675Dll, s02Dll). tools/gen_shims.py cannot regenerate
- * shims_generated.c without the planning/sdk_surface.json inventory, which
- * is not part of this repository, so these follow its output format by
- * hand: the same weak, log-once no-ops the generator emits for every other
- * GX/MTX symbol (the windowed build links Aurora's real definitions). */
+/* Menus allocate these buffers for CPU-written previews even without a GPU.
+ * Use the GX tile dimensions and the same mip-level count as the SDK. */
+u32 GXGetTexBufferSize(u16 width, u16 height, u32 format, GXBool mipmap, u8 maxLod)
+{
+    u32 tileWidth;
+    u32 tileHeight;
+    u32 tileBytes = format == GX_TF_RGBA8 || format == GX_TF_Z24X8 ? 64 : 32;
+    u32 bufferSize = 0;
+    u32 levels = mipmap ? maxLod : 1;
+
+    MP6_LOG_ONCE("GX", "GXGetTexBufferSize");
+    switch (format) {
+        case GX_TF_I4:
+        case GX_TF_C4:
+        case GX_TF_CMPR:
+        case GX_CTF_R4:
+        case GX_CTF_Z4:
+            tileWidth = 8;
+            tileHeight = 8;
+            break;
+        case GX_TF_I8:
+        case GX_TF_IA4:
+        case GX_TF_C8:
+        case GX_TF_Z8:
+        case GX_CTF_RA4:
+        case GX_CTF_A8:
+        case GX_CTF_R8:
+        case GX_CTF_G8:
+        case GX_CTF_B8:
+        case GX_CTF_Z8M:
+        case GX_CTF_Z8L:
+            tileWidth = 8;
+            tileHeight = 4;
+            break;
+        case GX_TF_IA8:
+        case GX_TF_RGB565:
+        case GX_TF_RGB5A3:
+        case GX_TF_RGBA8:
+        case GX_TF_C14X2:
+        case GX_TF_Z16:
+        case GX_TF_Z24X8:
+        case GX_CTF_RA8:
+        case GX_CTF_RG8:
+        case GX_CTF_GB8:
+        case GX_CTF_Z16L:
+            tileWidth = 4;
+            tileHeight = 4;
+            break;
+        default:
+            tileWidth = 1;
+            tileHeight = 1;
+            break;
+    }
+
+    for (u32 level = 0; level < levels; ++level) {
+        u32 tilesX = (width + tileWidth - 1) / tileWidth;
+        u32 tilesY = (height + tileHeight - 1) / tileHeight;
+        bufferSize += tileBytes * tilesX * tilesY;
+        if (width == 1 && height == 1) {
+            break;
+        }
+        width = width > 1 ? width / 2 : 1;
+        height = height > 1 ? height / 2 : 1;
+    }
+    return bufferSize;
+}
+
+/* SDK calls reached by recovered overlays. These follow the generated
+ * shims' weak log-once convention. */
+__attribute__((weak)) void GXDrawSphere(u8 numMajor, u8 numMinor)
+{
+    (void)numMajor;
+    (void)numMinor;
+    MP6_LOG_ONCE("GX", "GXDrawSphere");
+}
+
+__attribute__((weak)) void GXDrawCylinder(u8 numEdges)
+{
+    (void)numEdges;
+    MP6_LOG_ONCE("GX", "GXDrawCylinder");
+}
+
 __attribute__((weak)) void GXSetVtxDescv(const GXVtxDescList* list)
 {
     MP6_LOG_ONCE("GX", "GXSetVtxDescv");
@@ -1200,13 +925,15 @@ __attribute__((weak)) void GXColor1u16(u16 clr)
     MP6_LOG_ONCE("GX", "GXColor1u16");
 }
 
-__attribute__((weak)) void PSMTXMultVecArraySR(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count)
-{
-    MP6_LOG_ONCE("MTX", "PSMTXMultVecArraySR");
-}
-
-__attribute__((weak)) void PSMTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT)
-{
-    MP6_LOG_ONCE("MTX", "PSMTXTransApply");
-}
 #endif /* MP6_HEADLESS_BUILD */
+
+/* game/sreset.c's soft reset ends here. A hot reset reboots the console into
+ * the game; the port reboots it from the power-on image at this retrace's
+ * frame boundary (src/os/savestate.c), which runs before the main loop looks
+ * at the reset flags again. forceMenu asks for the console's system menu. */
+void OSResetSystem(int reset, u32 resetCode, BOOL forceMenu)
+{
+    (void)reset;
+    (void)resetCode;
+    mp6_savestate_request_reset(forceMenu ? 1 : 0);
+}

@@ -1,0 +1,67 @@
+--- a/src/REL/w03Dll/board.c
++++ b/src/REL/w03Dll/board.c
+@@ -107,0 +108,6 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include "mp6_mods.h" /* [MP6] Quick Party mod */
++#include "mp6_board.h"
++#include "game/hsfex.h"
++int fn_1_12A14(s32 cueIndex);
+@@ -601 +607,2 @@
+-    lbl_1_bss_0 = 0;
++    if (lbl_1_bss_0) omDelObjEx(mbObjMan, lbl_1_bss_0);
++    lbl_1_bss_0 = NULL;
+@@ -647,0 +655,3 @@
++    }
++    if (lbl_1_bss_4D4.finalModels[5] != -1) {
++        mbObjKill((s16)lbl_1_bss_4D4.finalModels[5]);
+@@ -878 +888 @@
+-        mbWinTopInsertMesSet((u32)priceText, 0);
++        mp6_board_window_top_insert_text(priceText, 0);
+@@ -1860 +1870 @@
+-        mbWinTopInsertMesSet((u32)rewardText, 0);
++        mp6_board_window_top_insert_text(rewardText, 0);
+@@ -1882,0 +1893,3 @@
++            /* [MP6] Quick Party: from hiding the star to the reveal, the
++             * player has to follow it, so keep normal speed. */
++            mp6_quick_play_event_watch("shell game");
+@@ -3506,0 +3520,16 @@
++    /* A bad route must leave the players and camera untouched. */
++    if (entranceSpace == MASU_NULL) {
++        return;
++    }
++    spaceAttributes = mbMasuMAttrGet(entranceSpace);
++    if (spaceAttributes & 0x8) {
++        route = 0;
++    } else if (spaceAttributes & 0x20) {
++        route = 1;
++    } else {
++        return;
++    }
++    exitSpace = mbMasuFind_MAttrIdGet(MASU_NULL, 64);
++    if (exitSpace == MASU_NULL) {
++        return;
++    }
+@@ -3508 +3536,0 @@
+-    exitSpace = mbMasuFind_MAttrIdGet(-1, 64);
+@@ -3545,6 +3572,0 @@
+-    spaceAttributes = mbMasuMAttrGet(entranceSpace);
+-    if (spaceAttributes & 0x8) {
+-        route = 0;
+-    } else if (spaceAttributes & 0x20) {
+-        route = 1;
+-    }
+@@ -4471 +4493 @@
+-        mbWinTopInsertMesSet((u32)priceText, 0);
++        mp6_board_window_top_insert_text(priceText, 0);
+@@ -4517 +4539 @@
+-                mbWinTopInsertMesSet((u32)priceText, 0);
++                mp6_board_window_top_insert_text(priceText, 0);
+@@ -4684,2 +4706,2 @@
+-                mbWinTopInsertMesSet((u32)quantityText, 0);
+-                mbWinTopInsertMesSet((u32)priceText, 1);
++                mp6_board_window_top_insert_text(quantityText, 0);
++                mp6_board_window_top_insert_text(priceText, 1);
+@@ -5061,0 +5084,2 @@
++
++

@@ -1,0 +1,7 @@
+--- a/include/REL/m611DLL/motion_object.h
++++ b/include/REL/m611DLL/motion_object.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS
+@@ -33 +34 @@
+-extern ListRoot<MotionObject> lbl_1_bss_78;
++extern ListRoot<MotionObject> &lbl_1_bss_78;

@@ -46,8 +46,8 @@ class M675NativeAbi(unittest.TestCase):
             }
             subject = '\n'.join(function_definition_body(sources[owner], name)
                                 for owner, names in functions.items() for name in names)
-            bridge = (ROOT / 'src/gx/aurora_bridge.c').read_text(encoding='utf-8')
-            subject += '\n' + function_definition_body(bridge, 'PSMTXMultVecArraySR')
+            aliases = (ROOT / 'src/os/sdk_math_aliases.inc').read_text(encoding='utf-8')
+            subject += '\n' + function_definition_body(aliases, 'PSMTXMultVecArraySR')
             (directory / 'm675_subject.inc').write_text(subject, encoding='utf-8')
             executable = directory / 'm675.exe'
             result = subprocess.run([build.ZIG, 'cc', '-I', str(patched / 'include'),

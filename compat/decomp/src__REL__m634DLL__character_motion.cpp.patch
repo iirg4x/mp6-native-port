@@ -1,0 +1,8 @@
+--- a/src/REL/m634DLL/character_motion.cpp
++++ b/src/REL/m634DLL/character_motion.cpp
+@@ -12,0 +13,3 @@
++/* Native: file scope so the overlay's reset list clears it each visit,
++ * as the retail counter was cleared on its first use per visit. */
++static unsigned long sequenceCount;
+@@ -42 +44,0 @@
+-    static unsigned long sequenceCount = 0;

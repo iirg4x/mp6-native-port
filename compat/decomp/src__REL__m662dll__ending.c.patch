@@ -1,0 +1,8 @@
+--- a/src/REL/m662dll/ending.c
++++ b/src/REL/m662dll/ending.c
+@@ -24,3 +24,2 @@
+-#include "REL/m662dll/game.h"
+-
+-s32 fn_1_A7A4(void);
++#include "mp6_m662_native.h"
++

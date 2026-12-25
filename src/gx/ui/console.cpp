@@ -23,7 +23,6 @@
  * branch would silently uncarve the TU). See mp6_host_section.h. */
 #include "mp6_host_section.h"
 
-
 namespace mp6::ui {
 namespace {
 
@@ -165,21 +164,11 @@ void build_stat_records(Rml::Element *parent, const char *records) noexcept
                 if (const char *cls = row_class(f[0].empty() ? '.' : f[0][0])) {
                     row->SetClass(cls, true);
                 }
-                /* The reference's red proportional bar: an absolutely
-                 * positioned strip behind the row, width = this row's share of
-                 * the hottest one. Inline because it is per-row data, not
-                 * style.
-                 *
-                 * The bar is why <prow> is a plain block and the cells live in
-                 * a nested <pcells> flex box rather than in the row directly.
-                 * RmlUi's FlexFormattingContext hands an absolutely positioned
-                 * child of a flex container to LayoutDetails::GetContainingBlock
-                 * (FlexFormattingContext.cpp:258), which resolves PAST the flex
-                 * container -- so a bar parented to a flex row had the stat
-                 * PANE as its containing block and every row's bar collapsed
-                 * into one smudge in the pane's top-left corner. A block row is
-                 * its own absolute containing block, so `width: N%` means "N%
-                 * of this row". */
+                /* Red proportional bar: an absolutely positioned strip behind the row,
+                                 * width = this row's share of the hottest. <prow> is a plain block with
+                                 * the cells in a nested <pcells> flex box because RmlUi gives an
+                                 * absolute child of a flex container the container's parent as its
+                                 * containing block, which collapsed every bar into the pane corner. */
                 const int bar = std::atoi(f[1].c_str());
                 if (bar > 0) {
                     append(row, "pbar")->SetProperty("width", std::to_string(bar) + "%");
@@ -230,32 +219,16 @@ Console::Console()
         });
     }
 
-    /* ONE CAPTURE-PHASE KEY HANDLER FOR THE WHOLE BAR.
-     *
-     * The capture phase is not a stylistic choice, it is the only phase that
-     * works here, and the reason is the same one that forced it for the toggle
-     * key: aurora's window.cpp process_event() hands every SDL event to
-     * rmlui::handle_event() BEFORE appending it to the array the game walks
-     * later, and RmlUi dispatches Keydown to the focused input's own
-     * WidgetTextInput capture-phase listener -- which is where the character
-     * is actually inserted and where Tab/Up/Down are actually consumed. A
-     * bubble-phase listener runs after all of that. Rml::EventDispatcher walks
-     * listeners sorted by DOM distance, so a capture-phase listener on the
-     * DOCUMENT runs before the widget's own, and StopPropagation() breaks the
-     * walk at the next DOM level.
-     *
-     * So every key the bar owns -- Tab and the arrows for the completion
-     * popup, Enter, Escape, PgUp/PgDn -- is decided here, in one place, before
-     * the text field sees any of it.
-     *
-     * mSwallowNextText is the second half of the toggle-key fix: closing the
-     * bar with ` left a backtick sitting in the field, because the
-     * SDL_EVENT_TEXT_INPUT that follows the keydown is a separate event. One
-     * keydown arms the swallow, one textinput spends it, any other key disarms
-     * it. The `!is_open()` clause is the mirror case: while the C core says
-     * the bar is closed, no text may enter the field at all -- a hidden
-     * document whose input still holds RmlUi focus would otherwise quietly
-     * accumulate whatever the player typed at the game. */
+    /* One capture-phase key handler for the whole bar. Aurora hands SDL events to
+         * RmlUi first, and the focused input inserts characters and eats Tab/arrows
+         * in its own capture listener, so only a capture listener on the document
+         * runs before it. Every key the bar owns (Tab, arrows, Enter, Escape,
+         * PgUp/PgDn) is decided here.
+         *
+         * mSwallowNextText: closing with ` would leave a backtick, because the text
+         * event follows the keydown separately; the keydown arms a swallow that the
+         * next text event spends. While the bar is closed no text may enter the
+         * field, or a hidden focused input would collect game typing. */
     listen(mDocument, Rml::EventId::Keydown, [this](Rml::Event &event) {
         const auto key = event_key(event);
         // Only the printable toggle key has a following text event. F9,
@@ -364,7 +337,7 @@ void Console::refresh_completions(bool force)
         mAcMatch[i] = (raw[i] != nullptr) ? Rml::String(raw[i]) : Rml::String();
     }
 
-    // Keep every match reachable, including "board", the ninth stat entry.
+    // Keep every match reachable when the full stat list exceeds the popup.
     mPopup->SetInnerRML("");
     mPopup->SetScrollTop(0);
     for (int i = 0; i < mAcShown; ++i) {
@@ -617,7 +590,7 @@ void Console::show()
     Document::show();
     /* RmlUi lays the input out during render; focusing it a frame later is what
      * gives the mobile keyboard a valid caret rectangle to place itself
-     * against -- the same two-frame wait BaseStringButton uses. */
+     * against. */
     mPendingFocusFrames = 2;
 }
 

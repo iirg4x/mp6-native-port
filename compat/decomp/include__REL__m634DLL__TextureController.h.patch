@@ -1,0 +1,5 @@
+--- a/include/REL/m634DLL/TextureController.h
++++ b/include/REL/m634DLL/TextureController.h
+@@ -41 +41 @@
+-    unsigned char frameBuffer[640 * 480 * 2];
++    alignas(32) unsigned char frameBuffer[640 * 480 * 2];

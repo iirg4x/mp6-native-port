@@ -1,0 +1,7 @@
+--- a/include/REL/m611DLL/positioned_particle_effect.h
++++ b/include/REL/m611DLL/positioned_particle_effect.h
+@@ -12,0 +13 @@
++    MP6_REL_ALLOCATORS
+@@ -24 +25 @@
+-extern ListRoot<PositionedParticleEffect> lbl_1_bss_194;
++extern ListRoot<PositionedParticleEffect> &lbl_1_bss_194;

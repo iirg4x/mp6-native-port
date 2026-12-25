@@ -1,0 +1,20 @@
+--- a/src/REL/m677DLL/seer_terror_scene.cpp
++++ b/src/REL/m677DLL/seer_terror_scene.cpp
+@@ -63,0 +64,2 @@
++    delete RopeReleaseSequence::current();
++    delete ParticleAnimations::current();
+@@ -81 +83 @@
+-    static Vec position = {0.0f, 0.0f, cmToWorld(-385.0f)};
++    Vec position = {0.0f, 0.0f, cmToWorld(-385.0f)};
+@@ -88 +90 @@
+-    static Vec position = {0.0f, 0.0f, cmToWorld(667.0f)};
++    const Vec position = {0.0f, 0.0f, cmToWorld(667.0f)};
+@@ -102 +104 @@
+-    static RopeSpawnEntry entries[] = {
++    const RopeSpawnEntry entries[] = {
+@@ -112 +114 @@
+-        RopeSpawnEntry *entry = &entries[i];
++        const RopeSpawnEntry *entry = &entries[i];
+@@ -144 +146 @@
+-        std::vector<int> choices(34);
++        RelVector<int> choices(34);

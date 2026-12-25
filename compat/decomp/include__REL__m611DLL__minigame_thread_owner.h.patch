@@ -1,0 +1,4 @@
+--- a/include/REL/m611DLL/minigame_thread_owner.h
++++ b/include/REL/m611DLL/minigame_thread_owner.h
+@@ -9,0 +10 @@
++    MP6_REL_ALLOCATORS

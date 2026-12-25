@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <webgpu/webgpu_cpp.h>
+#include <aurora/draw_count.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_render.h>
 
@@ -193,9 +194,17 @@ void render(const wgpu::RenderPassEncoder& pass, const DrawData& drawData) noexc
     ImGui_ImplSDLRenderer3_RenderDrawData(data, renderer);
     SDL_RenderPresent(renderer);
   } else {
+#ifndef AURORA_PLAYER_BUILD
     pass.PushDebugGroup("Aurora: Dear Imgui");
+#ifndef AURORA_PROFILE_IMGUI_DRAWS
+    // A consumer-provided backend has no built-in draw instrumentation.
+    gfx::encodedDraws = gfx::DrawCountUnavailable;
+#endif
+#endif
     ImGui_ImplWGPU_RenderDrawData(data, pass.Get());
+#ifndef AURORA_PLAYER_BUILD
     pass.PopDebugGroup();
+#endif
   }
 }
 

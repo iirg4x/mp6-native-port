@@ -1,0 +1,10 @@
+--- a/include/REL/m673DLL/scene_resources.h
++++ b/include/REL/m673DLL/scene_resources.h
+@@ -15,2 +15,2 @@
+-    std::vector<ANIMDATA *> animations; // Loaded animations owned by the scene.
+-    std::vector<OwnedModel *> models; // Loaded models owned by the scene.
++    RelVector<ANIMDATA *> animations; // Loaded animations owned by the scene.
++    RelVector<OwnedModel *> models; // Loaded models owned by the scene.
+@@ -36 +36 @@
+-void fn_1_6898(std::vector<OwnedModel *> *models);
++void fn_1_6898(RelVector<OwnedModel *> *models);

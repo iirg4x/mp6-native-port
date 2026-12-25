@@ -1,0 +1,53 @@
+--- a/src/REL/m677DLL/rope.cpp
++++ b/src/REL/m677DLL/rope.cpp
+@@ -22 +22,4 @@
+-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/assert.h"
++#include <assert.h>
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++#include "mp6_rt_scene.h"
++#endif
+@@ -70 +73 @@
+-    std::vector<GameObject *> result;
++    RelVector<GameObject *> result;
+@@ -146,2 +149,2 @@
+-    RopePoint *first = points.begin() + 1;
+-    RopePoint *last = points.end() - (pinned ? 1 : 0);
++    RopePoint *first = points.data() + 1;
++    RopePoint *last = points.data() + points.size() - (pinned ? 1 : 0);
+@@ -182,2 +185,2 @@
+-        std::vector<RopePoint>::iterator point = rope->points.begin();
+-        std::vector<RopePoint>::iterator end = rope->points.end() - (rope->pinned ? 2 : 1);
++        RelVector<RopePoint>::iterator point = rope->points.begin();
++        RelVector<RopePoint>::iterator end = rope->points.end() - (rope->pinned ? 2 : 1);
+@@ -200,2 +203,2 @@
+-            std::vector<RopePoint>::reverse_iterator point = rope->points.rbegin();
+-            std::vector<RopePoint>::reverse_iterator end = rope->points.rend() - 2;
++            RelVector<RopePoint>::reverse_iterator point = rope->points.rbegin();
++            RelVector<RopePoint>::reverse_iterator end = rope->points.rend() - 2;
+@@ -258 +261 @@
+-        fn_1_1DD9C(rope->points.begin(), &difference);
++        fn_1_1DD9C(&rope->points.front(), &difference);
+@@ -333 +336 @@
+-extern "C" const GXColor ropeShadowColor = { 0, 0, 0, 0x66 };
++static const GXColor ropeShadowColor = { 0, 0, 0, 0x66 };
+@@ -480 +483 @@
+-    std::vector<Vec> centerLine(pointCount + 2);
++    RelVector<Vec> centerLine(pointCount + 2);
+@@ -495 +498 @@
+-    std::vector<Vec> ringPoints(pointCount * 7);
++    RelVector<Vec> ringPoints(pointCount * 7);
+@@ -498,0 +502,8 @@
++#if defined(_WIN32) && !defined(MP6_HEADLESS_BUILD)
++    /* Only the tinted ends hook runs in the shadow pass. Its ring points
++     * face the projector, while the visible tube faces the player. */
++    if (lbl_802C01B0) {
++        mp6_rt_scene_capture_shadow_grid(rope->ends, matrix, ringPoints.data(),
++                                         pointCount, 7, ropeShadowColor.a, "m677_rope");
++    }
++#endif
+@@ -513,2 +524,3 @@
+-    }
+-}
++        GXEnd();
++    }
++}

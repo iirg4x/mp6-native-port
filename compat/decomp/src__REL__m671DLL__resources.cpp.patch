@@ -1,0 +1,30 @@
+--- a/src/REL/m671DLL/resources.cpp
++++ b/src/REL/m671DLL/resources.cpp
+@@ -6,0 +7 @@
++#include "mp6_widescreen.h"
+@@ -66,0 +68,16 @@
++    /* Widescreen: the stepped ring around the pit is four corner stair blocks
++     * on a square deck that ends at x = +-845. A wide view sees past the
++     * deck's east and west edges, where the aisles between the blocks run
++     * out, and past the blocks' straight outer edges. Carry the deck on into
++     * the aisles (mirrored texture) and give each block its mirror image
++     * across its outer edge, so the terraces fall away again beyond the top
++     * landing instead of ending in the void. */
++    {
++        short stage = motionAnimation->id();
++        mp6_widescreen_mirror_mesh_at_bound(stage, "cube12", 0, 2, -1);
++        mp6_widescreen_mirror_mesh_at_bound(stage, "cube16", 0, 2, -1);
++        mp6_widescreen_mirror_mesh_at_bound(stage, "cube17", 0, 2, 1);
++        mp6_widescreen_mirror_mesh_at_bound(stage, "cube18", 0, 2, 1);
++        mp6_widescreen_extend_mirror_tiled_rim(stage, "obj4", 0, 845.0f, 1200.0f, 0.5f);
++        mp6_widescreen_extend_mirror_tiled_rim(stage, "obj10", 0, 845.0f, 1200.0f, 0.5f);
++    }
+@@ -172 +189 @@
+-void fn_1_773C(std::vector<OwnedModel *> *models)
++void fn_1_773C(RelVector<OwnedModel *> *models)
+@@ -174,2 +191,3 @@
+-    OwnedModel **first = models->begin();
+-    OwnedModel **last = models->end();
++    /* PC: raw pointers from data() (libc++ iterators are not pointers); an empty list gives first == last. */
++    OwnedModel **first = models->data();
++    OwnedModel **last = models->data() + models->size();

@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../include/mp6_build.h"
 
 enum {
     MP6_HSF_SEC_SCENE = 0, MP6_HSF_SEC_COLOR, MP6_HSF_SEC_MATERIAL,
@@ -53,7 +54,6 @@ typedef struct MP6HsfPreflightCtx_s {
     uint64_t workLimit;
     char *why;
     size_t whyCap;
-    uint32_t oobFaceCorners;   /* see MP6HsfValidated.oobFaceCorners */
 } MP6HsfPreflightCtx;
 
 static uint16_t mp6_hsf_v_u16(const uint8_t *p)
@@ -251,27 +251,17 @@ static int mp6_hsf_v_face_index(MP6HsfPreflightCtx *c, const uint8_t *p,
                                 int32_t stCount, int32_t colorCount,
                                 uint32_t owner, uint32_t corner)
 {
-    int32_t vertex = mp6_hsf_v_s16(p);
-    int32_t normal = mp6_hsf_v_s16(p + 2);
-    int32_t color = mp6_hsf_v_s16(p + 4);
-    int32_t st = mp6_hsf_v_s16(p + 6);
     /* A face corner existing at all requires a non-empty vertex AND normal
      * buffer -- there is nothing to clamp such a corner TO, so that stays a
      * hard reject. */
     if (vertexCount <= 0 || normalCount <= 0) {
         return mp6_hsf_v_fail(c, "face index outside mesh buffer", owner, corner);
     }
-    /* An out-of-range corner VALUE into a non-empty (extent-proved) buffer
-     * is only COUNTED: the loader clamps it into range, rendering the
-     * affected primitive degenerate -- the closest safe equivalent of the
-     * retail loader's silent overread.  Rejecting the whole model here
-     * erased the Boo shopkeeper (see MP6HsfValidated.oobFaceCorners). */
-    if (vertex < 0 || vertex >= vertexCount
-            || normal < 0 || normal >= normalCount
-            || color < -1 || color >= colorCount
-            || st < -1 || st >= stCount) {
-        c->oobFaceCorners++;
-    }
+    /* The loader clamps each value as it writes the runtime face. Avoid
+     * reading the same four indices here just for the authoring tally. */
+    (void)p;
+    (void)stCount;
+    (void)colorCount;
     return 1;
 }
 
@@ -1317,7 +1307,7 @@ static int mp6_hsf_preflight(const void *data, size_t capacity,
         validated->logicalSize = c.n;
         validated->stringOffset = c.sec[MP6_HSF_SEC_STRING].ofs;
         validated->stringSize = (uint32_t)c.sec[MP6_HSF_SEC_STRING].num;
-        validated->oobFaceCorners = c.oobFaceCorners;
+        validated->oobFaceCorners = 0; /* keep the decode-ahead result layout stable */
     }
     return 1;
 }

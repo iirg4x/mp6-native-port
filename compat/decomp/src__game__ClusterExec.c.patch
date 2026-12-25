@@ -1,0 +1,34 @@
+--- a/src/game/ClusterExec.c
++++ b/src/game/ClusterExec.c
+@@ -147,0 +148,7 @@
++                    /* Defensive fallback-tolerance (never crash on
++                     * malformed data): a well-formed cluster always
++                     * targets a real mesh object with a resolved part, but
++                     * a bad file could leave obj->mesh.vertex or
++                     * cluster->part NULL -- SetClusterMain (and the
++                     * Vertextop fetch just below) would fault. */
++                    if (obj->mesh.vertex == NULL || cluster->part == NULL) { continue; }
+@@ -197,2 +204,10 @@
+-                        cluster = &hsf->cluster[track->cluster];
+-                        cluster->index = GetClusterCurve(track, motionTime);
++                        /* Same reasoning as the hsfmotion.c.patch guard on
++                         * Hu3DMotionExec's own HSF_TRACK_CLUSTER case: a
++                         * cluster track whose name didn't resolve leaves
++                         * track->cluster == -1, and this path (unlike that
++                         * one) indexes hsf->cluster[...] with no gate of its
++                         * own -- a genuine out-of-bounds otherwise. */
++                        if (track->cluster >= 0 && track->cluster < hsf->clusterNum) {
++                            cluster = &hsf->cluster[track->cluster];
++                            cluster->index = GetClusterCurve(track, motionTime);
++                        }
+@@ -202,3 +217,7 @@
+-                        cluster = &hsf->cluster[weightTrack->cluster];
+-                        cluster->weight[weightTrack->clusterWeight] =
+-                            GetClusterCurve(weightTrack, motionTime);
++                        /* Same guard as HSF_TRACK_CLUSTER immediately
++                         * above. */
++                        if (weightTrack->cluster >= 0 && weightTrack->cluster < hsf->clusterNum
++                                && weightTrack->clusterWeight >= 0 && weightTrack->clusterWeight < 32) {
++                            cluster = &hsf->cluster[weightTrack->cluster];
++                            cluster->weight[weightTrack->clusterWeight] = GetClusterCurve(weightTrack, motionTime);
++                        }

@@ -6,13 +6,17 @@
 #include "game/disp.h"
 #include "game/init.h"
 #include "mp6_widescreen.h"
+#include "sdk_math_aliases.inc"
 
 HU3D_CAMERA Hu3DCamera[HU3D_CAM_MAX];
 u16 Hu3DCameraExistF;
+/* The shared camera TU also contains model fading, outside this harness. */
+HU3D_MODEL *Hu3DData;
+void fn_80022E38(Mtx mtx, float x, float y, float z) { __builtin_trap(); }
 GXRenderModeObj mode;
 GXRenderModeObj *RenderMode = &mode;
-float CZoomM[HU3D_CAM_MAX];
-Vec CenterM[HU3D_CAM_MAX], CRotM[HU3D_CAM_MAX];
+float lbl_80266BD8[HU3D_CAM_MAX];
+Vec lbl_80266B18[HU3D_CAM_MAX], lbl_80266A58[HU3D_CAM_MAX];
 OMOBJ *lbl_1_bss_2F8, *lbl_1_bss_2FC, *lbl_1_bss_300, *lbl_1_bss_304;
 OMOBJ *lbl_1_bss_5A0, *lbl_1_bss_5A8, *lbl_1_bss_59C, *lbl_1_bss_39C[128];
 HUPROCESS *lbl_1_bss_5A4;
@@ -76,19 +80,11 @@ void fn_1_29E4(u32 cameras, float x, float y, float width, float height);
 void fn_1_2A64(u32 cameras, float x, float y, float width, float height);
 void fn_1_512C(void *state);
 
-/* Engine boundaries are mocked; the work records, allocator sizes, update
- * functions and actual shared widescreen camera implementation are not. */
-void PSVECSubtract(const Vec *a, const Vec *b, Vec *out)
-{ *out = (Vec){a->x - b->x, a->y - b->y, a->z - b->z}; }
-void PSVECNormalize(const Vec *a, Vec *out)
-{
-    float length = sqrtf(a->x*a->x + a->y*a->y + a->z*a->z);
-    *out = (Vec){a->x/length, a->y/length, a->z/length};
-}
+/* Keep engine boundary fixtures separate from the linked CPU math and camera mapping. */
 static int fogLayers;
 void Hu3DFogSet(float start, float end, u8 r, u8 g, u8 b)
 { assert(start == 10 && end == 100 && r == 1 && g == 2 && b == 3); }
-void Hu3DLayerHookSet(s16 layer, HU3D_LAYER_HOOK callback)
+void fn_80025918(s16 layer, HU3D_LAYER_HOOK callback)
 { assert(layer == 2 && callback == fn_1_1A14); fogLayers++; }
 static int callbackCalls;
 static void owner_callback(OMOBJ *object)
@@ -100,10 +96,10 @@ s32 fn_1_3850(u32 cameras, Vec *position) { assert(position != NULL); return 90;
 void HuAudFXPanning(s32 handle, s16 pan) { assert(pan == 80); panCalls++; }
 s32 HuAudFXVolSet(s32 handle, s16 volume) { assert(volume == 90); volumeCalls++; return 0; }
 static int timerValue;
-s32 MgSeqTimerValueGet(void) { return timerValue; }
+s32 fn_80071B58(void) { return timerValue; }
 static int sequenceAdvances;
-u32 MgSeqModeNext(void) { sequenceAdvances++; return 0; }
-u16 MgSeqModeChangeOff(void) { return 0; }
+u32 fn_80071A9C(void) { sequenceAdvances++; return 0; }
+u16 fn_80071B08(void) { return 0; }
 static MGSCORE scoreSentinel;
 static int scorePositionCalls;
 void MgScoreBoxPosSet(HUSPR_GROUPID box, float x, float y)
@@ -114,13 +110,13 @@ void fn_1_211C(OMOBJ *object, u32 camera, s32 index) { __builtin_trap(); }
 static int shadowSetups;
 void fn_1_2590(s32 cameras, Vec *direction, Vec *target, float fov, float radius)
 { assert(cameras == 15 && radius == 500); shadowSetups++; }
-void Hu3DShadowColSet(u8 r, u8 g, u8 b) {}
+void fn_8002AAB4(u8 r, u8 g, u8 b) {}
 
 /* Real per-owner data is mutated/restored separately in test_native_minigames. */
 static int resetStage;
 void mp6_m649_main_reset(void) { assert(resetStage++ == 0); }
-void mp6_m649_effect_reset(void) { assert(resetStage++ == 1); }
-void mp6_m649_prop_reset(void) { assert(resetStage++ == 2); }
+void mp6_m649_effect_reset(void) { assert(resetStage++ == 2); }
+void mp6_m649_prop_reset(void) { assert(resetStage++ == 1); }
 void mp6_m649_score_reset(void) { assert(resetStage++ == 3); }
 
 #include "m649_subject.inc"
@@ -242,7 +238,7 @@ int main(void)
         lbl_1_bss_8 = 0;
         sequenceAdvances = 0;
         for (int tick = 0; tick <= 240; ++tick) {
-            fn_1_36C(MGSEQ_MODE_FADEIN, tick);
+            fn_1_36C(2, tick);
             fn_1_1EF4(&cameraObject);
             for (int i = 0; i < 4; ++i) {
                 M649CameraEntry *entry = &cameraWork.entries[i];
@@ -254,7 +250,7 @@ int main(void)
                 near(camera->viewportX, entry->viewportX * scale);
                 near(camera->viewportW, entry->viewportWidth * scale);
                 near(camera->aspect, 1.2f * scale);
-                near(CenterM[i].x, entry->view.center.x);
+                near(lbl_80266B18[i].x, entry->view.center.x);
                 if (tick == 240) {
                     near(entry->scissorWidth, 318); near(entry->scissorHeight, 238);
                     near(entry->scissorX, (i & 1) ? 322 : 0);

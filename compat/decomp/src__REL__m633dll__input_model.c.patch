@@ -1,0 +1,7 @@
+--- a/src/REL/m633dll/input_model.c
++++ b/src/REL/m633dll/input_model.c
+@@ -2,0 +3 @@
++#include "mp6_widescreen.h"
+@@ -177,0 +179,2 @@
++    /* Extend only the decorative floor's outside rim, never the arena. */
++    mp6_widescreen_extend_floor(*stageObject->mdlId, "633stageA", 170.0f, 0.0f, 0.0f);

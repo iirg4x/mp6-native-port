@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 
@@ -9,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from setup.lib import step_aurora  # noqa: E402
-from tools import apply_patches, build  # noqa: E402
+from tests.aurora_test_support import pinned_rmlui_source  # noqa: E402
+from tools import apply_patches  # noqa: E402
+from tools import aurora_deps
 
 
 PATCH = ROOT / "compat/aurora/deps/rmlui-update-diagnostics.patch"
@@ -25,10 +28,6 @@ BUCKETS = (
 )
 
 
-def _pinned_dependency_copy():
-    return Path(build.AURORA_ROOT) / "build-rmlui/_deps/rmlui-src" / RELATIVE
-
-
 class RmlUpdateDiagnosticsTests(unittest.TestCase):
     def test_patch_hunks_replay_exactly(self):
         sections = step_aurora.split_patch_sections(PATCH.read_text(encoding="utf-8"))
@@ -38,16 +37,39 @@ class RmlUpdateDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(hunk["old_count"], len(hunk["old_lines"]))
                 self.assertEqual(hunk["new_count"], len(hunk["new_lines"]))
 
-        baseline_path = _pinned_dependency_copy()
-        if not baseline_path.exists():
-            self.skipTest(f"pristine fetched RmlUi source is unavailable: {baseline_path}")
         if not CURRENT.exists():
             self.skipTest(f"generated RmlUi source is unavailable: {CURRENT}")
 
-        replayed = baseline_path.read_text(encoding="utf-8", errors="surrogateescape")
+        baseline = pinned_rmlui_source(RELATIVE)
+        replayed = baseline
         for section in sections:
             replayed = apply_patches.apply_unified_diff(replayed, section["body"], label=str(PATCH))
-        self.assertEqual(replayed, CURRENT.read_text(encoding="utf-8", errors="surrogateescape"))
+        cache = ROOT / "build/aurora-release/CMakeCache.txt"
+        player = cache.is_file() and "AURORA_PLAYER_BUILD:BOOL=ON" in cache.read_text(encoding="utf-8")
+        expected = baseline if player else replayed
+        self.assertEqual(expected.encode("utf-8", "surrogateescape"), CURRENT.read_bytes())
+
+    def test_player_removes_timing_patch_when_switching_build_types(self):
+        patch = PATCH.name
+        baseline = pinned_rmlui_source(RELATIVE)
+        with tempfile.TemporaryDirectory(prefix="player-rml-") as td:
+            root = Path(td)
+            target = root / RELATIVE
+            target.parent.mkdir(parents=True)
+            target.write_bytes(baseline.encode("utf-8", "surrogateescape"))
+            original = target.read_bytes()
+            for _ in range(2):
+                self.assertTrue(step_aurora._apply_patch(apply_patches, str(PATCH), [str(root)]))
+                self.assertIn(b'MP6_RML_UPDATE_TIMINGS', target.read_bytes())
+                aurora_deps._remove_update_timings(str(root), patch)
+                aurora_deps._remove_update_timings(str(root), patch)
+                self.assertEqual(target.read_bytes(), original)
+            self.assertTrue(step_aurora._apply_patch(apply_patches, str(PATCH), [str(root)]))
+            target.write_bytes(target.read_bytes().replace(b'REPORT_PERIOD = 600', b'REPORT_PERIOD = 599'))
+            changed = target.read_bytes()
+            with self.assertRaises(RuntimeError):
+                aurora_deps._remove_update_timings(str(root), patch)
+            self.assertEqual(target.read_bytes(), changed)
 
     def test_diagnostic_contract_is_opt_in_and_bucketed(self):
         source = CURRENT.read_text(encoding="utf-8", errors="surrogateescape")

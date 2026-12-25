@@ -26,7 +26,9 @@ class CompactUniforms(unittest.TestCase):
         upload = source[source.index('  if (info.compactMatrices) {',source.index('gfx::Range build_uniform')):source.index('  for (int i = 0; i < info.loadsTevReg.size();',source.index('gfx::Range build_uniform'))]
         # The production matrix appender, minus its retained-replay note.
         append_start = source.index('  const auto appendMtx = ', source.index('gfx::Range build_uniform'))
-        append = source[append_start:source.index('\n  };\n', append_start) + 5]
+        # Both appenders: position/normal matrices and texture matrices.
+        append_end = source.index('  const auto appendTexMtx = ', append_start)
+        append = source[append_start:source.index('\n  };\n', append_end) + 5]
         append = '\n'.join(line for line in append.split('\n') if 'fifo::' not in line)
         upload = append + upload
         post = source[source.index('  if (info.usesPTTexMtx.any()) {',source.index('gfx::Range build_uniform')):source.index('  if (info.usesFog) {',source.index('gfx::Range build_uniform'))]

@@ -1,0 +1,7 @@
+--- a/src/REL/m673DLL/animation_resources.cpp
++++ b/src/REL/m673DLL/animation_resources.cpp
+@@ -56 +56,3 @@
+-    std::for_each(animations.begin(), animations.end(), std::ptr_fun(HuSprAnimKill));
++    for (ANIMDATA *animation : animations) {
++        HuSprAnimKill(animation);
++    }

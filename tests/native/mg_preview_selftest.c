@@ -29,9 +29,9 @@ typedef struct {
 } MGDATA;
 
 #define HUSPR_NONE (-1)
-#define HU_MEMNUM_OVL 3
-#define HEAP_MODEL 4
-#define GX_TF_RGB565 5
+#define HU_MEMNUM_OVL 0x10000000
+#define HEAP_MODEL 2
+#define GX_TF_RGB565 4
 #define GX_VA_POS 0
 #define GX_VA_TEX0 1
 #define GX_DIRECT 2
@@ -188,9 +188,10 @@ static void Hu3DModelCameraSet(HU3D_MODELID model, s16 camera);
 static void Hu3DModelLayerSet(HU3D_MODELID model, s16 layer);
 static void Hu3DModelPosSetV(HU3D_MODELID model, const Point3d *position);
 static void Hu3DModelScaleSet(HU3D_MODELID model, f32 x, f32 y, f32 z);
-static void *HuDataSelHeapReadNum(int data, s16 overlay, s16 heap);
-static void *HuDataReadNumHeapShortForce(int data, s16 overlay, s16 heap);
+static void *HuDataSelHeapReadNum(int data, s32 overlay, s16 heap);
+static void *fn_80009B04(int data, s32 overlay, s16 heap);
 static ANIMDATA *HuSprAnimRead(void *data);
+#define HuSprAnimDataRead(fileNum) HuSprAnimRead(fn_80009B04(fileNum, 0x10000000, 2))
 static HUSPR_GROUPID HuSprGrpCreate(s16 member_count);
 static void HuSprGrpMemberSet(HUSPR_GROUPID group, s16 member, HUSPRID sprite);
 static void HuSprGrpDrawNoSet(HUSPR_GROUPID group, s32 draw_no);
@@ -201,14 +202,14 @@ static void HuTHPClose(void);
 static int HuTHPProcCheck(void);
 static void HuPrcVSleep(void);
 static int frandmod(int limit);
-static void *HuMemDirectMallocNum(s16 alignment, int size, s16 heap);
+static void *HuMemDirectMallocNum(s16 alignment, int size, s32 heap);
 static void HuMemDirectFree(void *pointer);
 static void HuSprAnimKill(ANIMDATA *animation);
 static int GXGetTexBufferSize(s16 width, s16 height, int format, s16 mipmap, s16 aa);
 static int HuTHPStartCheck(void);
 static void Hu3DFbCopyExec(s16 x, s16 y, s16 width, s16 height, int format,
                            s16 clear, void *destination);
-static void Hu3DTexLoad(void *texture, s16 width, s16 height, int format,
+static void fn_800360D8(void *texture, s16 width, s16 height, int format,
                         int wrap_s, int wrap_t, int mipmap, int map);
 static void HuSprTexLoad(ANIMDATA *animation, s16 bmp_no, s16 map, int wrap_s,
                          int wrap_t, int filter);
@@ -246,13 +247,13 @@ static void Hu3DModelScaleSet(HU3D_MODELID model, f32 x, f32 y, f32 z)
     (void)y;
     (void)z;
 }
-static void *HuDataSelHeapReadNum(int data, s16 overlay, s16 heap)
+static void *HuDataSelHeapReadNum(int data, s32 overlay, s16 heap)
 {
     (void)data;
     assert(overlay == HU_MEMNUM_OVL && heap == HEAP_MODEL);
     return &frame_animation;
 }
-static void *HuDataReadNumHeapShortForce(int data, s16 overlay, s16 heap)
+static void *fn_80009B04(int data, s32 overlay, s16 heap)
 {
     (void)data;
     assert(overlay == HU_MEMNUM_OVL && heap == HEAP_MODEL);
@@ -310,7 +311,7 @@ static int frandmod(int limit)
     ++random_calls;
     return random_result;
 }
-static void *HuMemDirectMallocNum(s16 alignment, int size, s16 heap)
+static void *HuMemDirectMallocNum(s16 alignment, int size, s32 heap)
 {
     assert(alignment == 0 && heap == HU_MEMNUM_OVL);
     if (size == (int)sizeof(framebuffer)) {
@@ -356,7 +357,7 @@ static void Hu3DFbCopyExec(s16 x, s16 y, s16 width, s16 height, int format,
     framebuffer_copy_clear = clear;
     framebuffer_copy_destination = destination;
 }
-static void Hu3DTexLoad(void *texture, s16 width, s16 height, int format,
+static void fn_800360D8(void *texture, s16 width, s16 height, int format,
                         int wrap_s, int wrap_t, int mipmap, int map)
 {
     assert(texture == framebuffer && width == 284 && height == 256 && format == 4);

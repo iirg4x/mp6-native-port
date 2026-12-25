@@ -1,0 +1,7 @@
+--- a/include/REL/framework/list_object.h
++++ b/include/REL/framework/list_object.h
+@@ -8,0 +9 @@
++    MP6_REL_ALLOCATORS
+@@ -19 +20 @@
+-extern ListRoot<RequestObject> requestObjects;
++extern ListRoot<RequestObject> &requestObjects;

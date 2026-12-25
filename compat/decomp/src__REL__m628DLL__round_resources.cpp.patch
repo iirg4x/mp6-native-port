@@ -1,0 +1,68 @@
+--- a/src/REL/m628DLL/round_resources.cpp
++++ b/src/REL/m628DLL/round_resources.cpp
+@@ -1,0 +2 @@
++#include "mp6_widescreen.h"
+@@ -63 +64 @@
+-void fn_1_116AC(std::vector<OwnedModel *> *models);
++void fn_1_116AC(RelVector<OwnedModel *> *models);
+@@ -83,0 +85,3 @@
++    // Continue the decorative floor outside the well for wider views.
++    // The playfield and collision map are separate assets.
++    mp6_widescreen_extend_floor(secondModelEntry->id(), "cube31", 492.7244f, 0.0f, 0.0f);
+@@ -94 +98 @@
+-    new LightSetup(&secondModelEntry->modelId);
++    new LightSetup(secondModelEntry->id());
+@@ -274,6 +277,0 @@
+-struct EventObject : GameObject
+-{
+-    virtual void dispatchFirst(int value);
+-    virtual void dispatchSecond(int value);
+-};
+-
+@@ -283,22 +281,11 @@
+-    std::vector<EventObject *> firstCollection;
+-    std::vector<EventObject *> secondCollection;
+-    s32 firstCount;
+-    s32 secondCount;
+-    EventObject *firstObject;
+-    EventObject *secondObject;
+-    s32 firstIndex;
+-    s32 secondIndex;
+-
+-    collectGameObjects(0x50, (std::vector<GameObject *> *)&firstCollection);
+-    collectGameObjects(0x60, (std::vector<GameObject *> *)&secondCollection);
+-    firstCount = firstCollection.size();
+-    secondCount = secondCollection.size();
+-    for (firstIndex = 0; firstIndex < firstCount; firstIndex++)
+-    {
+-        firstObject = firstCollection[firstIndex];
+-        firstObject->dispatchFirst(event->type);
+-    }
+-    for (secondIndex = 0; secondIndex < secondCount; secondIndex++)
+-    {
+-        secondObject = secondCollection[secondIndex];
+-        secondObject->dispatchSecond(event->type);
++    RelVector<GameObject *> modeObjects;
++    RelVector<GameObject *> renderObjects;
++    collectGameObjects(0x50, &modeObjects);
++    collectGameObjects(0x60, &renderObjects);
++    for (GameObject *object : modeObjects)
++    {
++        static_cast<ModeOwner *>(object)->handle(event->type);
++    }
++    for (GameObject *object : renderObjects)
++    {
++        static_cast<RenderEffect *>(object)->handle(event->type);
+@@ -309,7 +296,5 @@
+-void fn_1_116AC(std::vector<OwnedModel *> *models)
+-{
+-    OwnedModel **first = models->begin();
+-    OwnedModel **last = models->end();
+-    while (first != last)
+-    {
+-        delete *first++;
++void fn_1_116AC(RelVector<OwnedModel *> *models)
++{
++    for (OwnedModel *model : *models)
++    {
++        delete model;

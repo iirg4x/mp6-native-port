@@ -1,0 +1,105 @@
+--- a/src/REL/m620Dll/text_64A8.c
++++ b/src/REL/m620Dll/text_64A8.c
+@@ -2,0 +3,3 @@
++#include "mp6_widescreen.h"
++#include "mp6_rt_scene.h"
++#include <string.h>
+@@ -30,2 +32,2 @@
+-s32 fn_1_4408(s32 resource);
+-s32 fn_1_4510(s32 model, s32 resource);
++int fn_1_4408(int dataNum);
++int fn_1_4510(int model, int dataNum);
+@@ -84,2 +86,2 @@
+-    s32 secondaryRelation;
+-    s32 invoke;
++    OMOBJ *secondaryRelation;
++    void (*invoke)(s32 argument);
+@@ -157,4 +159,6 @@
+-    s32 ringActive;
+-    s32 ringBlendMode;
+-    f32 ringRadius;
+-    Vec *ringPosition;
++    struct {
++        s32 ringActive;
++        s32 ringBlendMode;
++        f32 ringRadius;
++        Vec *ringPosition;
++    };
+@@ -348,0 +353,15 @@
++#include "game/hu3d.h"
++/* The garden stage is the prop whose HSF carries the outer grass. */
++static int mp6_m620_is_garden(s16 model)
++{
++    HSF_DATA *hsf = Hu3DData[model].hsf;
++    s32 i;
++
++    for (i = 0; hsf != NULL && i < hsf->objectNum; i++) {
++        if (hsf->object[i].name != NULL && strcmp(hsf->object[i].name, "gro_out_a") == 0) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
+@@ -385,0 +405,3 @@
++        if (mp6_m620_is_garden(model)) {
++            mp6_widescreen_extend_garden(model);
++        }
+@@ -569 +591,2 @@
+-    u32 header[8];
++    u32 header[5];
++    void *headerPointers[3];
+@@ -578 +601 @@
+-extern u32 lbl_1_bss_338[16];
++extern u64 lbl_1_bss_338[10];
+@@ -580 +603 @@
+-    {1, 4, 2, 0, 11, 0, 0, 0}, {0.0f, 0.0f, 0.0f}, 580.0f, 580.0f, 1
++    {1, 4, 2, 0, 11}, {0, 0, 0}, {0.0f, 0.0f, 0.0f}, 580.0f, 580.0f, 1
+@@ -582 +605 @@
+-extern s32 fn_1_FFCC(void *value);
++extern int fn_1_FFCC(void *value);
+@@ -591 +614 @@
+-    memset(destination, 0, 64);
++    memset(destination, 0, sizeof(lbl_1_bss_338));
+@@ -682 +705 @@
+-extern s32 fn_1_E570(s32, s32, f32, s32, s32, s32);
++extern s32 fn_1_E570(Point3d *pointB, Point3d *pointA, f32 trailLength, s32 sourceMode, s32 targetMode, s32 resourceId);
+@@ -703,2 +726,2 @@
+-    work->firstEffect = fn_1_E570((s32)&positionCopy,
+-                                  (s32)&work->appearance.destination,
++    work->firstEffect = fn_1_E570(&positionCopy,
++                                  &work->appearance.destination,
+@@ -709,2 +732,2 @@
+-    work->secondEffect = fn_1_E570((s32)&work->target,
+-                                   (s32)&positionCopy,
++    work->secondEffect = fn_1_E570(&work->target,
++                                   &positionCopy,
+@@ -737,2 +760,2 @@
+-extern void fn_1_E6D0(s32 effectIndex, Vec *position, Vec *adjustedPosition);
+-extern void fn_1_E8A8(s32 effectIndex, f32 blend);
++extern s32 fn_1_E6D0(s32 recordIndex, Vec *position, Vec *adjustedPosition);
++extern void fn_1_E8A8(s32 effectIndex);
+@@ -742 +765 @@
+-extern void fn_1_63A0(s32 playerIndex, Vec *position);
++extern void fn_1_63A0(s32 playerIndex, HuVecF *position);
+@@ -765 +788 @@
+-        fn_1_E8A8(work->secondEffect, 0.2f);
++        fn_1_E8A8(work->secondEffect);
+@@ -867,0 +892,3 @@
++        /* Phase 3 includes the whole descent. The sound plays well above
++         * the ground. Phase 4 starts when the cage actually lands. */
++        mp6_rt_scene_set_shadow_warning(otherObject->mdlId[0], object->mdlId[0], otherWork->phase < 4);
+@@ -920 +947 @@
+-extern M620PlayerLaunchSetup *fn_1_10118(s32 type, s32 playerIndex);
++extern void *fn_1_10118(u32 type, s32 id);
+@@ -1365 +1388 @@
+-extern s32 fn_1_FF54(void *value);
++extern int fn_1_FF54(void *value);
+@@ -1523 +1546 @@
+-extern f32 fn_1_4620(f32 start, f32 end, f32 factor);
++extern float fn_1_4620(float start, float end, float factor);
+@@ -1648 +1671 @@
+-extern float fn_1_47F0(Vec *first, M620A618Point *second);
++extern float fn_1_47F0(HuVecF *start, HuVecF *end);
+@@ -1775,0 +1799 @@
++s32 fn_1_FC0(void);

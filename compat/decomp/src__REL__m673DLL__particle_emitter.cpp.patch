@@ -1,0 +1,22 @@
+--- a/src/REL/m673DLL/particle_emitter.cpp
++++ b/src/REL/m673DLL/particle_emitter.cpp
+@@ -2,0 +3 @@
++#include "mp6_ambient_occlusion.h"
+@@ -77,0 +79 @@
++    mp6_ao_model_mark_world_effect(id());
+@@ -85 +87 @@
+-    EmitterParticle particle;
++    EmitterParticle particle{};
+@@ -232 +234 @@
+-                static_cast<const std::vector<EmitterParticle> &>(this->particles).at(index);
++                static_cast<const RelVector<EmitterParticle> &>(this->particles).at(index);
+@@ -252,0 +255 @@
++                GXEnd();
+@@ -267 +270 @@
+-    : ParticleGroup(animation, count, initialPosition), baseAngle(0.0f), oscillationAngle(0.0f),
++    : ParticleGroup(animation, count, initialPosition), offset{}, baseAngle(0.0f), oscillationAngle(0.0f),
+@@ -356 +359 @@
+-            static_cast<const std::vector<CollidingParticle *> &>(this->particles).at(index);
++            static_cast<const RelVector<CollidingParticle *> &>(this->particles).at(index);
+@@ -375,0 +379 @@
++            GXEnd();

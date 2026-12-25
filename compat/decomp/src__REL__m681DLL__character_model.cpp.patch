@@ -1,0 +1,5 @@
+--- a/src/REL/m681DLL/character_model.cpp
++++ b/src/REL/m681DLL/character_model.cpp
+@@ -32 +32 @@
+-extern const unsigned long lbl_1_rodata_438[2] = {
++extern const u32 lbl_1_rodata_438[2] = {

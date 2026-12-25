@@ -41,9 +41,10 @@ function makeFileList(prefix, { withBoot = true, gameId = "GP6E01" } = {}) {
         new FakeFile(`${prefix}sys/fst.bin`, textBytes("fake-fst-bytes")),
         new FakeFile(`${prefix}files/opening.bnr`, textBytes("banner")),
         new FakeFile(`${prefix}files/data/title.bin`, textBytes("title-data-longer-than-a-few-bytes")),
-        new FakeFile(`${prefix}files/dll/bootDll.rel`, textBytes("dll-not-wanted")),
+        new FakeFile(`${prefix}files/dll/bootDll.rel`, new Uint8Array(94772).fill(73)),
         new FakeFile(`${prefix}files/sound/MP6_SND.msm`, textBytes("snd")),
     ];
+    files.push(new FakeFile(prefix + "sys/main.dol", new Uint8Array(2416640).fill(37)));
     if (withBoot) files.push(new FakeFile(`${prefix}sys/boot.bin`, bootBinWithGameId(gameId)));
     return files;
 }
@@ -86,10 +87,10 @@ test("openFolderSource: wrong game ID in sys/boot.bin fails validation", async (
     assertEqual(result.error.includes("Not Mario Party 6"), true);
 });
 
-test("openFolderSource: missing sys/boot.bin is tolerated (not fatal)", async () => {
+test("openFolderSource: missing sys/boot.bin is rejected before packaging", async () => {
     const files = makeFileList("MyDump/", { withBoot: false });
     const result = await openFolderSource(files);
-    assertEqual(result.ok, true);
+    assertEqual(result.ok, false);
 });
 
 test("openFolderSource: empty file list fails cleanly", async () => {

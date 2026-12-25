@@ -1,0 +1,71 @@
+--- a/include/REL/m699Dll.h
++++ b/include/REL/m699Dll.h
+@@ -5,0 +6,68 @@
++#include <stddef.h>
++
++/* Camera object (lbl_1_bss_414): shadow settings, a callback and one entry per camera. */
++typedef struct M699CameraEntry {
++    s32 active, motion, model;
++    OM_CAMERA_VIEW view, previousView;
++    Vec position, up, target;
++    float fov, nearPlane, farPlane, aspect;
++    float viewportX, viewportY, viewportWidth, viewportHeight;
++    float scissorX, scissorY, scissorWidth, scissorHeight;
++    s32 motionState;
++    s32 motionTimer;
++    f32 motionProgress;
++    u32 reservedA4[2];
++    Vec motionTarget;
++} M699CameraEntry;
++
++typedef void (*M699CameraCallback)(OMOBJ *object, u32 camera, s32 index);
++
++typedef struct M699CameraWork {
++    u32 cameras;
++    float shadowRadius, shadowFov;
++    Vec shadowDirection;
++    GXColor shadowColor;
++    M699CameraCallback callback;
++    M699CameraEntry entries[16];
++    u32 reservedEnd[2];
++} M699CameraWork;
++
++/* Both the system owner and main's motion callback use these types. */
++typedef M699CameraEntry M699CameraMotionEntry;
++typedef M699CameraWork M699CameraMotionWork;
++
++_Static_assert(sizeof(M699CameraEntry) == 0xB8, "m699 camera entry stride");
++_Static_assert(offsetof(M699CameraEntry, view) == 0xC, "m699 camera view");
++_Static_assert(offsetof(M699CameraEntry, fov) == 0x68, "m699 camera fov");
++_Static_assert(offsetof(M699CameraEntry, motionState) == 0x98,
++    "m699 camera motion state");
++_Static_assert(offsetof(M699CameraEntry, motionTarget) == 0xAC,
++    "m699 camera motion target");
++_Static_assert(offsetof(M699CameraWork, entries) ==
++    offsetof(M699CameraWork, callback) + sizeof(M699CameraCallback),
++    "m699 camera entries follow native callback");
++_Static_assert(offsetof(M699CameraWork, entries) ==
++    (sizeof(void *) == 8 ? 0x28 : 0x20), "m699 camera header layout");
++_Static_assert(sizeof(M699CameraWork) ==
++    (sizeof(void *) == 8 ? 0xBB0 : 0xBA8), "m699 complete camera allocation");
++
++typedef struct CameraFitParams {
++    Vec direction;
++    Vec up;
++    float fov;
++    s32 width;
++    s32 height;
++    s32 marginX;
++    s32 marginY;
++} CameraFitParams;
++
++typedef struct CameraFitSphere {
++    Vec center;
++    float radius;
++} CameraFitSphere;
++
++_Static_assert(sizeof(CameraFitParams) == 0x2C, "m699 camera fit parameter size");
++_Static_assert(offsetof(CameraFitParams, fov) == 0x18, "m699 camera fit fov");
++_Static_assert(offsetof(CameraFitParams, width) == 0x1C, "m699 camera fit width");
++_Static_assert(sizeof(CameraFitSphere) == 0x10, "m699 camera sphere size");
++_Static_assert(offsetof(CameraFitSphere, radius) == 0xC, "m699 camera sphere radius");

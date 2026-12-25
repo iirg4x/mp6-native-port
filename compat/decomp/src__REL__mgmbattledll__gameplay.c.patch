@@ -1,0 +1,8 @@
+--- a/src/REL/mgmbattledll/gameplay.c
++++ b/src/REL/mgmbattledll/gameplay.c
+@@ -163 +163 @@
+-            memset(lbl_1_data_4F0, 0, 8);
++            memset(lbl_1_data_4F0, 0, sizeof(lbl_1_data_4F0));
+@@ -172 +172 @@
+-                        memset(lbl_1_data_4F0, 0, 8);
++                        memset(lbl_1_data_4F0, 0, sizeof(lbl_1_data_4F0));

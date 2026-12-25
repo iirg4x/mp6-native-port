@@ -1,47 +1,15 @@
-/* MP6 native port -- the arena-backed coroutine backend (the default on
- * every platform).
+/* Arena-backed coroutines, the default on every platform. Game code stores
+ * addresses of stack locals in u32 fields, so process stacks must be below
+ * 4 GB, which Win32 fibers can't guarantee. Every stack here comes from a fixed
+ * low reservation. Windows commits the stacks one slot at a time.
  *
- * WHY THIS EXISTS: the port's HuPrc process scheduler
- * (src/os/process_native.c) runs every game process on its own
- * stackful coroutine. A Win32 FIBER's stack is self-allocated by the OS
- * at an address this 64-bit build does NOT control -- possibly >=4 GB. A
- * process's locals live on that stack, and the game routinely takes the
- * address of a local and stores it in a u32 field (e.g. message-insert of
- * a stack-formatted string; the same u32<->pointer round-trip the whole
- * low-arena model rests on). A stack >=4 GB silently truncates that
- * pointer. This backend removes the risk by construction: every coroutine
- * stack comes from a fixed low-4-GB reservation (the same candidate-base
- * VirtualAlloc/mmap the game arena uses -- mp6_host_arena_reserve),
- * asserted <4 GB at reservation.
- *
- * HOW: minicoro (single-header, MIT; vendored verbatim as
- * src/host/minicoro.h, v0.2.0) with MCO_USE_ASM -- its assembly
- * context switch takes a CALLER-PROVIDED stack (fibers cannot;
- * CreateFiber always self-allocates), and correctly saves/restores the
- * win32 TIB stack fields (StackBase/StackLimit/DeallocationStack) on
- * every switch, so SEH and the crash handler's StackWalk64
- * (host_win32.c) see correct bounds even for a fault taken on a
- * coroutine stack. minicoro's allocator hook is what lets each
- * coroutine's mco_coro struct + stack land in our pool in one block.
- *
- * The SCHEDULER IS UNCHANGED by backend choice: process_native.c's
- * dispatch loop, yield status, slot-reuse table, and HUPROCESS
- * observables are identical -- this file only provides the three
- * mp6_coro_* context primitives (host.h). minicoro's mco_resume/mco_yield
- * "return to whoever resumed me" chain reproduces the fiber backend's
- * saved-dispatcher nesting discipline exactly; the whole scheduler runs
- * on the game's one main thread.
- *
- * Compiled into BOTH build modes (tools/build.py PLATFORM_SOURCES_COMMON).
- * This whole file is #ifndef MP6_CORO_FIBERS: a -DMP6_CORO_FIBERS build
- * compiles it to nothing and host_win32.c's fiber backend provides
- * mp6_coro_* instead (exactly one backend defines the symbols).
- * Deliberately free of windows.h: minicoro's ASM+custom-allocator path
- * pulls in no OS header, and the one OS call (the pool reservation) goes
- * through the host seam -- so this same file serves the Android backend,
- * with mp6_host_arena_reserve there backed by mmap over the same
- * candidate bases.
- */
+ * minicoro (vendored as minicoro.h, v0.2.0, MIT) with MCO_USE_ASM takes a
+ * caller-provided stack and saves the Win32 TIB stack bounds on each switch,
+ * so SEH and the crash handler's stack walk work on coroutine stacks. Its
+ * allocator hook puts each mco_coro and its stack in one pool slot. Only the
+ * three mp6_coro_* primitives live here; the scheduler is shared. Compiled
+ * out with -DMP6_CORO_FIBERS (host_win32.c's fibers instead). No windows.h, so
+ * Android uses it too. */
 #ifndef MP6_CORO_FIBERS
 
 #include "host.h"
@@ -68,6 +36,7 @@
 #define MINICORO_IMPL
 #include "minicoro.h"
 
+#include "mp6_build.h"
 #include "mp6_heap_scale.h" /* MP6_ARENA_* -- the pool base must clear the arena */
 #include "mp6_coro_layout.h"
 
@@ -77,6 +46,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
+#include "mp6_exit.h"
 
 /* Keep in lockstep with process_native.c's own limits (verified equal):
  * the scheduler caps concurrent processes at MP6_MAX_PROC_FIBERS=128 and
@@ -90,27 +60,12 @@
  * exact fit is asserted per create() below, so this generous constant can
  * never silently under-size a slot. */
 
-/* The pool's own base, named rather than first-fitted.
- *
- * Before this fixed preference existed it took the first free entry of the shared
- * candidate ladder -- which means its address was a function of the GAME
- * ARENA's size. That was harmless while the arena was a compile-time 256 MB
- * and the pool always landed at 0x90000000. It stopped being harmless when
- * the arena's extent became a setting (Enhancements "Expanded heaps":
- * 256 MB at x1, 550 MB at x4 -- include/mp6_heap_scale.h): at x4 the
- * arena covers 0x90000000 and 0xA0000000, so the pool slid to 0xB0000000.
- *
- * A moving pool base is not a cosmetic difference. Coroutine stacks are the
- * one savestate region whose CONTENT is absolute addresses INTO ITSELF --
- * saved stack pointers, frame pointers, and minicoro's own context all
- * point into the slot they were captured in -- so there is no relocation a
- * restore could perform, and src/os/savestate.c correctly refuses any
- * state whose pool base differs. Pinning the base above the largest arena
- * the port can request is what lets a state captured at one heap scale load
- * at another; the asserts below are what keep that true if either constant
- * moves. Windows now reserves this range before graphics/launcher startup,
- * then commits it here. Other hosts retain the preferred-base allocation.
- * The layout constants are shared through mp6_coro_layout.h. */
+/* The pool's base is fixed rather than first-fit, which made it depend on the
+ * arena's size (Expanded heaps moved it to 0xB0000000). Coroutine stacks hold
+ * absolute pointers into themselves and can't be relocated, so savestates
+ * refuse a different pool base; pinning it above the largest arena lets states
+ * load across heap scales. The asserts keep that true. Constants are in
+ * mp6_coro_layout.h. */
 _Static_assert(MP6_CORO_POOL_BASE >= MP6_ARENA_LOW_BASE + MP6_ARENA_EXPANDED_BYTES,
                "the coroutine pool must start above the largest game arena");
 _Static_assert((unsigned long long)MP6_CORO_POOL_BASE +
@@ -133,22 +88,20 @@ static int        g_poolInit;
 static Mp6Coro    g_wrappers[MP6_CORO_MAX_SLOTS];
 static int16_t    g_freeList[MP6_CORO_MAX_SLOTS]; /* stack of free slot indices */
 static int        g_freeTop;                      /* # free slots available */
-static int        g_slotsInUse;                   /* live coroutines (diagnostic) */
-static int        g_slotsHighWater;               /* max concurrent (diagnostic) */
-#ifdef __EMSCRIPTEN__
-/* The web build allocates each slot the first time it is used instead of
- * the whole pool up front: wasm memory never shrinks, iOS Safari kills a
- * page near ~1.4 GB, and the full pool is 128 x 1.31 MB = 168 MB while a
- * board peaks at 16 live coroutines. Slots are reused lowest-first (the
- * free list is a stack), so memory follows the high-water mark. The host
- * keeps the slot table (mp6_host_web_coro_slot), outside savestates, since
- * a restored copy would hold another run's allocations; dev builds take the
- * first MP6_WEB_CORO_FIXED_SLOTS from one block reserved at startup, so
- * savestates find those stacks at the same addresses in every run, and a
- * state needing a slot beyond them is refused at capture. */
+#if defined(__EMSCRIPTEN__) || defined(_WIN32)
 static uint8_t *mp6_coro_slot_memory(int slot)
 {
+#ifdef _WIN32
+    uint8_t *mem = (uint8_t *)mp6_host_win32_coro_slot(slot);
+#else
+    /* Web: allocate each slot on first use (wasm memory never shrinks, Safari
+     * kills pages near 1.4 GB, the full pool is 168 MB and a board peaks at 16
+     * coroutines). Slots are reused lowest-first. The slot table is host state.
+     * Dev builds reserve the first MP6_WEB_CORO_FIXED_SLOTS at startup so
+     * savestates find those stacks at the same addresses; a state needing more is
+     * refused at capture. */
     uint8_t *mem = (uint8_t *)mp6_host_web_coro_slot(slot);
+#endif
     if (!mem) {
         fprintf(stderr, "[FATAL] coro_arena: could not allocate coroutine slot %d (%zu bytes)\n",
                 slot, (size_t)MP6_CORO_SLOT_SIZE);
@@ -164,16 +117,6 @@ static uint8_t *mp6_coro_slot_memory(int slot)
 }
 #endif
 
-static void mp6_coro_pool_report(void)
-{
-    /* Opt-in only (MP6_CORO_DEBUG): the default path emits ZERO output so
-     * the headless boot log stays byte-stable for the log-diff gates. */
-    if (getenv("MP6_CORO_DEBUG")) {
-        printf("[CORO] arena backend peak concurrency: %d / %d slots (%d MB pool committed)\n",
-               g_slotsHighWater, MP6_CORO_MAX_SLOTS, (int)(MP6_CORO_POOL_SIZE / (1024 * 1024)));
-        fflush(stdout);
-    }
-}
 
 static void mp6_coro_pool_init(void)
 {
@@ -181,7 +124,11 @@ static void mp6_coro_pool_init(void)
 #ifdef __EMSCRIPTEN__ /* the web build allocates slots on first use (mp6_coro_slot_memory) */
     g_pool = (uint8_t *)mp6_host_web_coro_pool();
 #else
+#ifdef _WIN32
+    g_pool = (uint8_t *)mp6_host_win32_coro_pool();
+#else
     g_pool = (uint8_t *)mp6_host_arena_reserve(MP6_CORO_POOL_BASE, MP6_CORO_POOL_SIZE);
+#endif
     if (!g_pool) {
         fprintf(stderr, "[FATAL] coro_arena: could not reserve a %zu-byte low-4GB coroutine stack pool\n",
                 (size_t)MP6_CORO_POOL_SIZE);
@@ -209,14 +156,6 @@ static void mp6_coro_pool_init(void)
     }
     g_freeTop = MP6_CORO_MAX_SLOTS;
     g_poolInit = 1;
-    atexit(mp6_coro_pool_report);
-    if (getenv("MP6_CORO_DEBUG")) {
-        printf("[CORO] arena pool: base=%p size=%dMB slots=%d slot=%dKB stack=%dKB (below 4GB) "
-               "[minicoro v0.2.0, MCO_USE_ASM]\n",
-               (void *)g_pool, (int)(MP6_CORO_POOL_SIZE / (1024 * 1024)), MP6_CORO_MAX_SLOTS,
-               (int)(MP6_CORO_SLOT_SIZE / 1024), (int)(MP6_CORO_STACK_SIZE / 1024));
-        fflush(stdout);
-    }
 }
 
 /* minicoro allocator hooks: alloc returns this coroutine's pre-reserved
@@ -300,10 +239,6 @@ Mp6Coro *mp6_coro_create(void (*fn)(void *), void *arg, void *stack, size_t stac
         exit(1);
     }
 
-    g_slotsInUse++;
-    if (g_slotsInUse > g_slotsHighWater) {
-        g_slotsHighWater = g_slotsInUse;
-    }
     return w;
 }
 
@@ -340,29 +275,12 @@ void mp6_coro_destroy(Mp6Coro *c)
     if (c->slot >= 0 && c->slot < MP6_CORO_MAX_SLOTS) {
         g_freeList[g_freeTop++] = (int16_t)c->slot;
         c->slot = -1;
-        g_slotsInUse--;
     }
 }
 
-/* =======================================================================
- * Savestate introspection
- * =======================================================================
- * Read-only accessors over this file's own statics. A savestate has to
- * capture the live coroutine stacks themselves -- suspended HuPrc
- * processes are the ONE place this port keeps genuinely resumable
- * execution state (the OS main thread's own stack never needs capturing;
- * capture and restore both re-enter through VIWaitForRetrace and return
- * normally) -- and those stacks live in this pool, not in the game arena.
- *
- * Deliberately whole-slot, not a measured high-water: nothing here tracks
- * touched stack bytes (there is no fill pattern and no guard page, and the
- * pool is MEM_COMMIT'd in one shot, so VirtualQuery cannot infer it
- * either). Copying the entire slot is correct by construction and captures
- * minicoro's own mco_coro header + storage, which sit at the slot's base,
- * alongside the stack that grows down from its top. At the observed peak
- * concurrency (single-digit slots) that is a few MB before compression,
- * and the savestate writer deflates it -- so the simpler, provably-correct
- * choice costs nothing worth reclaiming with new tracking code. */
+/* Savestate accessors. Suspended processes' stacks are the port's only
+ * resumable execution state; whole slots are captured (mco_coro header and
+ * stack), which is simple, correct and only a few MB before compression. */
 void *mp6_coro_pool_base(void) { return g_pool; }
 #ifdef __EMSCRIPTEN__
 size_t mp6_coro_pool_size(void) { return (size_t)MP6_WEB_CORO_FIXED_SLOTS * MP6_CORO_SLOT_SIZE; }
@@ -371,10 +289,6 @@ size_t mp6_coro_pool_size(void) { return MP6_CORO_POOL_SIZE; }
 #endif
 size_t mp6_coro_slot_size(void) { return MP6_CORO_SLOT_SIZE; }
 int mp6_coro_slot_count(void) { return MP6_CORO_MAX_SLOTS; }
-/* The high-water mark mp6_coro_pool_report() prints at exit under
- * MP6_CORO_DEBUG, made readable while the process is still running. Pure
- * getter: it neither arms nor resets the counter. */
-int mp6_coro_slots_peak(void) { return g_slotsHighWater; }
 
 /* A slot is live iff its wrapper still owns it (slot index self-consistent)
  * AND minicoro still has a coroutine there -- exactly the pair

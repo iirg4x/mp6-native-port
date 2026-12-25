@@ -1,0 +1,192 @@
+--- a/src/board/config.c
++++ b/src/board/config.c
+@@ -29,0 +30,2 @@
++
++#include "mp6_widescreen.h"
+@@ -350 +352 @@
+-    extern float lbl_802C4CCC;
++    extern const float lbl_802C4CCC;
+@@ -474,5 +476,5 @@
+-    extern float lbl_802C4CC8;
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CD0;
+-    extern float lbl_802C4CD4;
+-    extern float lbl_802C4CD8;
++    extern const float lbl_802C4CC8;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CD0;
++    extern const float lbl_802C4CD4;
++    extern const float lbl_802C4CD8;
+@@ -864,6 +866,6 @@
+-    extern float lbl_802C4CDC;
+-    extern float lbl_802C4CE0;
+-    extern float lbl_802C4CE4;
+-    extern float lbl_802C4CE8;
+-    extern float lbl_802C4CEC;
+-    extern float lbl_802C4CF0;
++    extern const float lbl_802C4CDC;
++    extern const float lbl_802C4CE0;
++    extern const float lbl_802C4CE4;
++    extern const float lbl_802C4CE8;
++    extern const float lbl_802C4CEC;
++    extern const float lbl_802C4CF0;
+@@ -1213,12 +1215,12 @@
+-    extern float lbl_802C4CC0;
+-    extern float lbl_802C4CC4;
+-    extern float lbl_802C4CC8;
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CD4;
+-    extern float lbl_802C4CF4;
+-    extern float lbl_802C4CF8;
+-    extern float lbl_802C4CFC;
+-    extern float lbl_802C4D00;
+-    extern float lbl_802C4D04;
+-    extern float lbl_802C4D08;
+-    extern float lbl_802C4D0C;
++    extern const float lbl_802C4CC0;
++    extern const float lbl_802C4CC4;
++    extern const float lbl_802C4CC8;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CD4;
++    extern const float lbl_802C4CF4;
++    extern const float lbl_802C4CF8;
++    extern const float lbl_802C4CFC;
++    extern const float lbl_802C4D00;
++    extern const float lbl_802C4D04;
++    extern const float lbl_802C4D08;
++    extern const float lbl_802C4D0C;
+@@ -1367,8 +1369,8 @@
+-    extern float lbl_802C4CC8;
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CD0;
+-    extern float lbl_802C4CD4;
+-    extern float lbl_802C4CF4;
+-    extern float lbl_802C4CF8;
+-    extern float lbl_802C4D08;
+-    extern float lbl_802C4D0C;
++    extern const float lbl_802C4CC8;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CD0;
++    extern const float lbl_802C4CD4;
++    extern const float lbl_802C4CF4;
++    extern const float lbl_802C4CF8;
++    extern const float lbl_802C4D08;
++    extern const float lbl_802C4D0C;
+@@ -1447,3 +1449,3 @@
+-    extern float lbl_802C4CC0;
+-    extern float lbl_802C4CC4;
+-    extern float lbl_802C4CC8;
++    extern const float lbl_802C4CC0;
++    extern const float lbl_802C4CC4;
++    extern const float lbl_802C4CC8;
+@@ -1664 +1666 @@
+-    extern float lbl_802C4CCC;
++    extern const float lbl_802C4CCC;
+@@ -1702,3 +1704,3 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4D0C;
+-    extern float lbl_802C4D10;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4D0C;
++    extern const float lbl_802C4D10;
+@@ -1889,4 +1891,4 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CEC;
+-    extern float lbl_802C4D14;
+-    extern float lbl_802C4D18;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CEC;
++    extern const float lbl_802C4D14;
++    extern const float lbl_802C4D18;
+@@ -1895 +1897,13 @@
+-        GXSetTexCopySrc(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT);
++        /* The board pause screen's frozen-frame backdrop: photograph the
++         * live frame on the first hook call, then repaint that photograph
++         * every frame afterwards so the paused board stops animating. Both
++         * halves were pinned to the native 640, so at wide aspect the pause
++         * backdrop covered only the frame's left 640 and the sides kept
++         * showing the live board through the gap.
++         *
++         * pauseDispCopyFb remains the fixed 320x240 destination allocated by
++         * mbPauseDispCopyCreate. Only the source rectangle widens; Aurora's
++         * resolve path scales that wider source into the unchanged texture,
++         * and the wider repaint quad below reverses the squash. This avoids
++         * changing the allocation size or ownership. */
++        GXSetTexCopySrc(0, 0, mp6_widescreen_render_width(), HU_FB_HEIGHT);
+@@ -1906 +1920 @@
+-            lbl_802C4D18, lbl_802C4CB4, lbl_802C4CEC);
++            mp6_widescreen_render_width(), lbl_802C4CB4, lbl_802C4CEC);
+@@ -1908 +1922 @@
+-        GXSetViewport(lbl_802C4CB4, lbl_802C4CB4, lbl_802C4D18,
++        GXSetViewport(lbl_802C4CB4, lbl_802C4CB4, mp6_widescreen_render_width(),
+@@ -1910 +1924 @@
+-        GXSetScissor(0, 0, HU_FB_WIDTH, HU_FB_HEIGHT);
++        GXSetScissor(0, 0, mp6_widescreen_render_width(), HU_FB_HEIGHT);
+@@ -1940 +1954 @@
+-        GXPosition3s16(HU_FB_WIDTH, 0, -50);
++        GXPosition3s16((s16)mp6_widescreen_render_width(), 0, -50);
+@@ -1942 +1956 @@
+-        GXPosition3s16(HU_FB_WIDTH, HU_FB_HEIGHT, -50);
++        GXPosition3s16((s16)mp6_widescreen_render_width(), HU_FB_HEIGHT, -50);
+@@ -1986,11 +2000,11 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CD0;
+-    extern float lbl_802C4CEC;
+-    extern float lbl_802C4CF0;
+-    extern float lbl_802C4D0C;
+-    extern float lbl_802C4D1C;
+-    extern float lbl_802C4D20;
+-    extern float lbl_802C4D24;
+-    extern float lbl_802C4D28;
+-    extern float lbl_802C4D2C;
+-    extern float lbl_802C4D30;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CD0;
++    extern const float lbl_802C4CEC;
++    extern const float lbl_802C4CF0;
++    extern const float lbl_802C4D0C;
++    extern const float lbl_802C4D1C;
++    extern const float lbl_802C4D20;
++    extern const float lbl_802C4D24;
++    extern const float lbl_802C4D28;
++    extern const float lbl_802C4D2C;
++    extern const float lbl_802C4D30;
+@@ -2192,2 +2206,2 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4D1C;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4D1C;
+@@ -2379 +2393 @@
+-    extern float lbl_802C4D1C;
++    extern const float lbl_802C4D1C;
+@@ -2422,2 +2436,2 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4D34;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4D34;
+@@ -2461,9 +2475,9 @@
+-    extern float lbl_802C4CCC;
+-    extern float lbl_802C4CD0;
+-    extern float lbl_802C4CDC;
+-    extern float lbl_802C4CE4;
+-    extern float lbl_802C4D0C;
+-    extern float lbl_802C4D38;
+-    extern double lbl_802C4D40;
+-    extern float lbl_802C4D48;
+-    extern float lbl_802C4D4C;
++    extern const float lbl_802C4CCC;
++    extern const float lbl_802C4CD0;
++    extern const float lbl_802C4CDC;
++    extern const float lbl_802C4CE4;
++    extern const float lbl_802C4D0C;
++    extern const float lbl_802C4D38;
++    extern const double lbl_802C4D40;
++    extern const float lbl_802C4D48;
++    extern const float lbl_802C4D4C;
+@@ -2530,3 +2544,3 @@
+-    extern float lbl_802C4CDC;
+-    extern float lbl_802C4D50;
+-    extern float lbl_802C4D54;
++    extern const float lbl_802C4CDC;
++    extern const float lbl_802C4D50;
++    extern const float lbl_802C4D54;

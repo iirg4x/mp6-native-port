@@ -1,0 +1,6 @@
+--- a/src/REL/framework/event_hm.cpp
++++ b/src/REL/framework/event_hm.cpp
+@@ -9 +9,2 @@
+-struct HandlerMap : std::multimap<int, EventCallback *> {
++struct HandlerMap : RelMultiMap<int, EventCallback *> {
++    MP6_REL_ALLOCATORS

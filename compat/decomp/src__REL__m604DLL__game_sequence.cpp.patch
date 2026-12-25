@@ -1,0 +1,20 @@
+--- a/src/REL/m604DLL/game_sequence.cpp
++++ b/src/REL/m604DLL/game_sequence.cpp
+@@ -21,0 +22,4 @@
++// PC: the list slots' accessors, defined at the end of this file.
++template <> ASet<Player> *&ASet<Player>::sm_ptr();
++template <> ASet<Noko> *&ASet<Noko>::sm_ptr();
++
+@@ -23,0 +28 @@
++    MP6_REL_ALLOCATORS
+@@ -42 +47 @@
+-void RandomSeed(unsigned long seed);
++void RandomSeed(u32 seed); // PC: the framework's u32 signature
+@@ -397,2 +402,5 @@
+-template <> ASet<Player> *ASet<Player>::sm_ptr = NULL;
+-template <> ASet<Noko> *ASet<Noko>::sm_ptr = NULL;
++/* PC: namespace-scope slots (reset with the module's data), see a_set.h. */
++ASet<Player> *playerSetHead = NULL;
++ASet<Noko> *nokoSetHead = NULL;
++template <> ASet<Player> *&ASet<Player>::sm_ptr() { return playerSetHead; }
++template <> ASet<Noko> *&ASet<Noko>::sm_ptr() { return nokoSetHead; }

@@ -1,0 +1,4 @@
+--- a/include/REL/m628DLL/player_input_controller.h
++++ b/include/REL/m628DLL/player_input_controller.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS

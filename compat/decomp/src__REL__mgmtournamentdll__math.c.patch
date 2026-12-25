@@ -1,0 +1,4 @@
+--- a/src/REL/mgmtournamentdll/math.c
++++ b/src/REL/mgmtournamentdll/math.c
+@@ -0,0 +1 @@
++#include "mp6_mgmtournament_native.h"

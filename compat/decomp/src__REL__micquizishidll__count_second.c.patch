@@ -1,0 +1,11 @@
+--- a/src/REL/micquizishidll/count_second.c
++++ b/src/REL/micquizishidll/count_second.c
+@@ -0,0 +1 @@
++#include "mp6_micquiz.h"
+@@ -156,0 +158 @@
++    mp6_micquiz_stage_widen(lbl_1_bss_A4, "front", lbl_1_bss_A0, lbl_1_bss_9C, 1.0f, 1000.0f);
+@@ -162 +164 @@
+-    lbl_1_bss_D46[1] = fn_80030458(lbl_1_bss_9C[2],
++    lbl_1_bss_D46[1] = fn_80030458(lbl_1_bss_A0, /* lbl_1_bss_9C[2] on hardware: the object after the two-entry array. */
+@@ -235,0 +238 @@
++    return 0; /* Probability tables cover every roll; diagnostic fallback. */

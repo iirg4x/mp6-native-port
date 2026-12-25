@@ -30,8 +30,20 @@ static void synthetic(){
     const std::set<uint32_t> idleIds{2,3,4,6,7,92};
     for(uint32_t id=0;id<4096;++id)assert(idle_music_track(id)==(idleIds.count(id)!=0));
     assert(!idle_music_track(UINT32_MAX));
-    const auto idle=menu_music_catalog(read,uint32_t(b.size()));
+    // Reading the menu must never seek into the non-menu entries.
+    unsigned reads = 0;
+    const auto idle=menu_music_catalog([&](uint32_t at, void *dst, size_t n) {
+        assert(at != 32 && at != 36 && at != 128);
+        ++reads;
+        return read(at, dst, n);
+    },uint32_t(b.size()));
+    assert(reads == 6); // header, two offsets, two packs, one mono coefficient table
     assert(idle.size()==1&&idle[0].id==3&&idle[0].channels==1); // ID 2 is non-looping in this fixture.
+    auto badIdle=b;be32(badIdle,44,UINT32_MAX);
+    assert(menu_music_catalog(reader(badIdle),uint32_t(badIdle.size())).empty());
+    assert(menu_music_catalog([&](uint32_t at,void* dst,size_t n){
+        return at!=160 && read(at,dst,n);
+    },uint32_t(b.size())).empty());
     auto noIdle=b;be32(noIdle,44,0); // Only an unapproved loop and an approved one-shot remain.
     assert(!music_catalog(reader(noIdle),uint32_t(noIdle.size())).empty());
     assert(menu_music_catalog(reader(noIdle),uint32_t(noIdle.size())).empty());
@@ -64,9 +76,23 @@ static void synthetic(){
 }
 static void retail(const char* path){
     FILE* file=std::fopen(path,"rb");assert(file);std::fseek(file,0,SEEK_END);const auto size=std::ftell(file);assert(size>0&&size<=UINT32_MAX);
-    MusicRead read=[file](uint32_t at,void* dst,size_t n){return std::fseek(file,at,SEEK_SET)==0&&std::fread(dst,1,n,file)==n;};
+    unsigned calls=0;
+    MusicRead read=[&](uint32_t at,void* dst,size_t n){++calls;return std::fseek(file,at,SEEK_SET)==0&&std::fread(dst,1,n,file)==n;};
     const auto tracks=music_catalog(read,uint32_t(size));assert(tracks.size()==97);
+    const unsigned full=calls;
+    calls=0;
     const auto idle=menu_music_catalog(read,uint32_t(size));
+    assert(calls<=25 && calls<full);
+    std::printf("Metadata reads, full %u, menu %u\n",full,calls);
+    for (const auto &track : idle) {
+        auto ref=std::find_if(tracks.begin(),tracks.end(),[&](const MusicTrack &t){return t.id==track.id;});
+        assert(ref!=tracks.end() && ref->rate==track.rate && ref->channels==track.channels &&
+               ref->volume==track.volume && ref->adpcmFrames==track.adpcmFrames);
+        for (unsigned c=0;c<track.channels;++c) {
+            assert(ref->sampleOffset[c]==track.sampleOffset[c]);
+            assert(!std::memcmp(ref->coefficients[c].coef,track.coefficients[c].coef,sizeof(track.coefficients[c].coef)));
+        }
+    }
     const std::set<uint32_t> expected{2,3,4,6,7,92};std::set<uint32_t> actual;
     for(const auto& track:idle)actual.insert(track.id);
     if(actual!=expected){std::fprintf(stderr,"Validated idle IDs:");for(auto id:actual)std::fprintf(stderr," %u",id);std::fprintf(stderr,"\n");}

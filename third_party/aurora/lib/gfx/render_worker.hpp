@@ -44,7 +44,7 @@ public:
 
   bool push(QueueItem item);
   bool try_push(QueueItem item);
-  std::optional<QueueItem> pop_for(std::chrono::milliseconds timeout, bool& closed);
+  std::optional<QueueItem> pop(bool& closed);
   void close();
   void reset();
   [[nodiscard]] size_t size() const;
@@ -69,6 +69,7 @@ public:
   void reset();
   [[nodiscard]] size_t free_count() const;
   [[nodiscard]] std::optional<size_t> first_free() const;
+  [[nodiscard]] bool is_free(size_t slot) const;
 
 private:
   mutable std::mutex m_mutex;
@@ -94,5 +95,10 @@ void synchronize();
 
 bool is_worker_thread() noexcept;
 bool is_idle() noexcept;
+// [MP6] Waits until `until` on the steady clock, waking within a fraction of a
+// millisecond. std::this_thread::sleep_for is a Sleep in whole periods of the
+// system timer: up to 15.6 ms when no timer resolution is in force (a window
+// in the background, or Windows ignoring timeBeginPeriod for it).
+void wait_until(std::chrono::steady_clock::time_point until);
 
 } // namespace aurora::gfx::render_worker

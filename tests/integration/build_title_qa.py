@@ -84,12 +84,12 @@ static void mp6_qa_filesel_done(const char *stage, int slot) {
     marker = '                lbl_1_bss_D8[sel].hasSave = 1;'
     text = replace_once(text, marker, marker + '\n                mp6_qa_filesel_done("create", sel);')
     for message, event, slot in (
-        ('COPY_DESTINATION', 'qa.filesel.copy', 'arg'),
-        ('ERASE_CONFIRMATION', 'qa.filesel.erase', 'arg0'),
+        ('COPY_DESTINATION', 'qa.filesel.copy', 'sourceBoxNo'),
+        ('ERASE_CONFIRMATION', 'qa.filesel.erase', 'boxNo'),
     ):
         marker = f'    HuWinMesSet(lbl_1_bss_2E0, FILE_SELECT_{message});'
         text = replace_once(text, marker, f'    mp6_event_post("{event}", {slot}, "ready");\n' + marker)
-    for message, stage, slot in (('COPY_COMPLETE', 'copy', 'cur'), ('ERASE_COMPLETE', 'erase', 'arg0')):
+    for message, stage, slot in (('COPY_COMPLETE', 'copy', 'cur'), ('ERASE_COMPLETE', 'erase', 'boxNo')):
         marker = f'            HuWinMesSet(lbl_1_bss_2E0, FILE_SELECT_{message});'
         text = replace_once(text, marker, f'            mp6_qa_filesel_done("{stage}", {slot});\n' + marker)
     return text
@@ -97,8 +97,11 @@ static void mp6_qa_filesel_done(const char *stage, int slot) {
 
 def filename_probe(text):
     text = '#include "mp6_events.h"\n' + text
-    return replace_once(text, 'L_95A8:\n',
-                        '    mp6_event_post("qa.filesel.name", boxNo, "ready");\nL_95A8:\n')
+    marker = '    fn_1_B234(&bounds);\n\n    while (1) {'
+    return replace_once(text, marker, '''    fn_1_B234(&bounds);
+    mp6_event_post("qa.filesel.name", selectedBoxNo, "ready");
+
+    while (1) {''')
 
 
 def main():
@@ -106,7 +109,6 @@ def main():
     parser.add_argument('--windowed', action='store_true')
     args = parser.parse_args()
     os.environ.setdefault('MP6_DISC_ROOT', 'build/disc-cache/orig/GP6E01')
-    os.environ.setdefault('MP6_DECOMP_INC_DATA', 'build/disc-cache/split/include')
     sys.path.insert(0, str(ROOT / 'tools'))
     import build
 

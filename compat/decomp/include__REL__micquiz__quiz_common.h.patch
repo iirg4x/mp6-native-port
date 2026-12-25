@@ -1,0 +1,514 @@
+--- a/include/REL/micquiz/quiz_common.h
++++ b/include/REL/micquiz/quiz_common.h
+@@ -0,0 +1,2 @@
++#include <stdint.h>
++#include "mp6_widescreen.h"
+@@ -347,0 +350,2 @@
++    default:
++        return -1;
+@@ -422 +426 @@
+-            MicQuizWinClose();
++    MicQuizWinClose();
+@@ -499,0 +504,2 @@
++        default:
++            return;
+@@ -516,0 +523,2 @@
++    default:
++        return;
+@@ -527,0 +536 @@
++        f32 margin = mp6_widescreen_half_width_delta();
+@@ -530 +539 @@
+-                   0.0f, 576.0f, 0.0f, 10.0f);
++                   -margin, 576.0f + margin, 0.0f, 10.0f);
+@@ -534 +543 @@
+-            GXSetViewportJitter(0.0f, 0.0f, 640.0f, 480.0f,
++            GXSetViewportJitter(0.0f, 0.0f, (f32)mp6_widescreen_render_width(), 480.0f,
+@@ -537 +546 @@
+-            GXSetViewport(0.0f, 0.0f, 640.0f, 480.0f,
++            GXSetViewport(0.0f, 0.0f, (f32)mp6_widescreen_render_width(), 480.0f,
+@@ -541 +550 @@
+-        GXSetScissor(0, 0, 640, 480);
++        GXSetScissor(0, 0, mp6_widescreen_render_width(), 480);
+@@ -579,8 +588,9 @@
+-        GXPosition2f32(0.0f, 0.0f);
+-        GXTexCoord2f32(0.0f, 0.0f);
+-        GXPosition2f32(576.0f, 0.0f);
+-        GXTexCoord2f32(36.0f, 0.0f);
+-        GXPosition2f32(576.0f, 480.0f);
+-        GXTexCoord2f32(36.0f, 30.0f);
+-        GXPosition2f32(0.0f, 480.0f);
+-        GXTexCoord2f32(0.0f, 30.0f);
++        GXPosition2f32(-margin, 0.0f);
++        GXTexCoord2f32(-margin / 16.0f, 0.0f);
++        GXPosition2f32(576.0f + margin, 0.0f);
++        GXTexCoord2f32(36.0f + margin / 16.0f, 0.0f);
++        GXPosition2f32(576.0f + margin, 480.0f);
++        GXTexCoord2f32(36.0f + margin / 16.0f, 30.0f);
++        GXPosition2f32(-margin, 480.0f);
++        GXTexCoord2f32(-margin / 16.0f, 30.0f);
++        GXEnd();
+@@ -601 +611 @@
+-    s32 activeCameraBit;
++    s32 activeCameraBit = 0;
+@@ -605 +615 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -630 +640 @@
+-        s32 playerSelected = 0;
++        selectedPlayer = 4;
+@@ -652 +661,0 @@
+-                    playerSelected = 1;
+@@ -658 +667 @@
+-            if (playerSelected != 0) break;
++            if (selectedPlayer < 4) break;
+@@ -667 +676 @@
+-                MicQuizPauseClose();
++            MicQuizPauseClose();
+@@ -701 +710 @@
+-                MicQuizPauseClose();
++            MicQuizPauseClose();
+@@ -874 +883 @@
+-            micQuizEffectProc[0]->property = (void *) micQuizEventPulseGroup;
++            micQuizEffectProc[0]->property = (void *)(intptr_t) micQuizEventPulseGroup;
+@@ -882 +891 @@
+-            micQuizEffectProc[0]->property = (void *) micQuizEventBadgeGroup;
++            micQuizEffectProc[0]->property = (void *)(intptr_t) micQuizEventBadgeGroup;
+@@ -902 +911 @@
+-                                  + 2]->property = (void *) micQuizTwinkleGroup[playerIndex];
++                                  + 2]->property = (void *)(intptr_t) micQuizTwinkleGroup[playerIndex];
+@@ -912 +921 @@
+-            micQuizEffectProc[0]->property = (void *) micQuizPulseLeftGroup;
++            micQuizEffectProc[0]->property = (void *)(intptr_t) micQuizPulseLeftGroup;
+@@ -920 +929 @@
+-            micQuizEffectProc[1]->property = (void *) micQuizPulseRightGroup;
++            micQuizEffectProc[1]->property = (void *)(intptr_t) micQuizPulseRightGroup;
+@@ -928 +937 @@
+-            micQuizEffectProc[0]->property = (void *) micQuizEventBadgeGroup;
++            micQuizEffectProc[0]->property = (void *)(intptr_t) micQuizEventBadgeGroup;
+@@ -1041 +1050 @@
+-    sprite = (s16)process->property;
++    sprite = (s16)(intptr_t)process->property;
+@@ -1079 +1088 @@
+-    groupId = (s16) currentProcess->property;
++    groupId = (s16)(intptr_t)currentProcess->property;
+@@ -1153 +1162 @@
+-    f32 angleDegrees;
++    f32 angleDegrees = 0.0f;
+@@ -1158 +1167 @@
+-    spriteId = (s16)currentProcess->property;
++    spriteId = (s16)(intptr_t)currentProcess->property;
+@@ -1633 +1642 @@
+-        if ((u32)micQuizIndicatorSwingProc != 0) {
++        if (micQuizIndicatorSwingProc != 0) {
+@@ -1642 +1651 @@
+-        if ((u32)micQuizIndicatorSwingProc == 0) {
++        if (micQuizIndicatorSwingProc == 0) {
+@@ -1654 +1663 @@
+-        if ((u32)micQuizIndicatorSwingProc != 0) {
++        if (micQuizIndicatorSwingProc != 0) {
+@@ -1664 +1673 @@
+-        if ((u32)micQuizIndicatorSwingProc != 0) {
++        if (micQuizIndicatorSwingProc != 0) {
+@@ -1984 +1993 @@
+-            MicQuizEventIconShrink();
++        MicQuizEventIconShrink();
+@@ -2026 +2035 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -2235 +2244 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2252 +2261 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2266 +2275 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2281 +2290 @@
+-            MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2284 +2293 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -2294 +2303 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2306 +2315 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2322 +2331 @@
+-            MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2327 +2336 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -2337 +2346 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2350 +2359 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2364 +2373 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2376 +2385 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2388 +2397 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2401 +2410 @@
+-            MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2404 +2413 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -2414 +2423 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -2519,2 +2528,2 @@
+-    MicQuizSelectionItemsSet(micQuizRecognitionType, micQuizAnswerPlayer);
+-    MicQuizMarkerHide();
++                        MicQuizSelectionItemsSet(micQuizRecognitionType, micQuizAnswerPlayer);
++                    MicQuizMarkerHide();
+@@ -2522 +2531 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -2534 +2543 @@
+-    MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2548 +2557 @@
+-        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2560 +2569 @@
+-                MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2572 +2581 @@
+-                        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2577 +2586 @@
+-                        MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2581 +2590 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2584 +2593 @@
+-                MicQuizRoundFollowupNextPresent();
++                        MicQuizRoundFollowupNextPresent();
+@@ -2586 +2595 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2633 +2642 @@
+-                MicQuizAnswerMesPresent(quizMode, 1);
++                        MicQuizAnswerMesPresent(quizMode, 1);
+@@ -2643 +2652 @@
+-            MicQuizNextPromptPresent();
++                            MicQuizNextPromptPresent();
+@@ -2645 +2654 @@
+-            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2649 +2658 @@
+-            MicQuizRoundFollowupPresent();
++                            MicQuizRoundFollowupPresent();
+@@ -2651 +2660 @@
+-            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2655 +2664 @@
+-            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2669 +2678 @@
+-        MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2690 +2699 @@
+-                        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2694,2 +2703,2 @@
+-                        MicQuizBannerSlideIn();
+-                        MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++            MicQuizBannerSlideIn();
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2721 +2730 @@
+-                        MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2774 +2783 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -2779 +2788 @@
+-        MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2836,2 +2845,2 @@
+-    MicQuizSelectionItemsSet(micQuizRecognitionType, micQuizAnswerPlayer);
+-    MicQuizMarkerHide();
++                        MicQuizSelectionItemsSet(micQuizRecognitionType, micQuizAnswerPlayer);
++                    MicQuizMarkerHide();
+@@ -2839 +2848 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -2851 +2860 @@
+-    MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2866 +2875 @@
+-        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2878 +2887 @@
+-                MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2880 +2889 @@
+-                MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2892 +2901 @@
+-                        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2897 +2906 @@
+-                        MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2901 +2910 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2904 +2913 @@
+-                MicQuizRoundFollowupNextPresent();
++                        MicQuizRoundFollowupNextPresent();
+@@ -2906 +2915 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2936 +2945 @@
+-                MicQuizNextPromptPresent();
++                            MicQuizNextPromptPresent();
+@@ -2938 +2947 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2941 +2950 @@
+-                MicQuizRoundFollowupPresent();
++                            MicQuizRoundFollowupPresent();
+@@ -2943 +2952 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2946 +2955 @@
+-                MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -2960 +2969 @@
+-        MicQuizBannerSlideOut();
++    MicQuizBannerSlideOut();
+@@ -2981 +2990 @@
+-                        MicQuizMarkerHide();
++                    MicQuizMarkerHide();
+@@ -2985,2 +2994,2 @@
+-                        MicQuizBannerSlideIn();
+-                        MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++            MicQuizBannerSlideIn();
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -3013 +3022 @@
+-                        MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
++                            MicQuizPlayerResponsePresent(micQuizAnswerPlayer);
+@@ -3058 +3067 @@
+-    MicQuizPauseAllowSet(0);
++                MicQuizPauseAllowSet(0);
+@@ -3071,0 +3081,15 @@
++/* Each mode has a fixed vocabulary. Check it before indexing a message table. */
++static s32 MicQuizAnswerCount(s32 mode)
++{
++    switch (mode) {
++    case 0: return sizeof(micQuizNumberAnswerMes) / sizeof(micQuizNumberAnswerMes[0]);
++    case 1: return sizeof(micQuizNumberAnswerAltMes) / sizeof(micQuizNumberAnswerAltMes[0]);
++    case 2:
++    case 3: return sizeof(micQuizCharaAnswerMes) / sizeof(micQuizCharaAnswerMes[0]);
++    case 4: return sizeof(micQuizNpcAnswerMes) / sizeof(micQuizNpcAnswerMes[0]);
++    case 5: return sizeof(micQuizCompareAnswerMes) / sizeof(micQuizCompareAnswerMes[0]);
++    case 6: return sizeof(micQuizFruitAnswerMes) / sizeof(micQuizFruitAnswerMes[0]);
++    default: return 0;
++    }
++}
++
+@@ -3076 +3100,2 @@
+-    s32 responseData;
++    s32 answer;
++    s32 selectionWindow;
+@@ -3082,3 +3107 @@
+-    } else if (responseMode == 2) {
+-        newResponseMessage = MESSNUM(MESS_MIC_RETYPING, 5);
+-    } else if (responseMode == 3) {
++    } else if (responseMode == 2 || responseMode == 3) {
+@@ -3091,0 +3115,2 @@
++    } else {
++        return -2;
+@@ -3101,11 +3126,4 @@
+-    if (micQuizResponse->result == 0) {
+-        micQuizRecognizedAnswer = micQuizResponse->recognizedWord;
+-    } else if (micQuizResponse->result == -1) {
+-        return -2;
+-    } else if (micQuizResponse->result == -2) {
+-        return -2;
+-    } else if (micQuizResponse->result == -4) {
+-        return -3;
+-    } else {
+-        return -2;
+-    }
++    if (!micQuizResponse || micQuizResponse->result != 0) {
++        return micQuizResponse && micQuizResponse->result == -4 ? -3 : -2;
++    }
++    micQuizRecognizedAnswer = micQuizResponse->recognizedWord;
+@@ -3131 +3149,6 @@
+-    if (HuMCSelWinCheck() != 0) {
++    selectionWindow = HuMCSelWinCheck();
++    if (micQuizRecognizedAnswer < 0 ||
++        micQuizRecognizedAnswer > MicQuizAnswerCount(responseMode) + (selectionWindow != 0)) {
++        return -2;
++    }
++    if (selectionWindow) {
+@@ -3138,26 +3161,9 @@
+-    if (responseMode == 0) {
+-        if (HuMCSelWinCheck() != 0) {
+-            responseData = MicQuizResponseCompare(micQuizRecognizedAnswer + micQuizAnswerPageOffset,
+-                                                  micQuizExpectedAnswer);
+-        } else {
+-            responseData = MicQuizResponseCompare(micQuizRecognizedAnswer, micQuizExpectedAnswer);
+-        }
+-    } else if (responseMode == 1) {
+-        if (HuMCSelWinCheck() != 0) {
+-            responseData = MicQuizResponseCompare(micQuizRecognizedAnswer + micQuizAnswerPageOffset,
+-                                                  micQuizExpectedAnswer);
+-        } else {
+-            responseData = MicQuizResponseCompare(micQuizRecognizedAnswer, micQuizExpectedAnswer);
+-        }
+-    } else if (responseMode == 2) {
+-        responseData = MicQuizResponseCompare(micQuizRecognizedAnswer - 1, micQuizExpectedAnswer);
+-    } else if (responseMode == 3) {
+-        responseData = MicQuizResponseCompare(micQuizRecognizedAnswer - 1, micQuizExpectedAnswer);
+-    } else if (responseMode == 4) {
+-        responseData = MicQuizResponseCompare(micQuizRecognizedAnswer - 1, micQuizExpectedAnswer);
+-    } else if (responseMode == 5) {
+-        responseData = MicQuizResponseCompare(micQuizRecognizedAnswer - 1, micQuizExpectedAnswer);
+-    } else if (responseMode == 6) {
+-        responseData = MicQuizResponseCompare(micQuizRecognizedAnswer - 1, micQuizExpectedAnswer);
+-    }
+-    return responseData;
++    /* Number answers use pages of ten. Other answers use zero-based indices. */
++    answer = micQuizRecognizedAnswer;
++    if (selectionWindow && responseMode <= 1) {
++        answer += micQuizAnswerPageOffset;
++    }
++    if (answer <= 0 || answer > MicQuizAnswerCount(responseMode)) {
++        return -2;
++    }
++    return MicQuizResponseCompare(responseMode <= 1 ? answer : answer - 1, micQuizExpectedAnswer);
+@@ -3224,3 +3230,3 @@
+-                    MicQuizPauseAllowSet(0);
+-                    MicQuizRingsStart();
+-                    MicQuizMicHudMotionSet(1);
++                MicQuizPauseAllowSet(0);
++                MicQuizRingsStart();
++    MicQuizMicHudMotionSet(1);
+@@ -3228 +3234 @@
+-                    MicQuizMicHudStateSet(3);
++            MicQuizMicHudStateSet(3);
+@@ -3232 +3238 @@
+-                    MicQuizBannerSlideIn();
++            MicQuizBannerSlideIn();
+@@ -3236 +3242 @@
+-                MicQuizRingsStop();
++            MicQuizRingsStop();
+@@ -3242,2 +3248,2 @@
+-            MicQuizPauseAllowSet(0);
+-            MicQuizRingsStart();
++                MicQuizPauseAllowSet(0);
++                MicQuizRingsStart();
+@@ -3246 +3252 @@
+-            MicQuizMicHudMotionSet(1);
++    MicQuizMicHudMotionSet(1);
+@@ -3273 +3279 @@
+-            MicQuizMicPulseStop();
++        MicQuizMicPulseStop();
+@@ -3392 +3398 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3474 +3480 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3689,0 +3696,3 @@
++    if (messageIndex < 0 || messageIndex >= MicQuizAnswerCount(messageType)) {
++        return;
++    }
+@@ -3711,0 +3721,2 @@
++    default:
++        return;
+@@ -3726 +3737 @@
+-            MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3734 +3745 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3748 +3759 @@
+-            MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3756 +3767 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3768 +3779 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3775,2 +3786 @@
+-/* Present the selected answer from the first answer-name table. An index of 0 has no entry in
+- * the index-minus-one lookup; the guard's report is a debug hook that release code drops. */
++/* Present a numbered answer using its one-based message index. */
+@@ -3778,2 +3788,2 @@
+-    if (messageIndex == 0) {
+-        DebugValue(messageIndex);
++    if (messageIndex < 1 || messageIndex > MicQuizAnswerCount(0)) {
++        return;
+@@ -3786 +3796 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3793,2 +3803 @@
+-/* Present the selected answer from the alternate answer-name table. An index of 0 has no entry
+- * in the index-minus-one lookup; the guard's report is a debug hook that release code drops. */
++/* Present a numbered answer from the alternate vocabulary. */
+@@ -3796,2 +3805,2 @@
+-    if (messageIndex == 0) {
+-        DebugValue(messageIndex);
++    if (messageIndex < 1 || messageIndex > MicQuizAnswerCount(1)) {
++        return;
+@@ -3804 +3813 @@
+-        MicQuizWinOpen(3);
++    MicQuizWinOpen(3);
+@@ -3886 +3895 @@
+-    MicQuizCountdownDigitsSet(micQuizCountdownValue);
++            MicQuizCountdownDigitsSet(micQuizCountdownValue);
+@@ -3942 +3951 @@
+-    MicQuizReactionLeadIn();
++        MicQuizReactionLeadIn();
+@@ -3958 +3967 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3962 +3971 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3965 +3974 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3968 +3977 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -3972 +3981 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4005 +4014 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4008 +4017 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4012 +4021 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4015 +4024 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4045 +4054 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4048 +4057 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();
+@@ -4051 +4060 @@
+-        MicQuizWinMesWait();
++    MicQuizWinMesWait();

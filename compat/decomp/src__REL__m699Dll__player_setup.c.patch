@@ -1,0 +1,8 @@
+--- a/src/REL/m699Dll/player_setup.c
++++ b/src/REL/m699Dll/player_setup.c
+@@ -12 +12 @@
+-extern void fn_1_597C(OMOBJ *object);
++extern void fn_1_597C(void);
+@@ -27 +27 @@
+-    fn_1_597C(lbl_1_bss_4B8);
++    fn_1_597C();

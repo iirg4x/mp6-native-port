@@ -1,16 +1,6 @@
-/* MP6 native port -- developer console CORE. See include/mp6_console.h
- * for the whole contract; this file is the mechanism.
- *
- * Deliberately dependency-light -- <stdio.h>/<stdarg.h>/<string.h> plus the
- * header-only strict parser -- exactly like src/os/mp6_events.c, and in
- * tools/build.py's PLATFORM_SOURCES_COMMON for the same reason: it must LINK
- * HEADLESS so tools/console_selftest.c can drive the real registry, ring,
- * tokenizer and lever table with no window, no GPU and no aurora.
- *
- * It owns every piece of console STATE. src/gx/ui/console.cpp is a pure
- * view over what is decided here, which is why "is the console open" and "does
- * the console own the keyboard" are answerable from a headless test.
- */
+/* Developer console core (contract in include/mp6_console.h). It owns all
+ * console state; src/gx/ui/console.cpp only draws it. Kept to stdio/stdarg/
+ * string so it links headless for tools/console_selftest.c. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,16 +8,10 @@
 #include "mp6_console.h"
 #include "mp6_parse.h" /* mp6_parse_i32_strict -- header-only */
 
-/* SAVESTATE CARVE-OUT (docs/SAVESTATE.md). Every static below describes the
- * RUNNING process's debug session -- the open latch, the ring positions, the
- * registered function POINTERS -- never deterministic game state. Restoring a
- * capturing process's command-table function pointers into a loading one is
- * the same failure class src/gx/frame_dump.c is carved out for.
- * Registered in tools/build.py HOST_STATE_SECTION_SOURCES; placed AFTER this
- * file's own includes and at preprocessor top level, which
- * verify_host_section_sources() enforces. */
+/* Savestate carve-out (after this file's includes): these statics are the
+ * running process's debug session, including function pointers, never game
+ * state. */
 #include "mp6_host_section.h"
-
 
 #define CON_LINE_MAX   200
 #define CON_LOG_LINES  256
@@ -56,19 +40,10 @@ void mp6_console_set_available(int available)
     }
 }
 
-int mp6_console_available(void) { return s_available; }
-
 int mp6_console_bar(void) { return s_available ? s_bar : MP6_CONSOLE_BAR_CLOSED; }
 
 int mp6_console_is_open(void)  { return mp6_console_bar() >= MP6_CONSOLE_BAR_INPUT; }
 int mp6_console_log_page(void) { return mp6_console_bar() == MP6_CONSOLE_BAR_LOG; }
-
-void mp6_console_set_bar(int state)
-{
-    if (!s_available) return;
-    if (state < MP6_CONSOLE_BAR_CLOSED || state > MP6_CONSOLE_BAR_LOG) return;
-    s_bar = state;
-}
 
 void mp6_console_open(void)
 {
@@ -104,15 +79,13 @@ int mp6_console_captures_input(void)
 /* =======================================================================
  * 2. Stat overlay latches.
  *
- * One latch per panel, all in one array -- the generalization of what the
- * `stat unit` corner HUD already was. Gated on availability for the same
- * reason the bar is: automation must not be able to draw one, and none may
- * survive mp6_launcher_ui_teardown(). They do NOT capture input -- an overlay
- * is furniture, not a surface.
+ * One latch per panel. Gated on availability like the bar, so automation can't
+ * draw one and none survive mp6_launcher_ui_teardown(). Overlays never take
+ * input.
  * ======================================================================= */
 
 static const char *const kPanelNames[MP6_CONSOLE_PANEL_COUNT] = {
-    "none", "unit", "fps", "scenerendering", "game", "gpu", "memory", "audio", "board"
+    "none", "unit", "fps", "scenerendering", "game", "gpu", "memory", "audio", "board", "profiler"
 };
 
 /* Index 0 (`none`) is never latched: it is the word that CLEARS the others. */
@@ -157,19 +130,9 @@ int mp6_console_overlay_count(void)
 
 void mp6_console_clear_overlays(void) { console_drop_overlays(); }
 
-/* THE one arming predicate: `the bar is up OR ANY overlay is latched`, never
- * `open`. Every stat panel is now a persistent overlay that survives the bar
- * closing, and they all read the same phase buckets, GX census and present
- * ring the panels inside the console used to -- so a closed bar must not
- * silently disarm sampling for an overlay the user is still looking at.
- *
- * It lives HERE rather than in console_stats.c (where the rings it gates are)
- * because it reads nothing from the sampler: it is a pure function of the two
- * latch sets above. Keeping it beside them is what lets tools/console_selftest.c
- * prove the bar/overlay independence against the real code, and what keeps
- * aurora_bridge.c's phase clock, the hot GX hook sites' relaxed load and the
- * present ring all agreeing about when sampling is live -- one function, one
- * answer. */
+/* Sampling is armed while the bar is up OR any overlay is latched: overlays
+ * outlive the bar and read the same samplers. Kept beside the latches so the
+ * selftest can check it, and so every sampling site asks one function. */
 int mp6_console_stats_armed(void)
 {
     return (mp6_console_is_open() || mp6_console_overlay_count() > 0) ? 1 : 0;
@@ -271,11 +234,9 @@ const char *mp6_console_history(int back)
 /* =======================================================================
  * 5. Lever (cvar) table.
  *
- * The table is STATIC and complete at compile time, so the toggles panel can
- * list a lever the process has not consulted yet. What is discovered at
- * runtime is only each lever's ENV-latched value, reported by its own getter
- * the first time it runs -- which is exactly what lets the panel print "env=1
- * override=0 (console wins)" instead of one number with no provenance.
+ * Static and complete, so the toggles panel lists levers not yet consulted.
+ * Each getter reports its env value on first use, so the panel can show
+ * "env=1 override=0".
  * ======================================================================= */
 
 typedef struct {
@@ -353,16 +314,6 @@ int mp6_console_cvar_id_from_name(const char *name)
     return -1;
 }
 
-const char *mp6_console_cvar_name(int id) { return cvar_valid(id) ? kCvars[id].name : "?"; }
-const char *mp6_console_cvar_env(int id)  { return cvar_valid(id) ? kCvars[id].env : "?"; }
-const char *mp6_console_cvar_help(int id) { return cvar_valid(id) ? kCvars[id].help : ""; }
-int mp6_console_cvar_min(int id)          { return cvar_valid(id) ? kCvars[id].minValue : 0; }
-int mp6_console_cvar_max(int id)          { return cvar_valid(id) ? kCvars[id].maxValue : 0; }
-int mp6_console_cvar_has_override(int id) { return cvar_valid(id) ? s_cvarHasOverride[id] : 0; }
-int mp6_console_cvar_override(int id)     { return cvar_valid(id) ? s_cvarOverride[id] : 0; }
-int mp6_console_cvar_env_seen(int id)     { return cvar_valid(id) ? s_cvarEnvSeen[id] : 0; }
-int mp6_console_cvar_env_value(int id)    { return cvar_valid(id) ? s_cvarEnvValue[id] : 0; }
-
 /* =======================================================================
  * 6. Command registry + tokenizer.
  * ======================================================================= */
@@ -406,26 +357,6 @@ int mp6_console_register(const char *name, const char *help, Mp6ConsoleCmdFn fn)
     s_cmds[s_cmdCount].fn = fn;
     s_cmdCount++;
     return 1;
-}
-
-int mp6_console_command_count(void)
-{
-    console_init_once();
-    return s_cmdCount;
-}
-
-const char *mp6_console_command_name(int index)
-{
-    console_init_once();
-    if (index < 0 || index >= s_cmdCount) return NULL;
-    return s_cmds[index].name;
-}
-
-const char *mp6_console_command_help(int index)
-{
-    console_init_once();
-    if (index < 0 || index >= s_cmdCount) return NULL;
-    return s_cmds[index].help;
 }
 
 /* Whitespace-split into at most CON_MAX_ARGV tokens; the final token keeps
@@ -479,17 +410,9 @@ int mp6_console_exec(const char *line)
 /* =======================================================================
  * 6b. Autocomplete.
  *
- * The popup above the input bar is a VIEW of this function and holds no list
- * of its own -- which is what makes the completion rules testable headless,
- * and what stops a second, drifting copy of "what commands exist" from
- * appearing in an RmlUi TU. See mp6_console_complete()'s contract in
- * include/mp6_console.h.
- *
- * Case-insensitive, without <ctype.h>: this file's include set is asserted by
- * tools/test_console_contract.py precisely so that "dependency-light" cannot
- * erode one header at a time, and a five-character ASCII fold does not earn
- * an exception. The registry is ASCII by construction (a command name comes
- * from a string literal in this tree).
+ * The popup only shows this function's result, so completion is testable
+ * headless. Case folding without <ctype.h>: the include set is checked by
+ * tools/test_console_contract.py, and command names are ASCII.
  * ======================================================================= */
 
 static char console_fold(char c)

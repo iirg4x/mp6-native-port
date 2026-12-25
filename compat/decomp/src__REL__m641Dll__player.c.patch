@@ -1,0 +1,19 @@
+--- a/src/REL/m641Dll/player.c
++++ b/src/REL/m641Dll/player.c
+@@ -48,5 +48,5 @@
+-#include "include/game/mg/actman.h"
+-
+-#include "include/game/audio.h"
+-
+-#include "include/game/gamemes.h"
++#include "game/mg/actman.h"
++
++#include "game/audio.h"
++
++#include "game/gamemes.h"
+@@ -441 +441 @@
+-void fn_1_B0C0(s16 mode, s16 frameNo)
++void fn_1_B0C0(void)
+@@ -1145 +1145 @@
+-extern s16 fn_1_9B30(s16 boardIndex);
++extern s32 fn_1_9B30(s16 boardIndex);

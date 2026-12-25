@@ -1,0 +1,92 @@
+--- a/src/REL/m677DLL/screen_capture_projection.cpp
++++ b/src/REL/m677DLL/screen_capture_projection.cpp
+@@ -1 +1 @@
+-// Captures the framebuffer in an RGB565 texture and draws the transition fan using a separate 4x4 Z24X8 depth texture.
++// Captures the framebuffer in an RGB565 texture and draws the transition fan; the dark fan also resets depth within the projection ring.
+@@ -3,0 +4 @@
++#include "mp6_widescreen.h"
+@@ -18,0 +20 @@
++#include "dolphin/gx/GXGet.h"
+@@ -23 +25 @@
+-// Owns the storage for either the framebuffer texture or the depth texture.
++// Owns the RGB565 framebuffer capture.
+@@ -37 +39 @@
+-    std::vector<unsigned char> storage;
++    RelVector<unsigned char> storage;
+@@ -47 +49 @@
+-      targetSmall(new CaptureTextureTarget(captureFramebufferAndDrawDepth)),
++      depthHook(captureFramebufferAndDrawDepth),
+@@ -52 +53,0 @@
+-    f32 perspectiveScratch;
+@@ -55,3 +56,2 @@
+-    targetSmall->setHookData(this);
+-    targetSmall->setLayer(1);
+-    targetSmall->configure(4, 4, GX_TF_Z24X8, 0xFF);
++    depthHook.setHookData(this);
++    depthHook.setLayer(1);
+@@ -61 +60,0 @@
+-    fn_80027D8C(1, &perspective, &perspectiveScratch, &perspectiveScratch);
+@@ -104 +103 @@
+-        screen->drawDepthTextureFan();
++        screen->drawDepthFan();
+@@ -123,3 +122,2 @@
+-    GXSetTexCopySrc(0, 0, 640, 480);
+-    GXSetTexCopyDst(640, 480, GX_TF_RGB565, GX_FALSE);
+-    GXCopyTex(&targetLarge->storage[0], GX_FALSE);
++    mp6_widescreen_copy_view(0, 0, 640, 480, GX_TF_RGB565, GX_FALSE,
++                             targetLarge->storage.data());
+@@ -152,2 +150,2 @@
+-// Vertex attributes used to draw the captured view.
+-static const GXVtxDescList texturedVertexDescriptors[] = {
++// Positions for the depth-writing fan.
++static const GXVtxDescList depthVertexDescriptors[] = {
+@@ -155 +152,0 @@
+-    { GX_VA_TEX0, GX_DIRECT },
+@@ -159,2 +156,2 @@
+-// Vertex formats used to draw the captured view.
+-static const GXVtxAttrFmtList texturedVertexFormats[] = {
++// The depth fan has no texture or vertex color.
++static const GXVtxAttrFmtList depthVertexFormats[] = {
+@@ -162 +158,0 @@
+-    { GX_VA_TEX0, GX_TEX_ST, GX_F32, 0 },
+@@ -166,2 +162,2 @@
+-// Draws the fan with depth supplied by the 4x4 Z24X8 texture filled with 0xFF.
+-void ScreenCaptureProjection::drawDepthTextureFan()
++// Write the same maximum depth as the original all-0xFF Z24X8 texture.
++void ScreenCaptureProjection::drawDepthFan()
+@@ -171,0 +168,3 @@
++    f32 viewport[6];
++    GXGetViewportv(viewport);
++    GXSetViewport(viewport[0], viewport[1], viewport[2], viewport[3], 1.0f, 1.0f);
+@@ -173,4 +172 @@
+-    GXLoadTexObj(&targetSmall->texture, GX_TEXMAP0);
+-    GXSetNumTexGens(1);
+-    GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+-    GXSetZTexture(GX_ZT_REPLACE, GX_TF_Z24X8, 0U);
++    GXSetNumTexGens(0);
+@@ -178 +174 @@
+-    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL);
++    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR_NULL);
+@@ -187,2 +183,2 @@
+-    GXSetVtxDescv(texturedVertexDescriptors);
+-    GXSetVtxAttrFmtv(GX_VTXFMT0, texturedVertexFormats);
++    GXSetVtxDescv(depthVertexDescriptors);
++    GXSetVtxAttrFmtv(GX_VTXFMT0, depthVertexFormats);
+@@ -191 +186,0 @@
+-    GXTexCoord2f32(0.5f, 0.5f);
+@@ -197 +191,0 @@
+-        GXTexCoord2f32((f32) (0.5 * (1.0f + cosine)), (f32) (0.5 * (1.0f + sine)));
+@@ -200,2 +194,2 @@
+-    GXTexCoord2f32(1.0f, 0.5f);
+-    GXSetZTexture(GX_ZT_DISABLE, GX_TF_Z24X8, 0U);
++    GXEnd();
++    GXSetViewport(viewport[0], viewport[1], viewport[2], viewport[3], viewport[4], viewport[5]);
+@@ -229 +223,3 @@
+-        C_MTXLightPerspective(textureProjection, perspective, 1.2f, 0.5f, -0.5f, 0.5f, 0.5f);
++        const HU3D_CAMERA &camera = Hu3DCamera[0];
++        C_MTXLightPerspective(textureProjection, mp6_widescreen_camera_draw_fov(0, camera.fov),
++                             camera.aspect, 0.5f, -0.5f, 0.5f, 0.5f);
+@@ -259 +255,2 @@
+-}
++    GXEnd();
++}

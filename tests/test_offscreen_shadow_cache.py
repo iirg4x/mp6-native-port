@@ -65,12 +65,20 @@ class OffscreenShadowCache(unittest.TestCase):
                 cache,
                 extract_braced_function(source, "get_offscreen_textures"),
                 extract_braced_function(source, "clear_offscreen_cache"),
+                source[source.index("template <typename Box>\nstatic std::pair<double, double> coordinate_range("):
+                       source.index("static bool outside_certified_clip(")],
+                source[source.index("struct OffscreenPipeline {"):source.index("static void begin_offscreen_target(")],
             ]
         )
 
         with tempfile.TemporaryDirectory(prefix="offscreen-shadow-cache-", dir=ROOT / "build") as temporary:
             directory = Path(temporary)
             (directory / "offscreen_shadow_cache.inc").write_text(subject, encoding="utf-8")
+            decoder = replay_pinned_source("lib/gx/command_processor.cpp")
+            memo = decoder[decoder.index("static struct {", decoder.index("// The ready specialized pipeline found")):
+                           decoder.index("} sDrawPipeline;") + len("} sDrawPipeline;")]
+            (directory / "draw_pipeline.inc").write_text(
+                memo + "\n" + extract_braced_function(decoder, "find_draw_pipeline"), encoding="utf-8")
             executable = directory / "offscreen-shadow-cache.exe"
             compile_result = subprocess.run(
                 [

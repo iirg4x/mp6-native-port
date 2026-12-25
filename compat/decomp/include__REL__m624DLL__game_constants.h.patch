@@ -1,0 +1,10 @@
+--- a/include/REL/m624DLL/game_constants.h
++++ b/include/REL/m624DLL/game_constants.h
+@@ -9 +9,3 @@
+-static long timeLimit = secondsToFrames(30L);
++/* PC: the conversions written out as constants, so each copy is constant-initialized
++ * (tools/gen_rel_state.py rejects dynamic initialization of REL state). */
++static long timeLimit = (60 * 30L);
+@@ -11 +13 @@
+-static float gravity = 0.016666666666666666 * (0.016666666666666666 * cmToWorld(980.665f));
++static float gravity = 0.016666666666666666 * (0.016666666666666666 * (980.665f));

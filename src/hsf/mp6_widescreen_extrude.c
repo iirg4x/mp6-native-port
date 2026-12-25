@@ -1,129 +1,28 @@
-/* MP6 native port -- the shared backdrop-extrude helpers. See
- * include/mp6_widescreen.h for the public contract; this is the real
- * implementation, hoisted out of an earlier file-local static in
- * mdpartydll/mdparty.c so every widescreen-extruded scene (Party Mode,
- * title, file-select, mode-select, opening) shares ONE definition. Lives
- * here, not in the decomp patch tree, because it is genuinely port-original
- * logic with no decomp counterpart to diff against -- and living in
- * src/hsf/ (alongside hsf_load_native.c, the real HSF deserializer
- * this reads the OUTPUT of) means it can #include "game/hu3d.h" directly
- * to reach Hu3DData[]/HSF_DATA/Hu3DModelPosGet/ScaleGet/Set for real.
+/* Widescreen backdrop and margin helpers (contract in include/mp6_widescreen.h).
  *
- * ==========================================================================
- * LIVE re-derivation on window resize
- * ==========================================================================
- * Every function below used to apply EXACTLY ONCE per scene, at setup --
- * fine for a fixed window size, but a live resizable window found the 3D
- * backdrops (this file) and per-scene 3D cameras stay frozen at whatever
- * mp6_widescreen_scale_factor() read when the scene loaded, unlike the 2D
- * layer (game/sprput.c's HuSprDispInit), which already re-derives every
- * frame.
+ * Every helper registers what it touches (a model's native pos/scale/centre, or
+ * a vertex/UV buffer's native snapshot) once, and mp6_widescreen_reapply()
+ * re-derives everything from those baselines with the current k each tick, so
+ * a live resize never compounds. Registration happens even while widescreen is
+ * off, so enabling it later works; k = 1 restores native geometry exactly.
+ * Hu3DModelKill drops a model's registrations; entries also check that their
+ * HSF owner is still live, because model IDs and arena addresses get reused.
  *
- * The fix is NOT "call the existing functions again every frame" -- each
- * one reads the model's CURRENT pos/scale and multiplies by k, so a second
- * call would compound. Instead: every call below REGISTERS the model (or
- * camera, or touched vertex/UV buffer) into a small, persistent registry
- * that caches its NATIVE (pre-extrude) baseline ONCE -- the expensive part
- * (the recursive bbox walk, or the REPEAT mechanism's own hierarchy walk)
- * still runs only once per model instance. A per-frame entry point,
- * mp6_widescreen_reapply(), walks every registry and re-derives EVERY
- * registered model/buffer/camera from its cached native baseline using the
- * CURRENT scale_factor() -- cheap arithmetic, no re-walk. Hooked from
- * src/gx/aurora_bridge.c's VIWaitForRetrace, so a continuous
- * drag-resize converges every frame.
- *
- * Model lifetime: Hu3DModelKill explicitly invalidates owned registrations
- * and frees their host-side native snapshots. Pointer equality alone is
- * insufficient: the arena can reuse both the model ID and every HSF address.
- * The per-frame walker additionally checks for a non-null, live HSF owner.
- * Dead slots are recycled by the next registration. A repeat registration on
- * the SAME live instance just refreshes center/mode and re-applies from
- * the already-cached native values, never re-reading (by then
- * already-extruded) live pos/scale as if it were native.
- *
- * Registration is independent of the current preference and aspect. Cache
- * native baselines even when the scene starts with widescreen OFF, otherwise
- * enabling it later widens the camera but leaves the backdrop unextended.
- * At scale 1 the native geometry is restored exactly and appended panels
- * collapse to zero area. Disabling the feature must run this restore once,
- * not return early with the previous wide geometry still in place.
- *
- * ==========================================================================
- * THE MECHANISM
- * ==========================================================================
- * game/hsfman.c's Hu3DExec builds world = Translate(pos) * Scale(scale) *
- * localVertex -- scale lands in LOCAL space, BEFORE pos's translation, so a
- * plain Hu3DModelScaleSet always scales about local (0,0,0), never about
- * wherever the geometry is actually centered. That's a visual no-op for
- * symmetric geometry, but mdpartydll's "pillar" backdrop has a local-space
- * visual center of (0,500,-750), nowhere near origin -- plain-scaling it
- * grows the geometry away from its own middle, which is exactly what an
- * early attempt revealed as a mismatched flat-white patch.
- *
- * This computes each model's own real visual center and folds a
- * compensating position offset into the same Hu3DModelPosSet/ScaleSet call
- * pair every widescreen site uses, so the center stays put while the
- * extent grows by scale_factor():
- *   newPos   = oldPos + (1 - k) * scale * bboxCenter
- *   newScale = oldScale * k
- * The per-frame reapply re-derives this from a CACHED (oldPos, oldScale)
- * -- always the model's NATIVE values -- so repeated re-application never
- * compounds.
- *
- * ==========================================================================
- * The center must be computed through each sub-object's OWN base
- * transform, not from a flat min/max union
- * ==========================================================================
- * An early version of the bbox pass unioned every sub-object's raw
- * `mesh.min`/`mesh.max` directly, without composing that object's own
- * `mesh.base.pos/rot/scale` -- only correct if every sub-object's base
- * transform is identity, which is NOT a general property of HSF data.
- * game/hsfdraw.c's own reference bbox walker (`PGObjCalc`) instead
- * concatenates each visited object's own base transform onto the
- * accumulated parent matrix BEFORE reading `mesh.min`/`mesh.max` -- i.e.
- * those bounds are defined in the object's PRE-base-transform local frame,
- * not already model-relative. This matters for real: bootDll/boot.c's
- * title screen has a single-mesh model with `base.pos=(0,-104,25)`, a
- * Y-offset larger than its own Y-extent -- naively unioning raw min/max
- * would miscompute its center by that same offset, reproducing the exact
- * "grows away from its own middle" defect this mechanism exists to fix,
- * inside the fix itself.
- *
- * Fixed by `mp6_ws_accum_bbox_r()` below: a recursive walker that mirrors
- * `PGObjCalc`'s own transform composition exactly, starting from
- * `hsf->root` with an IDENTITY parent matrix (the goal is the bbox center
- * relative to the model's own origin, the same frame Hu3DModelPosGet/
- * ScaleGet read/write). Every mesh vertex is transformed by its accumulated
- * matrix before being merged into the running bounds. Retail culling bounds
- * can be cumulative and cannot be used as exact geometry bounds. This walk
- * runs once per model instance (at first registration); the per-frame
- * reapply reuses the cached center, never re-walks.
- *
- * ==========================================================================
- * TEXTURE-AWARE CONTRACT (CLAMP here; REPEAT is the OTHER mechanism, below)
- * ==========================================================================
- * This whole-piece scale-about-center mechanism is for a CLAMP (non-
- * tiling) backdrop -- it enlarges the art, which softens a little at
- * ultra-wide aspects, an accepted tradeoff. A REPEAT (tiling) backdrop
- * needs mp6_widescreen_extrude_model_repeat() below instead.
- *
- * ==========================================================================
- * ROTATION CAVEAT (of the MODEL's own top-level transform, not sub-objects)
- * ==========================================================================
- * The final Hu3DModelPosSet/ScaleSet step assumes the MODEL's own
- * top-level transform is unrotated: world = pos + scale*local, so
- * `center`'s world-space displacement under a scale change is exactly
- * `(1-k)*scale*center` with no basis change (sub-object rotations,
- * handled by the hierarchical bbox walk above, are a different and
- * already-handled concern). A rotated top-level transform would need that
- * offset rotated into world space first -- not handled here. Every call
- * site this project has needed so far was confirmed unrotated at the top
- * level by direct evidence. */
+ * Scaling about the visual centre: Hu3DExec scales in local space before the
+ * translation, so a model whose geometry is off-centre (Party's pillar centre
+ * is (0,500,-750)) would grow away from its middle. The fix folds a position
+ * offset into the same Pos/ScaleSet pair:
+ *   newPos = oldPos + (1 - k) * scale * centre,  newScale = oldScale * k.
+ * The centre comes from mp6_ws_accum_bbox_r, which composes every object's
+ * base transform like PGObjCalc (raw min/max are pre-transform). Assumes the
+ * model's own top-level transform is unrotated. */
 #include "game/hu3d.h"
 #include "game/EnvelopeExec.h"
 #include "mp6_widescreen.h"
+#include "mp6_rt_scene.h"
 #include "mp6_savestate.h" /* mp6_widescreen_savestate_rehydrate() */
 #include "mp6_gxarray_registry.h" /* grown vertex/ST buffers re-register their real byte size */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,34 +33,9 @@ static BOOL mp6_ws_model_live(HU3D_MODELID modelId, const HSF_DATA *hsf)
         && modelId < HU3D_MODEL_MAX && Hu3DData[modelId].hsf == hsf;
 }
 
-/* Investigative diagnostic: dumps a model's own HSF_OBJ_MESH sub-objects
- * (name/vertex-buffer count/bbox/base transform) and its attribute pool
- * (wrapS/wrapT/linked bitmap name) -- the facts needed to find an
- * off-center bbox and confirm a backdrop piece's wrap mode before writing
- * a new extrude call for it. Zero output and one getenv (uncached -- this
- * runs at most a handful of times per process, at scene setup, never
- * per-frame, so caching isn't worth the complexity) when MP6_WS_HSF_DIAG
- * is unset. Diagnostic only: prints state, never changes behavior. Every
- * temporary call site that uses this is removed again once the scene's
- * wrap-mode/bbox facts are confirmed and the real extrude call is
- * written. */
-void mp6_widescreen_debug_dump_model(HU3D_MODELID modelId, const char *label);
-
-/* ==========================================================================
- * Shared recursive hierarchy walk (Pass 1 for BOTH mechanisms below):
- * mirrors game/hsfdraw.c's own PGObjCalc exactly (mtxRot + PSMTXScale +
- * PSMTXConcat + mtxTransCat per node, then parent-concat), starting from
- * an IDENTITY matrix at hsf->root (not the model's own top-level
- * transform -- this computes the bbox center relative to the MODEL's own
- * origin, the same frame Hu3DModelPosGet/ScaleGet read/write). Skips
- * HSF_OBJ_CAMERA/HSF_OBJ_LIGHT entirely (no case in PGObjCall's own
- * dispatch switch either) and does not recurse into HSF_OBJ_REPLICA's
- * own children (its mesh.min/max slot is a union with a `replica`
- * pointer, not real bbox data, and this project's actual call sites never
- * exercise replicas -- see the .h file's own note on this). Called
- * exactly once per model instance (from the registry upsert below), never
- * per-frame -- the per-frame reapply reuses the cached result.
- * ========================================================================== */
+/* Bounding box through the hierarchy, from the model's origin, composing each
+ * node like game/hsfdraw.c's PGObjCalc. Skips cameras and lights and doesn't
+ * enter replicas (their min/max slot is a pointer). Runs once per model. */
 static void mp6_ws_accum_bbox_r(HSF_OBJECT *object, Mtx parentMtx, HuVecF *bmin, HuVecF *bmax, BOOL *any)
 {
     Mtx rotMtx, mtx;
@@ -231,15 +105,7 @@ static BOOL mp6_ws_model_center(HSF_DATA *hsf, HuVecF *outCenter)
     return TRUE;
 }
 
-/* ==========================================================================
- * Model pos/scale registry -- CLAMP mechanisms (isotropic/XY/XZ/
- * horizontal). Caches each extruded model's NATIVE pos/scale/center ONCE;
- * mp6_widescreen_reapply() (bottom of this file) re-derives from that cache
- * every frame using the CURRENT scale_factor(), so a live resize converges
- * without ever compounding (see the file header's "live re-derivation"
- * section for the full "why not just re-call the existing function"
- * reasoning).
- * ========================================================================== */
+/* ---- Model pos/scale registry (CLAMP whole-model treatments) ---- */
 typedef enum {
     MP6_WS_MODE_ISO = 0,        /* all three axes -- mp6_widescreen_extrude_model() */
     MP6_WS_MODE_XY,              /* X+Y only -- mp6_widescreen_extrude_model_xy() */
@@ -376,15 +242,8 @@ static void mp6_ws_extrude_generic(HU3D_MODELID modelId, MP6WSExtrudeMode mode)
         return;
     }
     if (freshInstance) {
-        /* First time this EXACT (modelId, hsf) pairing has been seen --
-         * Hu3DModelPosGet/ScaleGet right now are genuinely NATIVE (every
-         * call site in this project calls the extrude functions exactly
-         * once, immediately after Hu3DModelCreate/CreateData, before
-         * anything else touches pos/scale). Cache them as the baseline
-         * every future re-apply (this call AND every later resize via
-         * mp6_widescreen_reapply()) derives from -- never re-read after
-         * this point, so a hypothetical repeat call on the SAME instance
-         * can't mistake an already-extruded value for native. */
+        /* First sight of this (modelId, hsf): pos/scale are still native (every call
+                 * site runs right after model creation), so cache them as the baseline. */
         e->modelId = modelId;
         e->hsf = hsf;
         Hu3DModelPosGet(modelId, &e->nativePos);
@@ -401,186 +260,36 @@ void mp6_widescreen_extrude_model(HU3D_MODELID modelId)
     mp6_ws_extrude_generic(modelId, MP6_WS_MODE_ISO);
 }
 
-/* ==========================================================================
- * XY-only variant, for a backdrop with real Z-depth that the isotropic
- * mechanism pushes toward the camera's own far clip plane
- * ==========================================================================
- * A first attempt at file-select's own residual black notch (see
- * filesel.c.patch's own call-site comment for the measured-in-pixels
- * finding) tried mp6_widescreen_extrude_model() with an extra multiplier
- * on top of scale_factor() (more of the SAME isotropic x/y/z growth) --
- * confirmed WRONG by direct recapture, not assumed: it made the backdrop
- * mostly VANISH (replaced by plain black clear, a single soft glow left
- * over) instead of closing the gap. Root-caused via the HSF diagnostic
- * dump's own per-sub-object bbox data: this backdrop is not a flat plane
- * -- its 5 sub-objects span real local-Z depth (roughly -3444..+3454
- * relative to the model's own computed center, comparable to or exceeding
- * its own X/Y extent), and the isotropic formula grows Z by the identical
- * factor it grows X/Y. Hand-checked against this scene's own camera
- * (fileseldll/filesel.c's camera bit 2, zoom/distance 2800, FOV 10 deg)
- * and its far clip (15000.0f, same call): the deepest sub-object's own
- * farthest local-Z point is ALREADY within roughly 100 units of the far
- * clip at the plain, unmultiplied scale_factor() this project already
- * ships -- any extra multiplier on Z pushes it past 15000, and this
- * engine's own per-object cull check (ObjCullCheck, referenced by this
- * same file's REPEAT-mechanism comment below) then drops the WHOLE
- * sub-object, not just its far edge -- explaining both the catastrophic
- * result of adding more isotropic scale, and quite plausibly the ORIGINAL
- * small, animation-position-dependent notch this fix targets (this
- * backdrop's own slow ambient motion can plausibly walk a marginal
- * sub-object across that same ~15000 threshold as it plays).
- *
- * Fix: grow ONLY X and Y by scale_factor() (matching what the isotropic
- * mechanism already contributes on those two axes); leave Z completely
- * untouched, so this backdrop's own Z depth never grows past whatever
- * margin it already has against the far clip, regardless of how wide the
- * window gets. Coverage-wise this loses nothing: the camera never needed
- * MORE depth to fill a wider frame in the first place (aspect widening is
- * purely a screen-space/X-Y concern for a backdrop that already sat at a
- * fixed, safe distance) -- only Z's own incidental, coverage-irrelevant
- * growth (and its clipping risk) is removed. */
+/* X/Y only: file-select's backdrop has real depth, and growing Z pushed
+ * sub-objects past the far plane, where ObjCullCheck drops them whole. */
 void mp6_widescreen_extrude_model_xy(HU3D_MODELID modelId)
 {
     mp6_ws_extrude_generic(modelId, MP6_WS_MODE_XY);
 }
 
-/* ==========================================================================
- * XZ-only variant, for a horizontal ground-plane backdrop whose Y-extent
- * is ~0
- * ==========================================================================
- * mdpartydll/mdparty.c's Party-floor model ("yuka", DATA_mdparty+1,
- * fn_1_861C's obj->mdlId[1]) is a flat horizontal plane the play-circle and
- * character-stand positions sit on -- left untouched at first, so at
- * wide/ultra-wide aspects its own native-authored left/right edges become
- * visible past the camera's own Hor+-widened FOV (an accepted tradeoff of
- * this exact camera's own widen). The isotropic mechanism is the wrong
- * tool here: growing Y too would lift/lower the floor's own world-height
- * for no reason (its Y-extent is ~0 -- there is no "vertical coverage"
- * concern, unlike a wall-style backdrop). Growing only X and Z -- the two
- * axes that actually widen this plane's own footprint -- pushes its edges
- * further out while its Y-height and its own computed center (the
- * play-circle) stay exactly where they were, keeping every character-stand
- * position registered correctly. Same CLAMP-only, unrotated-top-level-
- * transform contract as every other variant in this file (confirmed:
- * GX_CLAMP per this model's own HSF diagnostic dump, and fn_1_861C never
- * calls Hu3DModelRotSet on this model, leaving Hu3DModelCreateData's own
- * default rot=(0,0,0)). */
+/* X/Z only: Party's floor ("yuka") keeps its height, so the play circle and
+ * character stands stay registered. */
 void mp6_widescreen_extrude_model_xz(HU3D_MODELID modelId)
 {
     mp6_ws_extrude_generic(modelId, MP6_WS_MODE_XZ);
 }
 
-/* ==========================================================================
- * Horizontal-only variant, for a FLAT/2D-style "cover collage" asset
- * ==========================================================================
- * mp6_widescreen_extrude_model() above is ISOTROPIC -- it grows x/y/z by
- * the identical scale_factor(), which is exactly right for a genuine 3D
- * backdrop (Party Mode's ring/pillar, title/file-select/opening's own
- * distant scenery) where "more of the same picture, undistorted" is the
- * goal. It is the WRONG tool for an asset that is really a flat, 2D-style
- * "cover" composite meant to fill the SCREEN rather than occupy 3D space:
- * growing every axis together also zooms the vertical framing by the same
- * factor, cropping top/bottom exactly as much as it widens -- confirmed
- * needed for real (not speculative) by bootDll/boot.c's own title screen
- * (TitleMdlId[0..2], the "MARIO PARTY 6" cast-collage): the isotropic
- * extrude visibly zoomed it (Mario's own hat clipping the top edge at
- * 2.17:1), a regression that was explicitly rejected: "just scale the
- * backdrop horizontally, don't zoom." Investigation confirmed the title
- * collage has no separable background layer to treat differently (no
- * GX_REPEAT anywhere in its attribute pool either, so the REPEAT mesh+UV
- * path doesn't apply): it is one flat composite of ~33 real HSF_OBJ_MESH
- * quads (character-portrait billboards + rotated decoration/color-split
- * pieces, all at similar shallow Z) with Mario/characters/logo text all
- * baked together -- see boot.c.patch's own call-site comment for the full
- * per-object breakdown. For exactly this shape of asset, the fix is to
- * widen ONLY the horizontal axis and leave vertical framing byte-identical
- * to native.
- *
- * Same derivation as mp6_widescreen_extrude_model()'s own formula (this
- * file's top header comment has the full walkthrough), just applied to X
- * alone -- Y and Z are left completely untouched (not even re-written with
- * their own unchanged value's worth of math; genuinely skipped):
- *   newPos.x   = oldPos.x + (1 - k) * scale.x * center.x
- *   newScale.x = oldScale.x * k
- *   newPos.y/z, newScale.y/z: unchanged
- * so a model whose live scale/pos is already native on Y/Z (true for every
- * call site this project has needed so far) stays EXACTLY native on those
- * two axes while X grows and re-centers exactly as
- * mp6_widescreen_extrude_model() would have grown ALL three. Requires the
- * same unrotated-top-level-transform precondition as the isotropic
- * function (see its own comment) -- additionally requires world X to
- * genuinely be the camera's own horizontal screen axis (i.e. the camera's
- * own "up" vector is not rotated away from (0,1,0) either -- a roll would
- * mix X/Y on screen); confirmed true for boot.c's title camera specifically
- * -- not asserted generically for a future caller.
- *
- * Same native-baseline registration contract as mp6_widescreen_extrude_model().
- * Invalid models are ignored. */
+/* X only: the title collage is one flat composite with no separate
+ * background, and isotropic growth zoomed it vertically (Mario's hat
+ * clipped). newPos.x = oldPos.x + (1 - k) * scale.x * centre.x,
+ * newScale.x = oldScale.x * k; Y and Z untouched. */
 void mp6_widescreen_extrude_model_horizontal(HU3D_MODELID modelId)
 {
     mp6_ws_extrude_generic(modelId, MP6_WS_MODE_HORIZONTAL);
 }
 
-/* ==========================================================================
- * REPEAT (tiling) mechanism -- mesh+UV edge extrude
- * ==========================================================================
- * Confirmed needed for real by mode-select's ocean plane ("sea"/"sea1",
- * mdsel.c's fn_1_6F40 mdlId[1]) -- GX_REPEAT wrapping (wrapS=wrapT=1),
- * where a whole-piece scale-about-center (the CLAMP mechanism) would
- * stretch the tile pattern -- fine for a one-off painted image, wrong for
- * a texture whose entire visual point is a uniform repeating pattern.
- *
- * Mechanism: scales BOTH the raw LOCAL vertex positions AND the raw ST
- * (UV) texture coordinates of every HSF_OBJ_MESH sub-object about their
- * own centers by scale_factor() -- mutating the live HSF_MESH.vertex->
- * data/.st->data arrays in place. Confirmed safe: game/hsfdraw.c's
- * objMesh re-binds GX_VA_POS/GX_VA_TEX0 from those exact live pointers on
- * every draw (the same live-buffer-mutation mechanism this engine's own
- * skinning/morph systems already rely on every frame, not a
- * display-list-baked snapshot).
- *
- * Scaling position AND UV by the SAME factor about their own centers
- * keeps "world units per texture repeat" exactly unchanged -- MORE of the
- * same native-size tiles become visible over the grown extent, instead of
- * the same tile COUNT being resampled larger (blurry). Unlike
- * mp6_widescreen_extrude_model(), this does NOT touch the model's
- * top-level Hu3DModelPosSet/ScaleSet at all -- the "grow about center"
- * happens entirely inside local/authored vertex space, and each touched
- * sub-object's own authored min/max bbox is updated to match so culling
- * stays correct.
- *
- * PER-OBJECT LOCAL CENTER: the model-level `center` is in MODEL-local
- * space, but each sub-object's own raw vertex buffer is in THAT OBJECT's
- * own PRE-base-transform local space (same finding as the CLAMP
- * mechanism's own fix, above) -- so mutating a sub-object's vertices
- * "about `center`" directly would mix incompatible frames whenever that
- * object's base transform isn't identity. Resolved by mapping `center`
- * back into each object's own local frame via its accumulated
- * translation/scale, tracked as plain per-axis running products/sums
- * rather than a full matrix -- exact whenever no rotation appears
- * anywhere from the root down (true for mode-select's "sea"/"sea1"). A
- * sub-object reached through any rotation is left UNTOUCHED (skipped, not
- * guessed) rather than silently mis-transformed.
- *
- * ==========================================================================
- * Dynamic re-tiling on resize -- native-snapshot registry
- * ==========================================================================
- * Direct in-place mutation is NOT safe to call twice on the same live
- * buffer -- a second pass would scale the already-grown positions again,
- * compounding. So every touched vertex buffer, ST buffer, and per-object
- * min/max pair is registered ONCE (a malloc'd copy of its native,
- * pre-extrude contents snapshotted the first time that pointer is seen)
- * and re-derived every frame from that cached snapshot -- the same
- * "cache native once, recompute every frame" strategy as the CLAMP model
- * registry, applied per buffer instead of per model. The hierarchy walk
- * itself runs only once per model instance; the per-frame pass is a flat
- * loop over the already-flattened registry, no re-walk. Registering the
- * SAME buffer pointer twice (e.g. two sub-objects sharing one buffer) is
- * safe -- the second visit finds it already registered and skips
- * re-snapshotting, but still re-applies correctly. Liveness for the
- * per-frame walker: each entry stores the owning modelId and hsf pointer
- * at registration time, checked exactly like the CLAMP model registry --
- * a dead or reused slot is skipped, never resurrected. */
+/* ---- REPEAT treatment: scale vertices and UVs together ----
+ * For tiling textures (mode-select's ocean): scaling positions and UVs by k
+ * about their centres keeps world units per repeat, so more native-size tiles
+ * show. The live buffers are rewritten in place (hsfdraw rebinds them every
+ * draw) and each object's min/max follows, for culling. The model centre is
+ * mapped into each object's local frame through accumulated translation and
+ * scale; objects reached through a rotation are skipped rather than guessed. */
 typedef struct {
     void *ptr;             /* live target: vb->data, stb->data, or &object->mesh.mesh.min/.max */
     float *native;         /* malloc'd once: pristine (pre-extrude) snapshot, same layout as *ptr */
@@ -610,19 +319,7 @@ typedef struct {
     HSF_DATA *hsf;
 } MP6WSRepeatCtx;
 
-/* Matches by raw pointer AND liveness (Hu3DData[modelId].hsf must still
- * equal the hsf captured at registration) -- a heap allocator can and does
- * hand the SAME address to a NEW, unrelated model after an old one is
- * killed (game/hsfman.c's LoadHSF/HuMemDirectFree; a repeatedly-revisited
- * scene like mode-select's own ocean plausibly recreates its buffers at
- * the same freed address each time). Without the liveness check, a brand
- * new model's first-ever touch of such a reused address would be
- * mistaken for "already registered" and skip re-snapshotting -- applying
- * a STALE native snapshot (captured from the unrelated old model) to the
- * new model's vertex data, corrupting it. Returning NULL here for a
- * pointer-match-but-dead-owner makes the caller treat it exactly like a
- * fresh pointer (mp6_ws_repeat_alloc's own recycling may even hand back
- * this SAME now-dead slot, which is correct and intended). */
+/* Match by buffer pointer and by the owning model's HSF still being live. */
 static MP6WSRepeatEntry *mp6_ws_repeat_find(void *ptr)
 {
     s16 i;
@@ -650,16 +347,7 @@ static MP6WSRepeatEntry *mp6_ws_repeat_alloc(void)
 
 static void mp6_ws_repeat_apply(MP6WSRepeatEntry *e, float k)
 {
-    /* A savestate restore leaves this registry's GAME half valid
-     * (ptr/hsf/modelId are arena addresses and ids, all restored) but
-     * nulls its HOST half -- `native` pointed into the capturing
-     * process's C runtime heap, which does not exist in the restoring
-     * process. mp6_widescreen_savestate_rehydrate() sets it NULL; this
-     * early-out keeps the per-frame re-apply from dereferencing it before
-     * the registrar re-snapshots. Skipping a frame's re-apply is
-     * harmless: the geometry in the arena is already extruded (that is
-     * what was captured), and the next register call re-takes the
-     * snapshot. */
+    /* No native snapshot yet (or none restored): leave the geometry as is. */
     if (e->native == NULL || e->count <= 0) {
         return;
     }
@@ -686,14 +374,7 @@ static void mp6_ws_repeat_apply(MP6WSRepeatEntry *e, float k)
     }
 }
 
-/* Registers `ptr` (if not already registered) with a fresh malloc'd native
- * snapshot of its CURRENT contents, then applies it (from that snapshot)
- * at the given k -- safe whether this is the first-ever touch (current ==
- * native) or a repeat visit within the same walk (native already cached,
- * re-applies from it instead of re-snapshotting the by-then-scaled live
- * data). Silently skips tracking (falls back to leaving `ptr` at whatever
- * it already held) on allocation/registry exhaustion, which this project's
- * real ocean-plane-sized meshes are not expected to hit. */
+/* Register ptr with a fresh native snapshot (once) and apply. */
 static void mp6_ws_repeat_register_and_apply(HU3D_MODELID modelId, HSF_DATA *hsf, void *ptr, s32 count, s16 stride,
                                               const HuVecF *center3, const HuVec2f *center2, float k)
 {
@@ -867,87 +548,11 @@ void mp6_widescreen_extrude_model_repeat(HU3D_MODELID modelId)
     GXInvalidateVtxCache();
 }
 
-/* ==========================================================================
- * Selective per-sub-object horizontal CLAMP extrude, rotation-aware -- for
- * a model that MIXES foreground content (that must stay native) with
- * background content (that should widen) in ONE HSF model, at the
- * sub-object level.
- * ==========================================================================
- * Confirmed needed for real (not speculative) by bootDll/boot.c's title
- * screen: TitleMdlId[2] ("STAR")'s 65 sub-objects are ~33 real HSF_OBJ_MESH
- * quads -- 18 character-portrait billboards ("chara01..18"), the copyright
- * line ("copy"), an internal "6"-numeral duplicate ("rogo"), and ~12
- * "grid*"/"hikari" color-split/confetti decoration quads -- ALL living in
- * ONE model (HSF diagnostic dump, this session). Every mechanism above
- * operates on a whole MODEL (top-level Hu3DModelPosSet/ScaleSet) -- there is
- * no way to widen only SOME of a model's own sub-objects with those. This
- * mechanism instead mutates the chosen sub-objects' own raw LOCAL vertex
- * buffer (never the model's top-level transform, never any non-chosen
- * sub-object's data), selected by a caller-supplied name predicate (e.g.
- * "starts with grid, or is hikari").
- *
- * WHY VERTEX-BUFFER MUTATION, NOT THE OBJECT'S OWN base.pos/scale FIELDS:
- * `game/hsfdraw.c`'s `PGObjCalc` (the same reference transform-composer
- * `mp6_ws_accum_bbox_r` above mirrors) reads `object->mesh.curr` instead of
- * `object->mesh.base` whenever the OWNING MODEL has an active motion
- * (`attachMotionF`, set from `modelP->motId != HU3D_MOTIONID_NONE`) --
- * TitleMdlId[2] has exactly this (its whole reveal sequence is a baked
- * motion), so EVERY sub-object in it, matched or not, is actually
- * transformed from `curr` at draw time, which the motion system overwrites
- * every frame from its own keyframe data. Writing to `base.pos/scale` here
- * would therefore be silently ineffective (confirmed by direct source
- * reading, not assumed). The raw vertex buffer is a different, ORTHOGONAL
- * layer: `curr`/`base` describe how the whole quad (rigid body) is placed,
- * while the vertex buffer describes the quad's OWN shape in its own local
- * frame -- mutating the shape is invisible to and unaffected by whichever
- * transform field the motion system is driving, so it works identically
- * whether or not a motion is attached. This is the exact same "touch the
- * mesh data, not the transform" strategy the REPEAT mechanism above already
- * uses, for an analogous reason (there, avoiding double-application on
- * REPEAT wrap; here, sidestepping the base/curr ambiguity entirely).
- *
- * ROTATION-AWARE, VIA THE ENGINE'S OWN MATRIX MATH (not hand-derived trig):
- * several of the title's own "grid*" sub-objects carry a real, non-zero
- * `base.rot.z` (confirmed by HSF diagnostic dump -- e.g. "grid10"
- * baseRot.z=-206.92, part of the diagonal color-split/confetti look), so
- * that object's own LOCAL +X axis is NOT the screen-horizontal axis --
- * naively scaling local vertex.x for such an object would stretch it along
- * whatever diagonal its own rotation points, not horizontally on screen.
- * Fixed by building this object's own real forward matrix EXACTLY the way
- * `mp6_ws_accum_bbox_r` above already does (`mtxRot` + `PSMTXScale` +
- * `PSMTXConcat` + `mtxTransCat`, object-local-to-model-space), transforming
- * each native vertex through it to reach MODEL space, applying the "grow X
- * about the shared center, leave Y/Z alone" formula THERE (where world/model
- * X genuinely is screen-horizontal, per this file's own established
- * unrotated-top-level-transform precondition), then mapping back to local
- * space via `PSMTXInverse` of that SAME matrix. This is exact for any
- * combination of base pos/rot/scale (not an approximation, and not a second,
- * independently-hand-derived formula that could silently disagree with the
- * bbox walker's own rotation convention) -- it degenerates to a plain
- * "scale local x about center" for the (majority of) objects whose own
- * `base.rot` is zero, with no special-case branch needed.
- *
- * PRECONDITION (documented, not generically handled): each selected object
- * is assumed a DIRECT child of `hsf->root` (parent's own transform is
- * identity) -- true for every "grid*"/"hikari" object this call site needs
- * (flat billboard quads, no skeletal nesting), matching this file's own
- * established pattern of flagging an unhandled generalization rather than
- * silently mis-transforming a future, differently-shaped caller.
- *
- * The shared `center` is `mp6_ws_model_center()`'s own hierarchical bbox
- * center (the SAME derived value every other mechanism in this file already
- * uses) -- not a hand-picked constant -- so this reuses the one proven,
- * already-verified center computation instead of adding a second one scoped
- * to just the selected subset.
- *
- * Dynamic registry: identical "malloc a native snapshot once per live
- * vertex-buffer pointer, re-derive from it every frame with the CURRENT k"
- * strategy as the REPEAT mechanism, keyed by buffer pointer + owning
- * modelId/hsf for the same liveness reason. Also updates the sub-object's
- * OWN authored `mesh.min`/`max` (re-derived fresh from the transformed
- * vertex extents each apply, since a rotation mixes axes -- unlike the
- * REPEAT mechanism's axis-aligned scale-about-center, min/max cannot just be
- * scaled directly here) so a cull test against it stays correct. */
+/* ---- Selective horizontal extrude ----
+ * Grows only the matching direct children of the root about the model centre,
+ * by rewriting their vertex buffers: the model's motion owns the objects'
+ * transforms, so base.pos/scale writes wouldn't stick. Rotated objects are
+ * handled through the full matrix. */
 typedef int (*MP6WSNameMatchFn)(const char *name);
 
 #define MP6_WS_COMPONENT_VERTICES 1024
@@ -966,6 +571,7 @@ typedef struct {
     HU3D_MODELID modelId;
     HSF_DATA *hsf;
     float outerRadiusSq;    /* optional validated component split in local XZ */
+    float marginStart;      /* keep the middle of a finite panorama at native scale */
     u8 rigidPart[MP6_WS_COMPONENT_VERTICES]; /* 0: scale, otherwise rigidCenterX index+1 */
     float rigidCenterX[MP6_WS_RIGID_LIMIT];
     u8 uniform;             /* also scale model-space Y about pivotY (no distortion) */
@@ -1007,16 +613,7 @@ static MP6WSSelectiveEntry *mp6_ws_selective_alloc(void)
 
 static void mp6_ws_selective_apply(MP6WSSelectiveEntry *e, float k)
 {
-    /* A savestate restore leaves this registry's GAME half valid
-     * (ptr/hsf/modelId are arena addresses and ids, all restored) but
-     * nulls its HOST half -- `native` pointed into the capturing
-     * process's C runtime heap, which does not exist in the restoring
-     * process. mp6_widescreen_savestate_rehydrate() sets it NULL; this
-     * early-out keeps the per-frame re-apply from dereferencing it before
-     * the registrar re-snapshots. Skipping a frame's re-apply is
-     * harmless: the geometry in the arena is already extruded (that is
-     * what was captured), and the next register call re-takes the
-     * snapshot. */
+    /* No native snapshot yet: leave the geometry as is. */
     if (e->native == NULL || e->count <= 0) {
         return;
     }
@@ -1036,6 +633,10 @@ static void mp6_ws_selective_apply(MP6WSSelectiveEntry *e, float k)
         HuVecF world, grown, back;
         PSMTXMultVec(e->fwdMtx, &src[j], &world);
         grown.x = e->center.x + k * (world.x - e->center.x);
+        if (e->marginStart > 0.f) {
+            float edge = fmaxf(fabsf(world.x) - e->marginStart, 0.f);
+            grown.x = world.x + copysignf(edge, world.x) * (3.f * (k - 1.f));
+        }
         if (e->uniform) {
             /* Cover the exact frame edge despite rasterization rounding. */
             float cover = k * 1.01f;
@@ -1148,6 +749,33 @@ void mp6_widescreen_extrude_model_selective_horizontal(int16_t modelId, MP6WSNam
     GXInvalidateVtxCache();
 }
 
+/* The center pair ends at X = +/-3836. Leave the painted moon, islands,
+ * and the rest of the playable view alone. Adjacent panels get the same
+ * piecewise transform at every shared vertex, including the lower haze. */
+void mp6_widescreen_extend_bay_horizon(int16_t modelId)
+{
+    if (!Hu3DData || (unsigned)modelId >= HU3D_MODEL_MAX) return;
+    HSF_DATA *hsf = Hu3DData[modelId].hsf;
+    if (!hsf) return;
+    for (int i = 0; i < hsf->objectNum; ++i) {
+        HSF_OBJECT *o = &hsf->object[i];
+        const char *name = o->name;
+        if (o->type != HSF_OBJ_MESH || !name || !o->mesh.vertex ||
+            !o->mesh.vertex->data || o->mesh.vertex->count <= 0) continue;
+        if (!strncmp(name, "bgdaylight", 10)) name += 10;
+        else if (!strncmp(name, "bgnight", 7)) name += 7;
+        else if (!strncmp(name, "bgdk", 4) || !strncmp(name, "bgnk", 4)) name += 4;
+        else continue;
+        if (!*name || name[1] || !strchr("123678", *name)) continue;
+        MP6WSSelectiveEntry *e = mp6_ws_selective_register(modelId, hsf, o, (HuVecF){0}, 0.f);
+        if (e) {
+            e->marginStart = 4000.f;
+            mp6_ws_selective_apply(e, mp6_widescreen_scale_factor());
+        }
+    }
+    GXInvalidateVtxCache();
+}
+
 void mp6_widescreen_scale_backdrop(int16_t modelId, const char *objName, int anchor)
 {
     HSF_DATA *hsf;
@@ -1195,66 +823,11 @@ void mp6_widescreen_scale_backdrop(int16_t modelId, const char *objName, int anc
     }
 }
 
-/* ==========================================================================
- * Selective per-sub-object horizontal REPOSITION (never resize, never
- * re-root) -- for decorations that must
- * track a stretching sibling plane's own widening WITHOUT being distorted
- * OR losing their own independent per-object animation
- * ==========================================================================
- * Confirmed needed for real (not speculative) by mdseldll/mdsel.c's
- * mode-select sky (mdlId[2]): the first cut of this fix (matching ONLY
- * "sora", leaving every "cloud*"/"star*" object completely untouched) left
- * clouds/stars at a FIXED native position while "sora"'s own checkered
- * day/night boundary widens out from the shared center -- some clouds ended
- * up over the (now-wider) night half and some stars over the day half. A
- * SECOND on-device report caught a regression in this lane's own first
- * attempt at fixing THAT: an earlier revision of this function mutated each
- * matched object's own raw VERTEX BUFFER (the same technique
- * mp6_widescreen_extrude_model_selective_horizontal() above correctly uses
- * for "sora" itself) -- but unlike "sora" (one single backdrop plane with
- * no per-instance identity), each cloud/star natively animates
- * INDEPENDENTLY on its own root/joint (its own drift/float motion track);
- * overwriting every vertex from a cached native snapshot every frame
- * fights/freezes whatever that object's own per-root animation was doing to
- * its rendered result, and reads on-device as "they all moved together
- * as one group" -- a real, confirmed regression, not a false alarm.
- *
- * Root-caused via direct source reading of game/hsfmotion.c's
- * `Hu3DMotionExec()` (the actual per-frame keyframe evaluator), not guessed:
- * every object's `mesh.curr` is reset from `mesh.base` FIRST, unconditionally,
- * for every UNANIMATED channel (`objP->mesh.curr.pos.x = objP->mesh.base.
- * pos.x;` when no force-override is set) -- then ONLY the channels that
- * genuinely have their own keyframe track get overwritten with an absolute
- * interpolated value, via `GetObjTRXPtr()`, which itself resolves EXCLUSIVELY
- * to `&objPtr->mesh.curr.*` fields -- `mesh.base` is never written by
- * animation playback at all, confirmed by grepping every `GetObjTRXPtr`
- * case. This means each object's own "rest" position (`base.pos`) is
- * exactly the value that flows into `curr.pos` for any channel that object's
- * own track data doesn't drive -- i.e. a plain, permanent write to
- * `mesh.base.pos.x` is the semantically CORRECT "move its resting position"
- * operation: any Y-bob/rotation drift the object's own per-root motion track
- * independently animates every frame is completely undisturbed (this
- * function never touches `curr`, never touches vertex data, never touches
- * any OTHER object's own track/root), while its X position permanently
- * shifts to track "sora"'s own widening boundary. No matrix math is needed
- * at all here (unlike the vertex-mutation mechanisms above) -- `base.pos.x`
- * is already expressed directly in this object's OWN PARENT-relative frame,
- * the same frame the shared model center is computed in, so the "scale
- * outward from center by k" relationship applies to it directly:
- * `newBaseX = centerX + k*(nativeBaseX - centerX)`, cached natively once
- * (`e->nativeBaseX`, `e->centerX`) and re-derived every frame from the
- * live k, same dynamic-registry pattern as every other mechanism here.
- *
- * Precondition (documented, not generically handled): the matched object's
- * own X position is not ALSO independently keyframed by its own motion data
- * (true for every real call site so far -- mode-select's own cloud/star
- * drift is a Y-bob/rotation animation, confirmed by this fix's own on-device
- * verification showing each one still drifting independently after this
- * change) -- an object whose own track DOES drive HSF_CHANNEL_POSX would
- * have its curr.pos.x overwritten by that track's own interpolated value
- * every frame regardless of what this function sets base.pos.x to, exactly
- * mirroring the same "already using this channel for something else" caveat
- * every base/curr-touching mechanism in this project has to respect. */
+/* ---- Selective reposition: move rest X only ----
+ * Writes mesh.base.pos.x, never curr or vertices: Hu3DMotionExec resets curr
+ * from base each frame for channels without keys, so each object's own drift
+ * animation survives. Mode-select's clouds and stars stay on their day/night
+ * side of the widening split. */
 typedef struct {
     HSF_OBJECT *obj;         /* direct pointer into hsf->object[] -- stable for the model instance's lifetime */
     float nativeBaseX;        /* cached native base.pos.x, read once at first registration */
@@ -1309,65 +882,16 @@ static MP6WSRepositionEntry *mp6_ws_reposition_alloc(void)
 
 static void mp6_ws_reposition_apply(MP6WSRepositionEntry *e, float k)
 {
-    /* A plain, permanent write to this object's own REST position -- never
-     * curr, never vertex data, never any other object's own root. Safe to
-     * call every frame with the same k (idempotent): recomputed fresh from
-     * the cached NATIVE baseline every time, never compounding.
-     *
-     * `e->bias` generalizes the original `centerX + k*(nativeBaseX-
-     * centerX)` to `nativeBaseX + bias*(k-1)*(nativeBaseX-centerX)` --
-     * algebraically identical to the original at bias=1.0f (expand:
-     * nativeBaseX + (k-1)*(nativeBaseX-centerX) = centerX + k*(nativeBaseX-
-     * centerX)), and still exactly native at k=1 for ANY bias value (the
-     * (k-1) factor is zero), so a caller that never opts in (bias=1.0f,
-     * e.g. mode-select's own stars) is byte-for-byte unchanged from before
-     * this existed. */
+    /* Recomputed from the native baseline every tick:
+         * x = native + bias * (k - 1) * (native - centerX); exactly native at k = 1. */
     e->obj->mesh.base.pos.x = k == 1.0f ? e->nativeBaseX
         : e->nativeBaseX + e->bias * (k - 1.0f) * (e->nativeBaseX - e->centerX);
 
-    /* The formula above scales an object's own offset FROM the divide, so
-     * an object that starts NEAR the divide has a (nativeBaseX - centerX)
-     * term near zero and therefore barely moves no matter how large `bias`
-     * gets -- no bias value can pull mode-select's own divide-straddling
-     * clouds fully off the night half ("I don't want any cloud on the
-     * night side"). A hard day-side floor does. Gated on k>1 so the
-     * native aspect keeps its exactly-native rest positions (byte-
-     * identical), matching the same "zero out at native k" contract every
-     * mechanism in this file follows; MP6_WS_NO_CLAMP keeps every
-     * non-opting caller (e.g. the stars) on the unclamped path. */
+    /* Objects near the divide barely move under any bias, so a day-side floor
+         * pushes them across (only when k > 1). */
     if (k > 1.0f && e->obj->mesh.base.pos.x < e->clampMinX) {
         e->obj->mesh.base.pos.x = e->clampMinX;
     }
-}
-
-/* Exposes `mp6_ws_model_center()`'s own x component so a caller that needs
- * to invoke mp6_widescreen_extrude_model_selective_reposition_x() MORE
- * THAN ONCE for the SAME model (e.g. mode-select's sky: once for stars,
- * once for clouds, with different biases) can snapshot the center ONE
- * time and pass the IDENTICAL value to every call, rather than each call
- * recomputing it fresh and getting a DIFFERENT answer depending on what
- * the PREVIOUS call already mutated -- see
- * mp6_widescreen_extrude_model_selective_reposition_x()'s own updated
- * comment for why that matters (it is not just a documentation nit:
- * `mp6_ws_accum_bbox_r()`'s transform composition reads each object's own
- * CURRENT `mesh.base.pos`, so an earlier reposition call's write is visible
- * to a later call's own center recomputation, silently shifting the
- * reference point the second call's `(nativeBaseX-centerX)` term is measured
- * from). Returns 0.0f if the model/hsf isn't valid. Disabled registrations
- * still need the actual native center for a later toggle. */
-float mp6_widescreen_model_center_x(int16_t modelId)
-{
-    HSF_DATA *hsf;
-    HuVecF center;
-
-    if (!Hu3DData || modelId < 0 || modelId >= HU3D_MODEL_MAX) {
-        return 0.0f;
-    }
-    hsf = Hu3DData[modelId].hsf;
-    if (hsf == NULL || !mp6_ws_model_center(hsf, &center)) {
-        return 0.0f;
-    }
-    return center.x;
 }
 
 static void mp6_ws_reposition_x_impl(int16_t modelId, MP6WSNameMatchFn match, float bias, float centerX, float clampMinX)
@@ -1409,10 +933,8 @@ static void mp6_ws_reposition_x_impl(int16_t modelId, MP6WSNameMatchFn match, fl
             /* Native baseline, read once: this object's own REST x position,
              * genuinely native -- matching every other mechanism's own
              * "cache the native baseline once, at first registration" rule.
-             * `centerX` itself is the CALLER's own responsibility now
-             * -- see mp6_widescreen_model_center_x()'s own comment for why a
-             * caller invoking this function more than once for the same
-             * model must snapshot ONE center and pass it to every call. */
+             * `centerX` is the caller's: one snapshot per model, passed to
+             * every call, since earlier calls move objects. */
             e->nativeBaseX = o->mesh.base.pos.x;
             e->centerX = centerX;
         }
@@ -1433,62 +955,10 @@ void mp6_widescreen_extrude_model_reposition_x_clamped(int16_t modelId, MP6WSNam
     mp6_ws_reposition_x_impl(modelId, match, bias, centerX, clampMinX);
 }
 
-/* ==========================================================================
- * Border-only extend for a genuinely CLAMP, subdivided-grid backdrop --
- * interior tiles/decal stay native
- * ==========================================================================
- * Confirmed needed for real (not speculative) by mdpartydll/mdparty.c's
- * Party-floor model ("yuka", DATA_mdparty+1): the plain
- * `mp6_widescreen_extrude_model_xz()` (a whole-piece scale-about-center,
- * exactly like every other CLAMP mechanism in this file) visibly enlarges
- * the floor's own BAKED diamond-tile texture and its center play-circle
- * decal (both painted into ONE authored image, `ys77_floor` -- confirmed
- * via HSF diagnostic dump: wrapS=wrapT=0, genuinely CLAMP, not REPEAT) --
- * an "accepted softening"
- * tradeoff for a one-off painted backdrop image (Party's own pillar, the
- * title collage, mode-select's sky), but WRONG here: the tile grid and the
- * play-circle are both meant to read at a CONSISTENT, native world scale
- * (the circle marks real game-logic positions), not grow with the window.
- *
- * The raw-vertex HSF diagnostic dump (this session) found "yuka" is a
- * regular 5x5 vertex grid (25 vertices, 16 quad faces) spanning its own
- * authored min=(-800,0,-800)/max=(800,0,800) evenly, with a matching regular
- * UV unwrap (each of the 16 quad cells maps to its own distinct slice of the
- * SAME single 0..1 texture square -- confirming ys77_floor is one whole
- * baked image, not a small repeating tile). This shape makes a "9-slice"
- * border-extend directly possible: classify each of the object's own native
- * vertices by whether its native x/z already sits AT this object's own
- * authored min/max on that axis (the OUTER 16 perimeter vertices) versus
- * strictly inside it (the INNER 9) -- independently per axis, so an
- * edge-midpoint vertex (e.g. native (0,-800), on the min-Z boundary but at
- * X=0, nowhere near the X extremes) grows only in Z, not X, sliding straight
- * outward instead of diagonally. Only the OUTER vertices' x/z move (scaled
- * about this object's own native bbox center by scale_factor(), the exact
- * same "grow about center" arithmetic used everywhere else in this file);
- * every INNER vertex's position, and EVERY vertex's own UV/ST data, is never
- * touched at all -- so the inner 2x2 block of quad cells (where the
- * circle-decal portion of the baked texture lands) stays byte-identical to
- * native, while only the outer ring of border cells stretches to close the
- * gap, the same "trapezoid instead of square" border-image technique CSS's
- * own border-image/9-slice scaling uses. Y is never touched on any vertex
- * (this floor's own Y-extent is ~0 -- same non-concern already noted for
- * the isotropic-vs-XZ choice on this exact model).
- *
- * Unlike the selective mechanism above, no rotation-awareness is needed
- * here: "yuka" itself is confirmed unrotated at its own base transform
- * (base.rot=(0,0,0), HSF diagnostic dump) and sits at base.pos=(0,0,0), so
- * object-local space and model space already coincide -- flagged as an
- * explicit precondition (unhandled generalization, not silently
- * mis-transformed) for a future rotated caller.
- *
- * Dynamic registry: same "malloc a native snapshot once, re-derive
- * from it every frame with the CURRENT k" strategy as every other buffer
- * mechanism in this file. The per-vertex boundary/interior classification
- * is re-derived fresh every apply from the CACHED NATIVE min/max (a plain
- * float comparison, not a re-walk) rather than cached as a separate mask --
- * equally cheap, one fewer array to maintain. Also keeps the object's own
- * authored `mesh.min`/`max` in step (X/Z scaled about the same native
- * center; Y untouched) for culling, same rationale as the REPEAT mechanism. */
+/* ---- Border-only (9-slice) extend of a CLAMP grid ----
+ * Only vertices on the object's own min/max X or Z move outward by k, each
+ * axis independently; interior vertices and all UVs stay native, so Party's
+ * floor tiles and play circle keep their size. */
 typedef struct {
     void *ptr;
     float *native;         /* malloc'd once: pristine native (x,y,z) snapshot */
@@ -1536,16 +1006,7 @@ static MP6WSBorderEntry *mp6_ws_border_alloc(void)
 
 static void mp6_ws_border_apply(MP6WSBorderEntry *e, float k)
 {
-    /* A savestate restore leaves this registry's GAME half valid
-     * (ptr/hsf/modelId are arena addresses and ids, all restored) but
-     * nulls its HOST half -- `native` pointed into the capturing
-     * process's C runtime heap, which does not exist in the restoring
-     * process. mp6_widescreen_savestate_rehydrate() sets it NULL; this
-     * early-out keeps the per-frame re-apply from dereferencing it before
-     * the registrar re-snapshots. Skipping a frame's re-apply is
-     * harmless: the geometry in the arena is already extruded (that is
-     * what was captured), and the next register call re-takes the
-     * snapshot. */
+    /* No native snapshot yet: leave the geometry as is. */
     if (e->native == NULL || e->count <= 0) {
         return;
     }
@@ -1636,96 +1097,16 @@ void mp6_widescreen_extrude_model_border_xz(int16_t modelId, const char *objName
     /* not found -- silently no-op, matching every other mechanism's graceful degradation */
 }
 
-/* ==========================================================================
- * Split-separate for a symmetric proscenium-frame backdrop -- NATIVE
- * scale, halves slide apart in X only
- * ==========================================================================
- * Confirmed needed for real (not speculative) by mdpartydll/mdparty.c's
- * Party pillar model ("pillar", DATA_mdparty+0): on-device report says the
- * previous whole-piece isotropic scale (mp6_widescreen_extrude_model(), the
- * same CLAMP mechanism every other one-off backdrop image in this project
- * uses) is wrong for this specific asset for TWO reasons: (1) native-scale
- * art (no softening/stretch of the cloud-border texture) is wanted, with
- * the two halves simply SEPARATING to reveal more scene in the middle,
- * rather than a single piece growing uniformly; (2) the isotropic formula's
- * own position compensation, `pos += (1-k)*scale*center`, moves the WHOLE
- * model by a real amount on every axis whenever its own bbox center isn't at
- * local origin -- confirmed by direct measurement: "pillar"'s own
- * local-space bbox is min=(-800,0,-800)/max=(800,1000,-700), i.e.
- * center=(0,500,-750), a long way from local origin -- at a live 1280x720
- * window (k=1.325) this measured as topPos going from native (0,0,0) to
- * (0,-162.5,243.75): a real 243.75-unit push TOWARD the camera (+Z) and
- * 162.5-unit push down (-Y), neither of which is a "widen" concern at all
- * -- exactly a reported "extrude moves it forward/back in Z, so the floor
- * and cloud border collide" symptom, root-caused via this same
- * measurement.
- *
- * Mechanism: for every HSF_OBJ_MESH sub-object of `modelId` (the Party
- * pillar has exactly one, "pillar", confirmed unrotated/at local origin/
- * identity-scale via direct diagnostic dump -- base.pos=base.rot=(0,0,0),
- * base.scale=(1,1,1), so object-local space and model space coincide
- * exactly, no matrix composition needed, unlike the selective mechanism
- * above which DOES need one for rotated sub-objects), classify each of its
- * own NATIVE vertices by whether its local x sits left or right of that
- * object's own native bbox CENTER x (strictly independent of Y/Z, which are
- * NEVER read, touched, or compensated here -- this is the actual fix for
- * the Z-collision: no Z term, no Y term, anywhere in this mechanism, so
- * there is nothing FOR them to shove). Every LEFT vertex (native x < center
- * x) is translated by -halfWidthDelta; every RIGHT vertex (native x >=
- * center x) by +halfWidthDelta, where halfWidthDelta = halfWidth *
- * (scale_factor()-1) and halfWidth = (nativeMax.x-nativeMin.x)*0.5 -- i.e.
- * a UNIFORM per-half shift (translate), not a per-vertex proportional scale
- * (so the art's own shape is never resampled/softened, staying byte-
- * identical in scale, just relocated). This is exactly the amount needed to
- * keep each half's own OUTER edge flush with the live frame edge: this
- * object's own native bbox already reaches exactly to the native 4:3 frame
- * edge at k=1 (an already-established precondition for this exact asset --
- * "the model being too small for widescreen" was accepted specifically
- * because its edges align with the native viewport edges, not floating
- * short of them) and the camera's own Hor+ widen
- * reveals exactly k times as much half-width at any given depth (the same
- * "world_extent scales with aspect, i.e. with k" relationship
- * mp6_widescreen_cover_fov()'s own header comment already derives) -- so
- * translating the native-authored left edge (at nativeMin.x) by
- * (nativeMin.x)*(k-1) = -halfWidth*(k-1) lands it exactly on the new,
- * k-times-wider edge, with NO change to the art's own local shape or scale.
- * A center GAP opens between the two separated halves by construction (the
- * whole point of "split apart" instead of "scale up") -- accepted per this
- * mission's own explicit direction, hidden behind whatever scene content/
- * logo sits centered in front of this backdrop at every real call site.
- *
- * Every vertex's own Y and Z are copied through completely unchanged (not
- * even re-written with an unchanged value's worth of math -- genuinely
- * skipped) -- the direct fix for the reported Z-collision: this mechanism
- * has no position-compensation term at all (unlike the isotropic/XZ/
- * selective mechanisms above, which all fold a `(1-k)*scale*center` offset
- * into the MODEL's own top-level Hu3DModelPosSet precisely because scaling
- * about an off-center bbox needs one) -- unnecessary here because nothing
- * scales; halves are purely translated in local X, so the model's own
- * top-level Hu3DModelPosSet/ScaleSet is NEVER called by this function at
- * all (stays at whatever native value the caller already set, exactly like
- * the selective/border mechanisms above never touch it either).
- *
- * Dynamic registry: identical "malloc a native snapshot once per live
- * vertex-buffer pointer, re-derive from it every frame with the CURRENT k"
- * strategy as every other buffer mechanism in this file. Also keeps each
- * touched object's own authored `mesh.min`/`max` in step (X only; Y/Z
- * copied from native unchanged) for culling.
- *
- * Precondition (documented, not generically handled, matching this file's
- * own established pattern): each touched sub-object's own base transform is
- * assumed unrotated and at local origin (true for "pillar", confirmed by
- * direct HSF diagnostic dump) -- a future rotated/offset caller would need
- * the same object-to-model matrix composition the selective mechanism above
- * already has, not handled here. */
+/* ---- Split-separate ----
+ * Halves of a symmetric frame translate apart by halfWidth * (k - 1); nothing
+ * scales, so no position compensation is needed and the model transform is
+ * never written. */
 typedef struct {
     void *ptr;
     float *native;          /* malloc'd once: pristine native (x,y,z) snapshot */
     s32 count;
     float localCenterX;     /* (nativeMin.x+nativeMax.x)*0.5 -- this object's own split line */
     float halfWidth;         /* (nativeMax.x-nativeMin.x)*0.5 -- native half-extent, the translate unit */
-    float zBackRate;        /* Z units to shift AWAY from the camera per unit of (k-1); 0 = the
-                              * plain behavior (mp6_widescreen_split_separate_x), byte-identical. */
     HuVecF nativeMin;
     HuVecF nativeMax;
     HuVecF *liveMin;
@@ -1734,10 +1115,8 @@ typedef struct {
     HSF_DATA *hsf;
 } MP6WSSplitEntry;
 
-/* This project has exactly one confirmed split-separate user ("pillar") --
- * 4 gives headroom for re-entering Party Mode many times in a session
- * without ever needing to recycle a slot still actually live (matching
- * MP6WSBorderEntry's own identical sizing rationale). */
+/* One user (the battle results clouds); dead slots are recycled, so 4 is
+ * headroom for re-entering the scene. */
 #define MP6_WS_SPLIT_MAX 4
 static MP6WSSplitEntry g_mp6WsSplit[MP6_WS_SPLIT_MAX];
 static s16 g_mp6WsSplitNum = 0;
@@ -1767,40 +1146,9 @@ static MP6WSSplitEntry *mp6_ws_split_alloc(void)
     return NULL;
 }
 
-/* The party camera's own source-confirmed pose (game/objsysobj.c's
- * omOutView(), fed by mdparty.c's fn_1_33A0: center=(0,65,-800),
- * rot=(-7.25,0,0), zoom=2650 for the character-select screen) puts the
- * camera at world (0, 399.4, 1828.8) with rotY=0 -- an UNYAWED camera, so
- * its own "right" screen axis is exactly world +X and its forward axis
- * has zero X component. Under a perspective projection this means
- * screen-space X is proportional to world_x / depthAlongForward, where
- * depthAlongForward(point) = (point-camPos).forward. Pushing this
- * object's own vertices back in Z by `zDelta` (more negative, away from the
- * camera) increases that denominator for every one of them, shrinking their
- * own projected X by the same ratio regardless of which half they're in --
- * so the X delta above needs multiplying by the INVERSE of that shrink to
- * keep landing exactly on the live frame edge, same as it does at zDelta=0.
- * `MP6_WS_PARTY_CAM_DEPTH_AT_PILLAR` is depthAlongForward evaluated once for
- * this object's own bbox-center (y=500, native z=-750) -- a single
- * representative point, matching this mechanism's own "one rigid delta
- * per half" translate-only philosophy (not a per-vertex varying scale,
- * which would distort the art this mechanism explicitly keeps
- * undistorted). */
-#define MP6_WS_PARTY_CAM_COS_TILT        0.99201f /* cos(7.25 deg) */
-#define MP6_WS_PARTY_CAM_DEPTH_AT_PILLAR 2545.5f  /* depthAlongForward at (y=500, z=-750) */
-
 static void mp6_ws_split_apply(MP6WSSplitEntry *e, float k)
 {
-    /* A savestate restore leaves this registry's GAME half valid
-     * (ptr/hsf/modelId are arena addresses and ids, all restored) but
-     * nulls its HOST half -- `native` pointed into the capturing
-     * process's C runtime heap, which does not exist in the restoring
-     * process. mp6_widescreen_savestate_rehydrate() sets it NULL; this
-     * early-out keeps the per-frame re-apply from dereferencing it before
-     * the registrar re-snapshots. Skipping a frame's re-apply is
-     * harmless: the geometry in the arena is already extruded (that is
-     * what was captured), and the next register call re-takes the
-     * snapshot. */
+    /* No native snapshot yet: leave the geometry as is. */
     if (e->native == NULL || e->count <= 0) {
         return;
     }
@@ -1813,57 +1161,19 @@ static void mp6_ws_split_apply(MP6WSSplitEntry *e, float k)
     HuVecF *dst = (HuVecF *)e->ptr;
     HuVecF *src = (HuVecF *)e->native;
     float delta = e->halfWidth * (k - 1.0f);
-    float zDelta = e->zBackRate * (k - 1.0f);
-    float ratio = 1.0f;
-    float centerY = (e->nativeMin.y + e->nativeMax.y) * 0.5f;
     s32 j;
 
-    if (zDelta != 0.0f) {
-        ratio = 1.0f - (MP6_WS_PARTY_CAM_COS_TILT * zDelta) / MP6_WS_PARTY_CAM_DEPTH_AT_PILLAR;
-        delta *= ratio;
-    }
-
-    /* The Z push shrinks this object's own PROJECTED SIZE by exactly
-     * `1/ratio` -- not just the split translation the line above already
-     * compensates. An earlier revision only scaled that translation, so
-     * each half still landed on the live frame edge horizontally while the
-     * art itself projected smaller: at a large Z-back, the frame's own top
-     * edge visibly receded from the top corners and left clear-color
-     * wedges there. Pre-multiplying every vertex about this object's own
-     * native bbox center by the SAME `ratio` cancels that shrink, so the
-     * pillar projects at its native on-screen size no matter how far back
-     * it goes -- which is what "just move it further back" has to mean
-     * visually: a depth change only, to close the parallax gap onto the
-     * floor, with the art unchanged.
-     *
-     * This is a SCALE about the object's own center, NOT the Y translate
-     * ("floor dip") rejected above: at zDelta==0 -- native aspect (k=1),
-     * and every caller that never opts into a Z-back
-     * (mp6_widescreen_split_separate_x) -- `ratio` is exactly 1.0f and
-     * both axes below collapse algebraically to the plain (src.x +/-
-     * delta, src.y) expressions, so those paths stay byte-identical. Like
-     * the existing X compensation it evaluates the perspective ratio at
-     * ONE representative depth (this object's own bbox center), matching
-     * this mechanism's own established "one rigid delta per half"
-     * approximation rather than introducing a per-vertex varying
-     * projection. */
     for (j = 0; j < e->count; j++) {
-        float sx = e->localCenterX + (src[j].x - e->localCenterX) * ratio;
-        dst[j].x = (src[j].x < e->localCenterX) ? (sx - delta) : (sx + delta);
-        dst[j].y = centerY + (src[j].y - centerY) * ratio;
-        dst[j].z = src[j].z + zDelta; /* uniform rigid Z shift only -- 0 at k=1 and for every
-                                        * caller that never opts in (mp6_widescreen_split_separate_x),
-                                        * so the plain "no Z shove" contract is unchanged for them. */
+        dst[j] = src[j];
+        dst[j].x += (src[j].x < e->localCenterX) ? -delta : delta;
     }
-    e->liveMin->x = e->localCenterX + (e->nativeMin.x - e->localCenterX) * ratio - delta;
-    e->liveMax->x = e->localCenterX + (e->nativeMax.x - e->localCenterX) * ratio + delta;
-    e->liveMin->y = centerY + (e->nativeMin.y - centerY) * ratio;
-    e->liveMax->y = centerY + (e->nativeMax.y - centerY) * ratio;
-    e->liveMin->z = e->nativeMin.z + zDelta;
-    e->liveMax->z = e->nativeMax.z + zDelta;
+    *e->liveMin = e->nativeMin;
+    *e->liveMax = e->nativeMax;
+    e->liveMin->x -= delta;
+    e->liveMax->x += delta;
 }
 
-static void mp6_ws_split_separate_x_impl(int16_t modelId, const char *objName, float zBackRate)
+static void mp6_ws_split_separate_x_impl(int16_t modelId, const char *objName)
 {
     HSF_DATA *hsf;
     s16 i;
@@ -1901,7 +1211,6 @@ static void mp6_ws_split_separate_x_impl(int16_t modelId, const char *objName, f
         }
         e->modelId = modelId;
         e->hsf = hsf;
-        e->zBackRate = zBackRate; /* always refreshed (not just on freshInstance), same as modelId/hsf above */
         e->liveMin = &o->mesh.mesh.min;
         e->liveMax = &o->mesh.mesh.max;
         if (freshInstance) {
@@ -1927,195 +1236,29 @@ static void mp6_ws_split_separate_x_impl(int16_t modelId, const char *objName, f
 
 void mp6_widescreen_split_separate_x(int16_t modelId)
 {
-    mp6_ws_split_separate_x_impl(modelId, NULL, 0.0f);
+    mp6_ws_split_separate_x_impl(modelId, NULL);
 }
 
 void mp6_widescreen_split_object_x(int16_t modelId, const char *objName)
 {
     if (objName != NULL) {
-        mp6_ws_split_separate_x_impl(modelId, objName, 0.0f);
+        mp6_ws_split_separate_x_impl(modelId, objName);
     }
 }
 
-void mp6_widescreen_split_separate_x_zback(int16_t modelId, float zBackAtRefK, float refK)
-{
-    /* refK==1 would be a caller bug (no widescreen extrusion to reference at
-     * all) -- degrade to the plain, zero-Z-shift behavior rather than
-     * divide by zero. */
-    float zBackRate = (refK != 1.0f) ? (zBackAtRefK / (refK - 1.0f)) : 0.0f;
-    mp6_ws_split_separate_x_impl(modelId, NULL, zBackRate);
-}
-
-/* ==========================================================================
- * Floor border-fill via a SEPARATE, NON-SHADOW-RECEIVING duplicate model
- * instance -- decouples the projected-shadow texcoord generation from
- * border_xz's own per-vertex fill, WITHOUT touching any shared decomp
- * draw code (game/hsfdraw.c/hsfman.c untouched).
- * ==========================================================================
- * THE PROBLEM: mdpartydll's mushroom-house/fence shadows are a genuine
- * real-time PROJECTED shadow -- every frame, `Hu3DShadowExec`
- * (game/hsfman.c) renders every `HU3D_ATTR_SHADOW`-flagged caster from a
- * shadow camera into a small offscreen texture, then `game/hsfdraw.c`'s
- * `SetShadow()` paints it onto every `HU3D_CONST_SHADOW_MAP`-flagged
- * receiver via `GXSetTexCoordGen(texCoord, GX_TG_MTX3x4, GX_TG_POS,
- * GX_TEXMTX9)` -- i.e. the texcoord fed to the shadow TEV stage is computed
- * LIVE, every draw, as `(shadowProj*shadowView*invCamera*drawObj->matrix) *
- * rawVertexPosition`, where `rawVertexPosition` is READ FROM THE SAME
- * GX_VA_POS ARRAY the ordinary render uses (`objMesh`'s own
- * `GXSetArray(GX_VA_POS, objPtr->mesh.vertex->data, ...)`, hsfdraw.c) --
- * confirmed directly by reading `ObjDraw`/`FaceDraw`'s own texture-matrix
- * setup. "yuka"'s own top-level transform is untouched by `border_xz`
- * (only raw vertex data is mutated), so `drawObj->matrix` here is exactly
- * native -- the ENTIRE distortion is the raw per-vertex position term,
- * which `border_xz` deliberately moves for its outer 16 perimeter
- * vertices (that is its whole job: close the widescreen gap). Since
- * GX_TG_POS has no API-level way to source a DIFFERENT position stream
- * from the one used for the main render within a single draw, and a
- * texture-MATRIX compensation is a single transform applied uniformly to
- * every vertex of one draw call (so it cannot selectively "undo" the
- * per-vertex/per-axis CONDITIONAL displacement border_xz applies to only
- * SOME vertices without equally corrupting the untouched native ones) --
- * neither a matrix trick nor "just feed it the native position" is
- * possible without a genuinely separate per-vertex position channel,
- * which would mean threading a new vertex-attribute path through
- * hsfdraw.c's `FaceDraw`/`SetShadow` -- shared draw code used by every
- * model in the game -- rejected as disproportionate to a cosmetic
- * shadow-alignment fix. A finer/graduated border mesh doesn't help either:
- * it would need new vertices+faces spliced into "yuka"'s own fixed 5x5
- * grid, and the actual caster geometry already reaches to within 50-130
- * world units of the floor's true edge, so there is no meaningfully-sized
- * native margin to reclaim by narrowing border_xz's own outer ring
- * either.
- *
- * THE FIX: since ONE vertex buffer cannot serve two different purposes in
- * one draw (native for shadow texcoord, extended for the fill), use TWO
- * draws instead. `Hu3DModelCreateData(dataNum)` (the SAME macro every
- * ordinary scene setup already calls, `game/hu3d.h`) is called a SECOND
- * time on the SAME on-disk floor asset -- confirmed safe by direct source
- * reading: it expands to `Hu3DModelCreate(HuDataSelHeapReadNum(...))`, and
- * `Hu3DModelCreate` (game/hsfman.c) unconditionally calls `LoadHSF` (this
- * port's `MP6_LoadHSFNative`, src/hsf/hsf_load_native.c) fresh, which
- * allocates BRAND NEW buffers and decodes every vertex/face/attribute
- * array directly from the raw file bytes every single call -- no cache,
- * no pointer sharing keyed by data number. So a second
- * `Hu3DModelCreateData(DATA_mdparty+1)` yields a SECOND, fully independent
- * `HSF_DATA`/vertex buffer -- mutating IT via the EXISTING, unchanged
- * `mp6_widescreen_extrude_model_border_xz()` can never touch the FIRST
- * (original) instance's own vertex data. (This is a materially different,
- * and safe, operation from `Hu3DModelLink()`, game/hsfman.c's OTHER
- * "second instance" primitive, which explicitly SHARES object/attribute/
- * material data via `Hu3DObjDuplicate` et al and would NOT be safe here --
- * deliberately not used.)
- *
- * The ORIGINAL "yuka" instance (mdpartydll's own `obj->mdlId[1]`) is now
- * left COMPLETELY untouched by any widescreen mechanism -- 100% native
- * vertex data, exactly as `Hu3DModelShadowMapSet` (still called on it,
- * unchanged call site) already expects for the shadow receiver -- so its
- * own projected shadow decal is pixel-native for every world position the
- * native 4:3 game ever actually rendered. This NEW duplicate instance is
- * the one that gets `border_xz` (unchanged mechanism, unchanged formula,
- * same visual fill this project already shipped) -- and is deliberately
- * NEVER given `Hu3DModelShadowMapSet`, so its own moved outer-ring
- * vertices never feed a texcoord generator at all. The dynamic-resize/
- * reapply behavior comes for free: `border_xz` already registers whatever
- * modelId it's given into the existing border registry, so the duplicate
- * re-derives its own fill every frame from its OWN cached native snapshot
- * exactly like every other border_xz caller -- no new reapply wiring
- * needed here.
- *
- * TRADE-OFF, stated plainly (not hidden): over the region the native 4:3
- * game already showed (the inner 800x800 footprint) the shadow is now
- * fully native -- but a mushroom-house/fence shadow that would have
- * projected FURTHER OUT than that (into space the widescreen hack itself
- * reveals) is simply ABSENT there, rather than stretched. That region was
- * never rendered by the native game at all, so "no shadow decal in
- * screen-space the original never had" is judged a more honest outcome
- * than a decal that visibly grows/deforms as the window is resized -- but
- * it is a real, deliberate trade-off, not a full elimination of every
- * possible shadow ray.
- *
- * COINCIDENT-SURFACE (Z-FIGHT) SAFETY: the duplicate's own inner 9 (of 25)
- * vertices are left untouched by border_xz (same as the original's), so
- * over the shared 800x800 footprint the two instances render the exact
- * same native geometry at the exact same world position -- which, without
- * more care, is exactly the setup for undefined-order Z-fighting between
- * two coincident opaque surfaces. Resolved with a standard coplanar-decal
- * offset: the duplicate's own top-level Y position (never read by any game
- * logic -- this is a synthetic instance this mechanism alone owns) is set
- * once, a small constant distance BELOW native (`MP6_WS_FLOOR_DUP_Y_BIAS`),
- * strictly farther from this scene's downward-looking camera at every
- * shared point. Because GX's Z-test (`GX_LEQUAL`, Z-write on for this
- * material, confirmed via hsfdraw.c's own `FaceDraw`) is a per-fragment
- * comparison against whatever depth is already buffered, this makes the
- * ORIGINAL (nearer) instance win the shared inner region regardless of
- * which of the two instances the engine happens to submit first -- no
- * dependency on this project's own model-draw ordering. The offset is
- * tiny relative to this scene's own scale (party board pieces span
- * hundreds to ~1600 world units) -- chosen larger than any plausible
- * float rounding at this coordinate magnitude, small enough to be
- * visually undetectable in a near-overhead view; confirmed clean (no
- * visible seam/flicker) by direct capture rather than assumed.
- *
- * Never touches the ORIGINAL model's own top-level transform (position,
- * scale, rotation) at all -- the ONLY change to the ORIGINAL floor
- * instance is that it no longer receives a border_xz call at its own
- * former call site. The duplicate is prepared at scene creation and hidden
- * at native aspect, so enabling widescreen does not require a scene reload. */
+/* ---- Floor border fill on a separate, non-shadow-receiving duplicate ----
+ * GX_TG_POS shadows project onto the same vertices border_xz moves, so the
+ * mushroom-house and fence shadows would stretch across the margin. A second
+ * instance of the floor asset (Hu3DModelCreateData always allocates fresh
+ * data) gets the border extension and no shadow map; the original stays the
+ * only receiver with native geometry. Shadows that would fall in the margin
+ * are absent rather than distorted. */
 #define MP6_WS_FLOOR_DUP_Y_BIAS (-2.0f)
 
-/* ==========================================================================
- * Companion fix: the border-fill duplicate's stretched ring must sample
- * CLEAN tile texels -- a user report of "baked shadow leakage in
- * widescreen floor."
- * ==========================================================================
- * ROOT CAUSE, measured off the decoded ys77_floor bitmap (256x256 RGB565;
- * tools/mp6scene dump + texel census): the floor art bakes the
- * mushroom-house/fence shadows INTO the picture as dark blobs hugging
- * the FAR half -- component-filtered census (luma < 160 vs the clean-tile
- * median 201, centre circle excluded): one 4738 px blob at s 0.227..0.875
- * / t 0.012..0.369 (t=0 is the far z=-800 edge), plus side blobs reaching
- * s=0.125 (left) and s=0.875 (right). border_xz moves ONLY vertices --
- * every ST stays authored -- so each outer ring cell STRETCHES its
- * authored texture band across the widescreen margin, and the visible
- * band (world |coord| > 800) samples the outermost ~14% of the texture on
- * each stretched axis at k=1.625: the far band carries 2523 shadow px of
- * 9216 and the side bands the blob tips -- exactly the diagonal smears
- * visible in the shipped captures' lower corners.
- *
- * FIX: rewrite the DUPLICATE's ring-cell STs once, at creation, so the
- * stretched bands sample the measured shadow-free parts of the SAME art
- * (the native floor instance -- the shadow receiver -- is never touched;
- * its own baked shadows render pixel-native where the artist put them):
- *   - FAR ring cells (any corner vert at native z = -800): every loop t
- *     := MP6_WS_FLOOR_ST_PIN_T. The tile art is a vertical-stripe pattern
- *     (colour varies with s, constant along t, measured: rows 104..255
- *     are shadow-free full-width and rows 192..255 are also below the
- *     circle decal), so pinning t continues the stripes along z at native
- *     density -- visually identical to the shipped stretch EXCEPT the
- *     shadows, which are the only t-varying content in the band. This is
- *     the pillar strip's own pinned-UV trick, one axis over.
- *   - LEFT/RIGHT ring cells (any corner vert at native x = -+800): the
- *     INNER loop columns (verts at x = -+400) move from s = 0.25/0.75 to
- *     MP6_WS_FLOOR_ST_EDGE_INSET / 1 - it, so the whole cell samples the
- *     measured shadow-free edge-column runs (texels 0..31 / 228..255
- *     incl. penumbra margin; the stripe pattern itself continues, just
- *     from a narrower clean band). The inset also bounds the sampled band
- *     for EVERY k by construction: as k grows the visible band's inner
- *     sample limit tends to the inset itself (texel ~27 / ~228), still
- *     inside the clean runs -- no aspect re-derivation needed, ever.
- *   - NEAR ring cells (z = +800): untouched -- their band (texture rows
- *     220..255) measured 0 shadow px.
- * Only the region the native game never rendered changes (the ring beyond
- * +-800 world is occluded by the native floor everywhere the two
- * overlap); at k = 1 the duplicate is fully covered by the native floor
- * (Y_BIAS keeps it strictly below), so the rewrite is invisible there,
- * and a disabled view keeps the duplicate hidden. STs are
- * written once (they are k-independent constants; only vertex positions
- * ride the per-frame reapply) and the arrays die with the duplicate model.
- * Validated against the measured "yuka" layout before any write (25
- * verts on the exact {0,+-400,+-800} grid, 16 QUAD faces, 64 per-loop
- * STs, bijective ST indexing) -- anything else refuses and leaves the
- * duplicate exactly as before this fix. */
+/* The duplicate's stretched outer cells sample measured shadow-free bands of
+ * the floor texture, so the margins continue the stripes instead of smearing
+ * baked shadow blobs. Validated against the exact "yuka" layout (25 verts,
+ * 16 quads, 64 STs); anything else is refused. */
 #define MP6_WS_FLOOR_ST_EDGE_INSET 0.105f /* clean edge-column runs: texels 0..31 / 228..255 (blob max col 227) */
 #define MP6_WS_FLOOR_ST_PIN_T      0.9f   /* texture row 229.5: shadow-free full-width, below the circle decal */
 
@@ -2273,17 +1416,7 @@ static BOOL mp6_ws_minigame_floor_tile(HSF_DATA *hsf, const char *objName)
     return TRUE;
 }
 
-/* Called once per scene setup (mdpartydll/mdparty.c's fn_1_861C, in place
- * of the direct `mp6_widescreen_extrude_model_border_xz(obj->mdlId[i],
- * "yuka")` call this replaces) -- `dataNum` is the SAME `DATA_mdparty+1`
- * data-number expression the caller's own `Hu3DModelCreateData` call
- * already uses for the ORIGINAL floor instance (a plain enum-derived int,
- * matching this header's own established int16_t/int32_t-not-decomp-type
- * precedent so this stays callable from a decomp-header-rich REL TU
- * without any type mismatch). `objName` is passed straight through to the
- * unchanged `mp6_widescreen_extrude_model_border_xz()` call this function
- * makes on the NEW duplicate. Prepared even while disabled; the live
- * aspect controls the duplicate's visibility. */
+/* Once per scene setup (mdparty's fn_1_861C). */
 void mp6_widescreen_floor_border_fill_dup(int32_t dataNum, const char *objName)
 {
     HU3D_MODELID dupId;
@@ -2309,15 +1442,8 @@ void mp6_widescreen_floor_border_fill_dup(int32_t dataNum, const char *objName)
         return;
     }
     tiledMiniFloor = mp6_ws_minigame_floor_tile(Hu3DData[dupId].hsf, objName);
-    /* Mirrors the ESSENTIAL parts of the same per-sub-model setup
-     * mdpartydll's own fn_1_861C already does for every real party
-     * sub-model (Hu3DModelLayerSet + motion-shift) -- "yuka" itself has no
-     * real motion data (confirmed this session: its own `[HSF] loaded`
-     * census shows no accompanying deform-section line, unlike the
-     * skinned character models), so `Hu3DMotionIDGet` is expected to read
-     * back HU3D_MOTIONID_NONE here and `Hu3DMotionShiftSet` a graceful
-     * no-op -- mirrored anyway for exact parity with the original
-     * instance's own setup rather than assuming it never matters. */
+    /* Same per-model setup the scene gives its real floor (layer and motion
+         * shift), for parity. */
     Hu3DModelLayerSet(dupId, 1);
     motId = Hu3DMotionIDGet(dupId);
     Hu3DMotionShiftSet(dupId, motId, 0.0f, 0.0f, HU3D_MOTATTR_LOOP);
@@ -2357,15 +1483,7 @@ void mp6_widescreen_floor_border_fill_dup(int32_t dataNum, const char *objName)
     }
 }
 
-/* Companion teardown -- called once per scene teardown (mdpartydll's own
- * fn_1_87BC), alongside the existing Hu3DModelKill loop over
- * obj->mdlId[0..2]. Kills every LIVE registered duplicate (the liveness
- * check mirrors every other registry in this file: a slot whose own
- * modelId's CURRENT Hu3DData[].hsf no longer matches what was live at
- * registration time was already killed/recycled elsewhere and must not be
- * resurrected) and resets the registry, so a later Party-Mode re-entry
- * starts from a clean slate. Hidden, cold-disabled companions are owned
- * and released in exactly the same way. */
+/* Once per scene teardown (mdparty's fn_1_87BC). */
 void mp6_widescreen_floor_border_fill_dup_kill_all(void)
 {
     s16 i;
@@ -2378,161 +1496,19 @@ void mp6_widescreen_floor_border_fill_dup_kill_all(void)
     g_mp6WsFloorDupNum = 0;
 }
 
-/* ==========================================================================
- * Natural scene extension -- the curated backdrops stay PIXEL-NATIVE in
- * the centre and the margins are generated from the scene's OWN art, as
- * appended degenerate-collapsible quads in the object's OWN buffers:
- *   - mode-select "sora" (mdsel[2]): periodic TILE strips continuing the
- *     checker outward (day window u [0, 93/512], world tile width
- *     93*(6000/512)=1089.84375; night [1-95/512, 1], 1113.28125 -- both
- *     windows measured on the decoded 512x256 bitmap, exhaustive shift
- *     search; counts: k=1.625 -> 2+2, k=1.775 -> 3+3). Replaces an earlier
- *     selective horizontal stretch of sora's own verts.
- *   - title "grid5"/"grid14" (title[0x14]): one MIRROR border quad per
- *     side, u running BACKWARD from the fold (u=0 at x=-288 -- C0-exact,
- *     the native edge texel; outer u = (k-1)/2, clamped at 1.0 -- a single
- *     fold is valid to k=3, a 3.6:1 window). Chosen over tiling because
- *     neither back_ex nor back_house has ANY measurable x-periodicity
- *     (autocorrelation < 0.20 everywhere). Replaces an earlier selective
- *     horizontal stretch of these two quads.
- *   - party "CP" (mdparty[3]): a pinned-UV rim RING -- one quad per fan
- *     chord (16), inner vertices the rim vertices VERBATIM (watertight),
- *     outer the same positions scaled by k, both loops carrying the rim's
- *     own loop STs, so the ring samples, radially constant, the exact UV
- *     chord the disc's outer edge samples (the rim band r_tex 0.98..1.00
- *     is flat opaque gold, sd <= 4.2, alpha 255; a radial mirror would
- *     replay the disc's TRANSPARENT interior and was rejected on that
- *     pixel data). Replaces an earlier whole-model isotropic extrude --
- *     which also stops scaling panel1/panel2 (the live board-map render
- *     targets): they now render at native size at wide aspects, a
- *     deliberate, accepted side effect, as is the authored gold surround
- *     becoming visible in the wide corners.
- *   All UVs stay inside [0,1] (sub-window repetition is done by geometry
- *   subdivision, not wrap mode) -- every touched material is CLAMP/CLAMP
- *   and needs NO override.
- *   - A fourth treatment on this same mechanism: the party "pillar" EDGE
- *     EXTRUSION (its own section further down). Its strip STs are
- *     verbatim copies of authored edge-loop STs, including the arch
- *     chain's authored v>1 CLAMP-band value -- the art's own top-edge
- *     dissolve -- so the [0,1] rule above is deliberately not asserted
- *     for it; CLAMP still needs no override for the same reason the ring
- *     needs none (every strip loop is an authored loop's own value).
- *
- * WHY GROWN BUFFERS, NOT COMPANION MODELS (the floor-dup shape used
- * above): Hu3DModelCreateData can only re-decode an ON-DISC asset (LoadHSF
- * parses raw file bytes -- there is no create-from-generated-HSF_DATA
- * path), and, decisively, the title model draws every object from
- * `mesh.curr` under its baked reveal motion (base writes are ineffective
- * there): a sibling model could never ride that motion, while faces
- * appended to the object's OWN buffers ride `curr` automatically. A design
- * pass proved the two shapes draw-equivalent at bind pose (its companion
- * objects copy the source's parent + base TRS) -- that equivalence is
- * what makes tools/mp6scene/build/wsdesign_*.png valid evidence for THIS
- * engine shape.
- *
- * THE DISPLAY-LIST RE-BAKE (engine fact the spec's design pass could not
- * see, discovered by direct source reading here): game/hsfdraw.c's
- * MakeDisplayList (called once inside Hu3DModelCreate) bakes every
- * object's face INDICES into a GX display list (constData->dlBuf), and
- * the per-frame FaceDraw only sets material state then
- * GXCallDisplayList()s that bake -- faceBuf->count is never re-read at
- * draw time, so faces appended after model create would simply never
- * draw. Vertex/ST POSITIONS are still fetched live (GXSetArray points GX
- * at mesh.vertex->data/st->data every draw -- the same live-array fact
- * every other vertex mechanism in this file already relies on), so
- * the fix splits cleanly: grow the buffers ONCE at registration, then
- * re-run MakeDisplayList(modelId, mallocNo) ONCE so the new (fixed-
- * capacity, initially zero-area) quads are in the bake -- and from then
- * on the per-tick reapply only rewrites array CONTENTS (positions; the
- * mirror's STs), which the baked indices fetch live. The re-bake is
- * gated, and safe, because:
- *   - the old per-object constData/drawData/dlBuf are explicitly
- *     HuMemDirectFree'd first (all three are individual
- *     HuMemDirectMallocNum allocations under the model's own mallocNo --
- *     ObjConstantMake/MDObjMesh, game/hsfdraw.c) -- no leak, not even a
- *     bounded one;
- *   - MakeDisplayList's only side effect beyond the bake is
- *     `if (attr & HU3D_ATTR_SHADOW) shadowNum++` -- a double increment
- *     that would permanently skew the engine's shadow refcount, so
- *     registration REFUSES (skips, with a diag line) any model carrying
- *     HU3D_ATTR_SHADOW. None of the three registered models is a shadow
- *     caster (sora/STAR/CP -- mdsel and title have no Hu3DShadowExec at
- *     all; party's casters are the props model, DATA_mdparty+2);
- *   - every constData flag it resets is either re-derived at bake/draw
- *     time from the material data (XLU/ALTBLEND/...) or never set on
- *     these models (HU3D_CONST_SHADOW_MAP is the party FLOOR's, which
- *     this mechanism never touches) -- and every call site registers
- *     immediately after model create, before anything else touches
- *     constData.
- * The party CP model's Hu3DModelLink twin is handled by ORDER, not code:
- * fn_1_9218 registers at i==0, BEFORE the i==1 Hu3DModelLink, so the
- * link's Hu3DObjDuplicate (game/hsfdraw.c -- a memcpy of the object
- * array + a memcpy of each constData) copies the ALREADY-re-baked
- * constData/dlBuf pointers and the twin replays the grown bake; the
- * buffers themselves (mesh.vertex/st/face pointers, copied by value) are
- * shared outright, so the one per-tick ring rewrite feeds both instances
- * -- exactly how the twins already share the HSF.
- *
- * BUFFER OWNERSHIP / TEARDOWN: the grown vertex/ST/face arrays are
- * allocated with HuMemDirectMallocNum(HEAP_MODEL, ..., modelP->mallocNo)
- * -- the SAME heap and tag hsf_load_native.c used for the arrays they
- * replace (whose individual allocations are HuMemDirectFree'd here once
- * unreferenced) -- so Hu3DModelKill's own tag bulk-free reclaims them
- * with the rest of the model and NO new teardown call site is needed
- * anywhere (unlike the floor dup above, which is a whole extra model
- * instance and does need its explicit kill). A killed/reused model slot
- * is detected by the same Hu3DData[modelId].hsf identity check every
- * registry in this file uses; dead entries are recycled, never
- * resurrected. New vertex/ST pointers are mp6_gxarray_register'd with
- * their real byte size, exactly like the loader registers the originals.
- *
- * SAVESTATE: this registry deliberately caches ONLY scalars and arena
- * pointers (the grown buffers, the object, the hsf) -- NO host-heap
- * snapshot exists, so unlike the four vertex registries above there is
- * nothing to serialize or rehydrate: a restore brings back the grown
- * arena buffers, this TU's registry statics, and the identity check just
- * holds. Deliberately NOT added to the blob writer's registry ids.
- *
- * THE k=1 ZERO CONTRACT: every appended quad collapses to zero area at
- * k=1 (tiles/mirror: all four corners on the seam edge; ring: outer ==
- * rim verbatim), GX rasterises nothing, and the object's live
- * mesh.min/max are written back EXACTLY native. Registration and its one
- * bake also run while disabled, but the original faces are unchanged and
- * the appended zero-area faces draw nothing. The proven counts:
- * k=1.625 -> sora 2+2 strips, k=1.775 -> 3+3
- * (fixed capacity 9+9 covers k <= 4.0, a ~5.3:1 window -- beyond it the
- * strip count saturates and coverage falls short, accepted for aspects
- * no real display has); grids exactly 1+1; ring exactly 16; the pillar
- * treatment exactly 16 duplicates + 10 quads, k-independent.
- *
- * QUAD AUTHORING FACTS (measured off the real on-disc data via
- * tools/mp6scene/mp6_hsf.py, this session -- not assumed):
- *   - HSF QUAD corner storage is a strip/Z order, NOT a loop: FaceDraw
- *     emits index[0], index[2], index[3], index[1], and GX's front face
- *     is CLOCKWISE in this engine's +y-up screen frame (grid5's own
- *     native quad: [0]=TL(-288,240) [1]=BL [2]=TR [3]=BR -- emission
- *     TL,TR,BR,BL). Every appended quad here authors that same
- *     [TL, BL, TR, BR] slot pattern with TL/BL the x-min pair, which
- *     reproduces the native winding on both sides of the screen.
- *   - sora: 6 verts (x in {-3000,0,3000}, y in {-800,2200}, z 0), 2 QUAD
- *     faces, raw u 0 at x=-3000 (day/left) .. 1 at x=+3000 (night), raw
- *     t 0 at y=+2200 (top) .. 1 at y=-800; grid5/grid14: one 4-vert QUAD
- *     each, u 0 at x=-288 .. 1 at +288, t 0 at top; CP: 17 verts (fan
- *     centre v0 + 16 rim), 16 TRI faces [rim_p, rim_q, centre] with the
- *     centre always corner slot 2 in the on-disc data (the code derives
- *     it per face by radius anyway), per-face loop STs (the quarter-arc
- *     window repeats 4x around the disc, so one rim vertex carries
- *     DIFFERENT STs in adjacent faces -- which is exactly why the ring
- *     reuses each chord's own ST INDICES verbatim instead of averaging
- *     anything; zero ST growth for the ring).
- *   - every one of these objects authors constant (0,0,1) normals and no
- *     colour buffer (color index -1, vtxMode != 5) -- appended corners
- *     copy a native corner's normal index (zero normal growth) and
- *     color -1.
- * ========================================================================== */
+/* ---- Natural scene extension ----
+ * The curated backdrop stays pixel-native; margins are generated from the
+ * scene's own art as quads appended once, to a fixed capacity, into the
+ * object's own vertex/ST/face buffers (not a companion model: faces must ride
+ * the object's buffers to follow its motion). Appending needs one display-list
+ * re-bake (MakeDisplayList) at registration; afterwards each tick rewrites only
+ * buffer contents, which the baked indices fetch live. At k = 1 every appended
+ * quad is zero-area and min/max read back native. Grown buffers carry the
+ * model's HEAP_MODEL tag, so Hu3DModelKill's bulk free reclaims them. Layouts
+ * are validated first; a mismatch means no extension (logged with
+ * MP6_WS_HSF_DIAG). */
 typedef enum {
     MP6_WS_EXTEND_TILES = 0,
-    MP6_WS_EXTEND_MIRROR,
     MP6_WS_EXTEND_RING,
     MP6_WS_EXTEND_RING_REFLECT,
     MP6_WS_EXTEND_PILLAR, /* pillar edge extrusion (see its own section below) */
@@ -2549,17 +1525,32 @@ typedef enum {
      * planar wall continuation above, whose Z slope is useful for validated
      * tapered walls but unsafe for non-planar backdrop bands. */
     MP6_WS_EXTEND_WALL_EDGES,
-    MP6_WS_EXTEND_SHAPE_MIRROR
+    MP6_WS_EXTEND_SHAPE_MIRROR,
+    MP6_WS_EXTEND_SKIRT,
+    MP6_WS_EXTEND_FIXED_STRIP,
+    MP6_WS_EXTEND_REPEAT_X,
+    MP6_WS_EXTEND_WATER_SHEET,
+    MP6_WS_EXTEND_CLOUDS,
+    MP6_WS_EXTEND_LAVA
 } MP6WSExtendMode;
 
 /* Fixed per-side strip capacity for the TILE treatment: ceil(halfW*(kCap-1)
  * / tileW) at registration, bounded by this compile-time maximum (sora at
  * kCap=4.0 needs ceil(9000/1089.84)=9 per side). */
 #define MP6_WS_EXTEND_TILE_CAP_MAX 12
+/* The native bottom course and the eight tiles of the upper rim. */
+#define MP6_WS_CASTLE_ROWS 9
+#define MP6_WS_CASTLE_COLUMNS 3
+#define MP6_WS_CASTLE_FACES (MP6_WS_CASTLE_COLUMNS * MP6_WS_CASTLE_ROWS)
 /* The ring treatment is authored for CP's exact 16-gon fan -- refused
  * (degrade to no extension) for any other chord count. */
 #define MP6_WS_EXTEND_RIM_MAX 16
 #define MP6_WS_EXTEND_RING_ST_MAX (MP6_WS_EXTEND_RIM_MAX * 2)
+/* A shared grid with a two-by-two opening under the arena. */
+#define MP6_WS_LAWN_RADIUS 12
+#define MP6_WS_LAWN_SIDE (2 * MP6_WS_LAWN_RADIUS + 1)
+#define MP6_WS_LAWN_FACES ((MP6_WS_LAWN_SIDE - 1) * (MP6_WS_LAWN_SIDE - 1) - 4)
+
 /* The M675 curb has 17 profile edges at each end, with eight atlas tiles
  * per edge. Keep the bounded registry large enough for that real topology. */
 #define MP6_WS_EXTEND_EDGE_MAX 288
@@ -2631,10 +1622,19 @@ typedef struct {
     /* Boundary extensions retain all authored geometry. Only these new
      * edge strips change length; UV derivatives preserve texture density. */
     s16 edgeCount, edgeAxis;
+    s16 castleRim; /* First added row of the near panel, one-based. */
+    s16 edgePlane;           /* terrain/wall planner plane: 1 XY, 2 XZ, 3 both */
+    HSF_ATTRIBUTE *cliffTile; /* Native clamp on both axes, tiled only while extended. */
     BOOL edgeSloped;
     BOOL edgeTiled;
     BOOL rimApplied;
-    float lastRimScale; /* Static strip-rim vertices change only with aspect. */
+    float skyInsetU, skyInsetV;
+    float edgeUVLimit;  /* Stop before a painted shadow or a transparent seam. */
+    float fixedStripMin; /* Keep added strips folded through this scale. */
+    float bayInset; /* Negative for padding at U=1 only. */
+    s16 baySeamCount, baySeam[32]; /* At most 26 native UV records along one sea edge. */
+    float edgeOverscan; /* A few authored joins are open even at 4:3. */
+    float lastRimScale; /* Applied scale of a static rim and its resident arrays. */
     float edgeReach;
     float floorCenterX, floorCenterZ;
     /* Opt-in native-height correction for an XY color plane. Zero/zero
@@ -2653,15 +1653,25 @@ typedef struct {
     s32 shapeFaces;
     s16 shapeSeam[2][MP6_WS_EXTEND_SHAPE_VERTEX_MAX];
     float shapeTileX, shapeTileZ, shapePlaneY, shapeCenterX;
+    s16 skirtMat; /* Material borrowed for a ground underlay. */
+    /* reverse the ring winding to face up */
+    /* Repeated face window: its source vertices, laid out again
+     * repeatCopies times, one repeatPeriod apart along X. */
+    HuVecF *repeatSource;
+    s32 repeatUnique;
+    float repeatPeriod;
+    s16 repeatCopies;
+    /* repeat_faces_affine: one row-major 3x4 matrix per copy (NULL for X). */
+    float *repeatMtx;
 } MP6WSExtendEntry;
 
-/* Endurance's initial cave has eleven repeated tunnel meshes plus its
- * entrance rim. Model teardown and liveness checks recycle dead slots. */
-#define MP6_WS_EXTEND_MAX 16
+/* Endurance Alley can have both castles, the drawbridge and the sky
+ * loaded together. Teardown and liveness checks recycle dead slots. */
+#define MP6_WS_EXTEND_MAX 32
 static MP6WSExtendEntry g_mp6WsExtend[MP6_WS_EXTEND_MAX];
 static s16 g_mp6WsExtendNum = 0;
 
-static MP6WSExtendEntry *mp6_ws_extend_find(HSF_OBJECT *obj)
+static MP6WSExtendEntry *mp6_ws_extend_find(const HSF_OBJECT *obj)
 {
     s16 i;
     for (i = 0; i < g_mp6WsExtendNum; i++) {
@@ -2704,10 +1714,6 @@ static MP6WSExtendEntry *mp6_ws_extend_alloc(void)
  * diag env, never to a guess. */
 static void mp6_ws_extend_refuse(const char *objName, const char *why)
 {
-    if (getenv("MP6_WS_HSF_DIAG")) {
-        printf("[MP6-WS-EXTEND] %s: REFUSED -- %s\n", objName, why);
-        fflush(stdout);
-    }
 }
 
 /* One appended quad's four corners, [TL, BL, TR, BR] with (xl,*) the x-min
@@ -2730,6 +1736,43 @@ static void mp6_ws_extend_write_quad_sts(HuVec2f *st, float ul, float ur,
     st[2].x = ur; st[2].y = tTop;
     st[3].x = ur; st[3].y = tBot;
 }
+
+/* MakeDisplayList replaces all mesh constants, even on unmodified sibling
+ * meshes. Keep the authored map and asset roles across every rebuild.
+ * The camera cull bit belongs to a single traversal. */
+static void mp6_ws_rebuild_display_list(HU3D_MODELID modelId, u32 mallocNo)
+{
+    HSF_DATA *hsf = Hu3DData[modelId].hsf;
+    struct ShadowState { u32 attr; u8 alpha; };
+    struct ShadowState *keep = calloc((size_t)hsf->objectNum, sizeof(*keep));
+    for (int i = 0; i < hsf->objectNum; ++i) {
+        HSF_OBJECT *object = &hsf->object[i];
+        if (object->type != HSF_OBJ_MESH || !object->constData) continue;
+        HSF_CONSTDATA *cd = object->constData;
+        if (keep) {
+            keep[i].attr = cd->attr & (HU3D_CONST_SHADOW_MAP | HU3D_CONST_SHADOW_MAP_TPLVL |
+                                        MP6_RT_CONST_ASSET_FLAGS);
+            if (keep[i].attr & HU3D_CONST_SHADOW_MAP_TPLVL) keep[i].alpha = cd->shadowAlpha;
+        }
+        if (cd->dlBuf) HuMemDirectFree(cd->dlBuf);
+        if (cd->drawData) HuMemDirectFree(cd->drawData);
+        HuMemDirectFree(cd);
+        object->constData = NULL;
+    }
+    MakeDisplayList(modelId, mallocNo);
+    if (!keep) return;
+    for (int i = 0; i < hsf->objectNum; ++i) {
+        HSF_OBJECT *object = &hsf->object[i];
+        if (!keep[i].attr || object->type != HSF_OBJ_MESH || !object->constData) continue;
+        HSF_CONSTDATA *cd = object->constData;
+        cd->attr |= keep[i].attr;
+        if (keep[i].attr & HU3D_CONST_SHADOW_MAP_TPLVL) cd->shadowAlpha = keep[i].alpha;
+    }
+    free(keep);
+}
+
+static BOOL mp6_ws_fixed_rim(const MP6WSExtendEntry *e);
+static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k);
 
 /* The shared grow-and-rebake step. Appends `addVtx` vertices + `addSt` STs
  * (both initialised degenerate by the caller's first apply) and `addQuads`
@@ -2797,90 +1840,22 @@ static BOOL mp6_ws_extend_grow(HU3D_MODELID modelId, HSF_OBJECT *o,
         HuMemDirectFree(oldF);
     }
 
-    /* Re-bake the display lists so the appended faces are in the bake --
-     * see the section header's DISPLAY-LIST RE-BAKE block for the full
-     * safety argument. Old constData/drawData/dlBuf freed first (they are
-     * re-created per mesh object by MakeDisplayList).
-     *
-     * The receiver-side SHADOW-MAP state must survive the re-bake.
-     * Hu3DModelShadowMapSet (game/hsfman.c) stores its effect in
-     * constData->attr (HU3D_CONST_SHADOW_MAP; the TPLvl variant also sets
-     * HU3D_CONST_SHADOW_MAP_TPLVL + constData->shadowAlpha) -- and
-     * MakeDisplayList's ObjConstantMake resets attr to HU3D_CONST_NONE and
-     * only re-derives the MATERIAL-flag bits (SHADOW/SHADOW_MAP-from-
-     * material/ALTBLEND/HILITE/..., game/hsfdraw.c), never an API-set
-     * receiver bit. That was harmless for sora/grids/CP (none of them is a
-     * shadow receiver) -- but the party pillar registration below runs
-     * AFTER fn_1_861C's own Hu3DModelShadowMapSet(obj->mdlId[i]) call on
-     * that very model, so without this snapshot/restore the re-bake would
-     * silently stop the pillar receiving the mushroom-house/fence projected
-     * shadows. Snapshotted per object BEFORE the frees, OR-ed back after
-     * MakeDisplayList; a no-op (all-zero bits) for every caller that isn't
-     * a shadow receiver. */
-    {
-        HSF_DATA *hsf = Hu3DData[modelId].hsf;
-        u32 *keepAttr = (u32 *)malloc((size_t)hsf->objectNum * sizeof(u32));
-        u8 *keepAlpha = (u8 *)malloc((size_t)hsf->objectNum * sizeof(u8));
-        for (i = 0; i < hsf->objectNum; i++) {
-            HSF_OBJECT *oi = &hsf->object[i];
-            if (keepAttr != NULL && keepAlpha != NULL) {
-                keepAttr[i] = 0;
-                keepAlpha[i] = 0;
-                if (oi->type == HSF_OBJ_MESH && oi->constData != NULL) {
-                    HSF_CONSTDATA *cd = (HSF_CONSTDATA *)oi->constData;
-                    keepAttr[i] = cd->attr & (HU3D_CONST_SHADOW_MAP | HU3D_CONST_SHADOW_MAP_TPLVL);
-                    keepAlpha[i] = cd->shadowAlpha;
-                }
-            }
-            if (oi->type == HSF_OBJ_MESH && oi->constData != NULL) {
-                HSF_CONSTDATA *cd = (HSF_CONSTDATA *)oi->constData;
-                if (cd->dlBuf != NULL) HuMemDirectFree(cd->dlBuf);
-                if (cd->drawData != NULL) HuMemDirectFree(cd->drawData);
-                HuMemDirectFree(cd);
-                oi->constData = NULL;
-            }
-        }
-        MakeDisplayList(modelId, mallocNo);
-        if (keepAttr != NULL && keepAlpha != NULL) {
-            for (i = 0; i < hsf->objectNum; i++) {
-                HSF_OBJECT *oi = &hsf->object[i];
-                if (keepAttr[i] != 0 && oi->type == HSF_OBJ_MESH && oi->constData != NULL) {
-                    HSF_CONSTDATA *cd = (HSF_CONSTDATA *)oi->constData;
-                    cd->attr |= keepAttr[i];
-                    if (keepAttr[i] & HU3D_CONST_SHADOW_MAP_TPLVL) {
-                        cd->shadowAlpha = keepAlpha[i];
-                    }
-                }
-            }
-        }
-        /* keepAttr/keepAlpha NULL (host-heap OOM on a tiny alloc --
-         * extremely unlikely): the re-bake still happened correctly; only
-         * the receiver-bit restore is skipped, degrading exactly to the
-         * behavior from before this shadow-bit preservation existed. */
-        free(keepAttr);
-        free(keepAlpha);
+    /* MDObjMesh uploads static arrays during the rebuild. Initialize
+     * their new tails first, at the exact scale the renderer will cache. */
+    if (e && mp6_ws_fixed_rim(e)) {
+        e->vtx = vb->data;
+        if (hasST) e->st = stb->data;
+        mp6_ws_extend_apply(e, mp6_widescreen_scale_factor());
     }
+    mp6_ws_rebuild_display_list(modelId, mallocNo);
     return TRUE;
 }
 
-/* Is this mesh a target of the model's own cluster-deform data? ClusterProc
- * (game/ClusterExec.c) writes obj->mesh.vertex->data for every cluster whose
- * `target` resolves to this object -- straight through the vertex counts the
- * extruder rewrites -- so cluster-driven meshes must be refused. The per-mesh
- * `mesh.clusterNum` field CANNOT answer this: the loader zeroes it forever
- * (engine-benign -- no engine consumer reads it; see hsf_load_native.c
- * :1544-1545 and docs/research/hsf_stub_audit.md D3), which left the refusal
- * below permanently disarmed while cluster deform itself is LIVE off the
- * hsf-level array. Resolve targets the same way the engine does, at per-mesh
- * precision: after ClusterAdjustObject has run (latched on cluster[0]
- * .adjusted, the exact latch the engine tests) `target` is an object index;
- * before it, `targetName` is a string that ClusterAdjustObject will resolve
- * via SearchObjectSetName, whose CmpObjectName is a plain strcmp. Per-mesh
- * rather than model-level (hsf->clusterNum != 0) on purpose: the disc's 53
- * cluster-target meshes sit in 38 models (title/miraclebook storybooks,
- * filesel, ending, several minigames) whose OTHER meshes are plain backdrops
- * -- a model-level refusal would cost exactly the containers widescreen work
- * targets their coverage. */
+/* Whether a cluster deform (ClusterProc) writes this mesh's vertices. The
+ * loader zeroes mesh.clusterNum, so resolve the model's cluster targets like
+ * the engine does: object index once ClusterAdjustObject has run, else
+ * targetName. Per mesh, because cluster models often also hold plain
+ * backdrop meshes. */
 static int mp6_ws_mesh_is_cluster_target(const HSF_DATA *hsf, const HSF_OBJECT *o)
 {
     s32 idx = (s32)(o - hsf->object);
@@ -2942,19 +1917,8 @@ static HSF_OBJECT *mp6_ws_extend_locate_mesh_impl(HU3D_MODELID modelId, const ch
         mp6_ws_extend_refuse(objName, "missing vertex/st/face/normal data");
         return NULL;
     }
-    /* Deform refusal -- each term reads the same source its deform pass
-     * reads, so guard and deform arm together and can never disagree:
-     *   - cenv (skinning): per-mesh `cenvNum`, genuinely loaded; the field
-     *     EnvelopeExec keys on.
-     *   - shape (morph): per-mesh `shapeNum` -- the EXACT field
-     *     game/ShapeExec.c gates SetShapeMain on. While the loader zeroes it
-     *     both this term and morph deform are off (no unprotected window);
-     *     the moment the per-mesh shape binding lands, deform and refusal
-     *     arm simultaneously by construction.
-     *   - cluster: per-mesh `clusterNum` is permanently zeroed by the loader
-     *     while cluster deform runs off the hsf-level array, so the last
-     *     term resolves the model's real cluster targets instead -- see
-     *     mp6_ws_mesh_is_cluster_target above (hsf_stub_audit.md D3). */
+    /* Refuse deformed meshes; each test reads the same field its deform pass keys
+         * on (cenvNum for skinning, shapeNum for morphs, real cluster targets). */
     if (o->mesh.cenvNum != 0 || o->mesh.clusterNum != 0 || (!allowShape && o->mesh.shapeNum != 0)
         || mp6_ws_mesh_is_cluster_target(hsf, o)) {
         mp6_ws_extend_refuse(objName, "skinned/cluster/shape mesh -- buffer growth not designed for it");
@@ -3199,47 +2163,6 @@ static void mp6_ws_extend_tiles_apply(MP6WSExtendEntry *e, float k)
 }
 
 /* --------------------------------------------------------------------------
- * MIRROR apply -- positions AND STs (the outer u tracks (k-1)/2 live,
- * clamped at 1.0: a single fold holds to k=3; past it the margin shows the
- * full mirrored texture rather than inventing an unspecified double fold).
- * -------------------------------------------------------------------------- */
-static void mp6_ws_extend_mirror_apply(MP6WSExtendEntry *e, float k)
-{
-    float ext = e->halfW * (k - 1.0f);
-    float uExt = (k - 1.0f) * 0.5f;
-    HuVecF *v = e->vtx + e->baseVtx;
-    HuVec2f *st = e->st + e->baseSt;
-
-    if (ext < 0.0f) {
-        ext = 0.0f;
-    }
-    if (uExt < 0.0f) {
-        uExt = 0.0f;
-    }
-    if (uExt > 1.0f) {
-        uExt = 1.0f;
-    }
-    /* left quad: fold at x=-halfW carries u=0 (the native edge texel --
-     * C0-exact), outer edge carries the mirrored u = uExt.  Both quads'
-     * appended tails are 4 verts + 4 STs each ([TL,BL,TR,BR] slots), so
-     * the right quad lives at +4 in BOTH arrays -- an st+8 here (an
-     * early bring-up bug this session) wrote 32 bytes past the grown ST
-     * buffer and corrupted the adjacent heap block. */
-    mp6_ws_extend_write_quad_verts(v, -e->halfW - ext, -e->halfW, e->y0, e->y1, e->zRef);
-    mp6_ws_extend_write_quad_sts(st, uExt, 0.0f, e->tTop, e->tBot);
-    /* right quad: fold at x=+halfW carries u=1 */
-    mp6_ws_extend_write_quad_verts(v + 4, e->halfW, e->halfW + ext, e->y0, e->y1, e->zRef);
-    mp6_ws_extend_write_quad_sts(st + 4, 1.0f, 1.0f - uExt, e->tTop, e->tBot);
-
-    e->obj->mesh.mesh.min = e->nativeMin;
-    e->obj->mesh.mesh.max = e->nativeMax;
-    if (ext > 0.0f) {
-        e->obj->mesh.mesh.min.x = -(e->halfW + ext);
-        e->obj->mesh.mesh.max.x = e->halfW + ext;
-    }
-}
-
-/* --------------------------------------------------------------------------
  * RING apply -- each outer vertex is its rim vertex's native position scaled
  * by k about the disc's own local origin. Pinned rings keep their authored
  * rim-chord ST indices; reflected rings update their appended ST snapshots
@@ -3277,16 +2200,9 @@ static void mp6_ws_extend_ring_apply(MP6WSExtendEntry *e, float k)
 }
 
 /* --------------------------------------------------------------------------
- * PILLAR apply -- positions only. Every duplicate i sits at
- * x = sign_i * halfW * k with its y/z fixed at the values copied from its
- * source edge vertex at registration; the strip STs are pinned copies of
- * the source loops' own STs, written once at registration and never touched
- * again. At k = 1 every duplicate lands exactly ON its source vertex, so
- * all 10 strip quads are zero-area (GX rasterises nothing) and the live
- * min/max write back exactly native (x * 1.0f is exact) -- the same zero
- * contract every treatment in this registry keeps. Native vertices are
- * never written by ANY path of this treatment.
- * -------------------------------------------------------------------------- */
+ * PILLAR apply: duplicate i sits at x = sign * halfW * k with y/z copied from its
+ * source vertex; strip STs are pinned at registration. At k = 1 every quad is
+ * zero-area. Native vertices are never written. */
 static void mp6_ws_extend_pillar_apply(MP6WSExtendEntry *e, float k)
 {
     s16 i;
@@ -3374,8 +2290,13 @@ static void mp6_ws_extend_reflect_faces_apply(MP6WSExtendEntry *e, float k)
     }
 }
 
+static void mp6_ws_water_sheet_apply(MP6WSExtendEntry *e, float k);
+static void mp6_ws_alley_clouds_apply(MP6WSExtendEntry *e, float k);
+static void mp6_ws_alley_lava_apply(MP6WSExtendEntry *e, float k);
 static void mp6_ws_extend_edge_apply(MP6WSExtendEntry *e, float k);
 static void mp6_ws_extend_shape_apply(MP6WSExtendEntry *e, float k);
+static void mp6_ws_extend_skirt_apply(MP6WSExtendEntry *e, float k);
+static void mp6_ws_extend_repeat_apply(MP6WSExtendEntry *e, float k);
 
 static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)
 {
@@ -3384,11 +2305,17 @@ static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)
         return; /* buffer no longer ours (paranoia guard) -- never scribble */
     }
     switch (e->mode) {
+        case MP6_WS_EXTEND_CLOUDS:
+            mp6_ws_alley_clouds_apply(e, k);
+            break;
+        case MP6_WS_EXTEND_LAVA:
+            mp6_ws_alley_lava_apply(e, k);
+            break;
+        case MP6_WS_EXTEND_WATER_SHEET:
+            mp6_ws_water_sheet_apply(e, k);
+            break;
         case MP6_WS_EXTEND_TILES:
             mp6_ws_extend_tiles_apply(e, k);
-            break;
-        case MP6_WS_EXTEND_MIRROR:
-            mp6_ws_extend_mirror_apply(e, k);
             break;
         case MP6_WS_EXTEND_RING:
         case MP6_WS_EXTEND_RING_REFLECT:
@@ -3407,6 +2334,7 @@ static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)
         case MP6_WS_EXTEND_FLOOR:
         case MP6_WS_EXTEND_COLOR_RIM:
         case MP6_WS_EXTEND_WALL_EDGES:
+        case MP6_WS_EXTEND_FIXED_STRIP:
             mp6_ws_extend_edge_apply(e, k);
             break;
         case MP6_WS_EXTEND_REFLECT_FACES:
@@ -3414,6 +2342,12 @@ static void mp6_ws_extend_apply(MP6WSExtendEntry *e, float k)
             break;
         case MP6_WS_EXTEND_SHAPE_MIRROR:
             mp6_ws_extend_shape_apply(e, k);
+            break;
+        case MP6_WS_EXTEND_SKIRT:
+            mp6_ws_extend_skirt_apply(e, k);
+            break;
+        case MP6_WS_EXTEND_REPEAT_X:
+            mp6_ws_extend_repeat_apply(e, k);
             break;
     }
 }
@@ -3473,12 +2407,6 @@ static void mp6_ws_extend_tiles_write_sts(MP6WSExtendEntry *e)
     }
 }
 
-static void mp6_ws_extend_write_faces_mirror(MP6WSExtendEntry *e, HSF_FACE *tail, const HSF_FACE *nativeFaces)
-{
-    mp6_ws_extend_write_faces_quads(e, tail, nativeFaces, 2);
-    /* STs are live (uExt tracks k) -- the first apply writes them. */
-}
-
 /* HSF QUAD storage is emitted as slots 0,2,3,1. Reflection reverses the
  * geometric winding, so swap source slots 1 and 2 in the stored tail; the
  * emitted sequence is then source 0,1,3,2, the reverse of native 0,2,3,1.
@@ -3503,20 +2431,10 @@ static void mp6_ws_extend_write_faces_reflect(MP6WSExtendEntry *e, HSF_FACE *tai
 
 static void mp6_ws_extend_write_faces_ring(MP6WSExtendEntry *e, HSF_FACE *tail, const HSF_FACE *nativeFaces)
 {
-    /* One quad per fan chord. Derived and winding-verified off the real
-     * CP data (section header): for native TRI [p, q, centre] (centre =
-     * the one corner whose vertex is NOT in the registration's rim set --
-     * membership, not a second radius derivation, so the writer only
-     * consumes already-validated cached state), the ring quad is
-     *   index[0] = outer(q) carrying q's own normal/st indices,
-     *   index[1] = rim q            (same indices),
-     *   index[2] = outer(p) carrying p's own normal/st indices,
-     *   index[3] = rim p            (same indices),
-     * whose emission (0,2,3,1) = outerQ -> outerP -> rimP -> rimQ matches
-     * the fan's own clockwise front face. Inner corners ARE the rim
-     * vertex indices verbatim -- watertight; along the shared edge the
-     * disc triangle and ring quad interpolate the same UV chord (C0
-     * pixel-exact, spec section 4). */
+    /* One quad per fan chord: for native TRI [p, q, centre] the ring quad is
+         * index = {outer(q), rim q, outer(p), rim p}, each carrying its rim vertex's
+         * normal and ST indices. Inner corners are the rim vertices themselves, so
+         * the seam is watertight. */
     s32 f;
     for (f = 0; f < MP6_WS_EXTEND_RIM_MAX; f++) {
         const HSF_FACE *tri = &nativeFaces[f];
@@ -3678,91 +2596,6 @@ void mp6_widescreen_extend_tiles(int16_t modelId, const char *objName,
         e->vtx = (HuVecF *)o->mesh.vertex->data;
         e->st = (HuVec2f *)o->mesh.st->data;
         mp6_ws_extend_tiles_write_sts(e);
-    }
-    k = mp6_widescreen_scale_factor();
-    mp6_ws_extend_apply(e, k);
-    GXInvalidateVtxCache();
-}
-
-void mp6_widescreen_extend_mirror(int16_t modelId, const char *objName, float halfW)
-{
-    HSF_OBJECT *o = mp6_ws_extend_locate(modelId, objName);
-    MP6WSExtendEntry *e;
-    float k;
-
-    if (o == NULL) {
-        return;
-    }
-    e = mp6_ws_extend_find(o);
-    if (e == NULL) {
-        HuVecF *verts = (HuVecF *)o->mesh.vertex->data;
-        HSF_FACE *faces = (HSF_FACE *)o->mesh.face->data;
-        float minX = verts[0].x, maxX = verts[0].x, minY = verts[0].y, maxY = verts[0].y;
-        float tTop = -1.0f, tBot = -1.0f;
-        s32 i;
-        s16 c;
-
-        if (halfW <= 0.0f) {
-            mp6_ws_extend_refuse(objName, "bad mirror halfW");
-            return;
-        }
-        for (i = 1; i < o->mesh.vertex->count; i++) {
-            if (verts[i].x < minX) minX = verts[i].x;
-            if (verts[i].x > maxX) maxX = verts[i].x;
-            if (verts[i].y < minY) minY = verts[i].y;
-            if (verts[i].y > maxY) maxY = verts[i].y;
-        }
-        if (minX != -halfW || maxX != halfW) {
-            mp6_ws_extend_refuse(objName, "x span != +-halfW");
-            return;
-        }
-        for (i = 0; i < o->mesh.face->count; i++) {
-            if ((faces[i].typeSrc & HSF_FACE_MASK) != HSF_FACE_QUAD) {
-                mp6_ws_extend_refuse(objName, "non-QUAD native face");
-                return;
-            }
-        }
-        {
-            HuVec2f *sts = (HuVec2f *)o->mesh.st->data;
-            for (i = 0; i < o->mesh.face->count; i++) {
-                for (c = 0; c < 4; c++) {
-                    const HuVecF *pv = &verts[faces[i].index[c].vertex];
-                    const HuVec2f *ps = &sts[faces[i].index[c].st];
-                    if (pv->y == maxY) tTop = ps->y;
-                    if (pv->y == minY) tBot = ps->y;
-                }
-            }
-        }
-        if (tTop < 0.0f || tBot < 0.0f || tTop == tBot) {
-            mp6_ws_extend_refuse(objName, "could not read edge t values");
-            return;
-        }
-        e = mp6_ws_extend_alloc();
-        if (e == NULL) {
-            return;
-        }
-        memset(e, 0, sizeof(*e));
-        e->modelId = modelId;
-        e->hsf = Hu3DData[modelId].hsf;
-        e->obj = o;
-        e->mode = MP6_WS_EXTEND_MIRROR;
-        e->halfW = halfW;
-        e->y0 = minY;
-        e->y1 = maxY;
-        e->zRef = verts[0].z;
-        e->tTop = tTop;
-        e->tBot = tBot;
-        e->nativeMin = o->mesh.mesh.min;
-        e->nativeMax = o->mesh.mesh.max;
-        e->baseVtx = o->mesh.vertex->count;
-        e->baseSt = o->mesh.st->count;
-        if (!mp6_ws_extend_grow(modelId, o, 8, 8, 2, mp6_ws_extend_write_faces_mirror, e)) {
-            e->obj = NULL;
-            e->hsf = NULL;
-            return;
-        }
-        e->vtx = (HuVecF *)o->mesh.vertex->data;
-        e->st = (HuVec2f *)o->mesh.st->data;
     }
     k = mp6_widescreen_scale_factor();
     mp6_ws_extend_apply(e, k);
@@ -4044,16 +2877,39 @@ static float mp6_ws_edge_coord(HuVecF p, int axis)
     return axis == 0 ? p.x : axis == 1 ? p.y : p.z;
 }
 
+static BOOL mp6_ws_fixed_rim(const MP6WSExtendEntry *e)
+{
+    return e->mode == MP6_WS_EXTEND_FLOOR || e->mode == MP6_WS_EXTEND_STRIP_RIM ||
+           e->mode == MP6_WS_EXTEND_CLOUDS || e->mode == MP6_WS_EXTEND_LAVA ||
+           e->mode == MP6_WS_EXTEND_SKIRT || e->mode == MP6_WS_EXTEND_FIXED_STRIP ||
+           e->mode == MP6_WS_EXTEND_WATER_SHEET ||
+           (e->mode == MP6_WS_EXTEND_COLOR_RIM && e->edgeAxis == 1);
+}
+
 static void mp6_ws_extend_edge_apply(MP6WSExtendEntry *e, float k)
 {
-    if (e->mode == MP6_WS_EXTEND_STRIP_RIM && e->rimApplied && e->lastRimScale == k) return;
-    float distance = (k > 1 ? k - 1 : 0) * e->edgeReach;
+    if (mp6_ws_fixed_rim(e) && e->rimApplied && e->lastRimScale == k) return;
+    float distance = (k - 1 > e->edgeOverscan ? k - 1 : e->edgeOverscan) * e->edgeReach;
+    /* Fixed strips unfold completely or collapse onto their initial edge. */
+    if (e->mode == MP6_WS_EXTEND_FIXED_STRIP)
+        distance = k > 1.0f && k > e->fixedStripMin ? 1.0f : 0.0f;
+    if (e->cliffTile)
+        e->cliffTile->wrapS = e->cliffTile->wrapT = distance > 0 ? GX_REPEAT : GX_CLAMP;
+    /* Move only the original seams. An unrelated UV can have exactly
+     * the inset value. Never move it when returning to a narrow view. */
+    for (int i = 0; i < e->baySeamCount; ++i) {
+        float *u = &e->st[e->baySeam[i]].x;
+        const float inset = distance ? fabsf(e->bayInset) : 0;
+        *u = *u > 0.5f ? 1 - inset : inset;
+    }
     e->obj->mesh.mesh.min = e->nativeMin;
     e->obj->mesh.mesh.max = e->nativeMax;
     for (int i = 0; i < e->edgeCount; ++i) {
         MP6WSEdge *edge = &e->edges[i];
         for (int j = 0; j < 2; ++j) {
             float move = distance, uvDistance = distance;
+            if (e->edgeUVLimit && uvDistance > e->edgeUVLimit)
+                uvDistance = e->edgeUVLimit;
             if (e->edgeTiled) {
                 move = copysignf(fminf(fabsf(distance), edge->tileOffset[j] + edge->tileSpan[j]), distance);
                 uvDistance = fmaxf(0, fminf(fabsf(distance) - edge->tileOffset[j], edge->tileSpan[j]));
@@ -4063,6 +2919,11 @@ static void mp6_ws_extend_edge_apply(MP6WSExtendEntry *e, float k)
                 p.x += move * edge->posSlope[j].x;
                 p.y += move * edge->posSlope[j].y;
                 p.z += move * edge->posSlope[j].z;
+                /* Beyond 2.4:1 (1.8 times 4:3), the outside rays look
+                 * along the wall. Turn the added panels toward the camera
+                 * together, keeping the original seam and every join fixed. */
+                if (e->cliffTile && k > 1.8f)
+                    p.z += (k - 1.8f) * fabsf(edge->posSlope[j].x);
             }
             else if (e->mode == MP6_WS_EXTEND_FLOOR) {
                 p.x += (p.x - e->floorCenterX) * distance;
@@ -4086,8 +2947,17 @@ static void mp6_ws_extend_edge_apply(MP6WSExtendEntry *e, float k)
                     e->st[e->baseSt + i * 4 + j] = edge->tileInnerUV[j];
                     stIndex = e->baseSt + i * 4 + 2 + j;
                 }
-                e->st[stIndex].x = edge->uv[j].x + uvDistance * edge->uvSlope[j].x;
-                e->st[stIndex].y = edge->uv[j].y + uvDistance * edge->uvSlope[j].y;
+                HuVec2f uv = edge->uv[j];
+                if (e->skyInsetU || e->skyInsetV) {
+                    if (k > 1) {
+                        if (e->skyInsetU && edge->posSlope[j].x)
+                            uv.x = edge->posSlope[j].x > 0 ? 1 - e->skyInsetU : e->skyInsetU;
+                        if (e->skyInsetV && edge->posSlope[j].y > 0) uv.y = e->skyInsetV;
+                    }
+                    e->st[edge->sourceIndex[j].st] = uv;
+                }
+                e->st[stIndex].x = uv.x + uvDistance * edge->uvSlope[j].x;
+                e->st[stIndex].y = uv.y + uvDistance * edge->uvSlope[j].y;
             }
             HuVecF *lo = &e->obj->mesh.mesh.min, *hi = &e->obj->mesh.mesh.max;
             if (p.x < lo->x) lo->x = p.x;
@@ -4098,7 +2968,32 @@ static void mp6_ws_extend_edge_apply(MP6WSExtendEntry *e, float k)
             if (p.z > hi->z) hi->z = p.z;
         }
     }
-    if (e->mode == MP6_WS_EXTEND_STRIP_RIM) {
+    if (e->castleRim) {
+        /* Face 9 is the last full panel. Its two sides have opposite local
+         * Z directions. Copy each live row, including a partial top tile,
+         * and use the same seam coordinate on both sides of each joint. */
+        const HSF_BUFFER *fb = e->obj->mesh.face;
+        const HSF_FACE *base = fb->data;
+        const HSF_FACE *rim = base + fb->count - MP6_WS_CASTLE_FACES - e->edgeCount + e->castleRim - 1;
+        const float end = e->vtx[1].z, step = end - e->vtx[8].z;
+        HuVecF *out = e->vtx + e->baseVtx + e->edgeCount * 2;
+        for (int i = 0; i < MP6_WS_CASTLE_FACES; ++i) {
+            int row = i % MP6_WS_CASTLE_ROWS;
+            const HSF_FACE *src = row ? &rim[row - 1] : &base[9];
+            for (int j = 0; j < 4; ++j) {
+                HuVecF p = e->vtx[src->index[j].vertex];
+                int column = i / MP6_WS_CASTLE_ROWS + (fabsf(p.z - end) < 0.01f);
+                p.z = k > 1.65f ? end + column * step : end;
+                *out++ = p;
+            }
+        }
+        if (k > 1.65f) {
+            float limit = end + MP6_WS_CASTLE_COLUMNS * step;
+            if (limit < e->obj->mesh.mesh.min.z) e->obj->mesh.mesh.min.z = limit;
+            if (limit > e->obj->mesh.mesh.max.z) e->obj->mesh.mesh.max.z = limit;
+        }
+    }
+    if (mp6_ws_fixed_rim(e)) {
         e->lastRimScale = k;
         e->rimApplied = TRUE;
     }
@@ -4114,7 +3009,8 @@ static void mp6_ws_extend_write_faces_edge(MP6WSExtendEntry *e, HSF_FACE *tail,
         tail[i].typeSrc = (source->typeSrc & ~HSF_FACE_MASK) | HSF_FACE_QUAD;
         tail[i].index[0] = source->index[edge->corner[1]]; /* B */
         tail[i].index[2] = source->index[edge->corner[0]]; /* A */
-        if (e->edgeTiled || e->mode == MP6_WS_EXTEND_SOLID_SIDES || e->mode == MP6_WS_EXTEND_STRIP_RIM) {
+        if (e->edgeTiled || e->mode == MP6_WS_EXTEND_SOLID_SIDES ||
+            e->mode == MP6_WS_EXTEND_STRIP_RIM || e->mode == MP6_WS_EXTEND_LAVA) {
             tail[i].index[0] = edge->sourceIndex[1];
             tail[i].index[2] = edge->sourceIndex[0];
         }
@@ -4131,12 +3027,30 @@ static void mp6_ws_extend_write_faces_edge(MP6WSExtendEntry *e, HSF_FACE *tail,
         if (e->mode != MP6_WS_EXTEND_COLOR_RIM && e->mode != MP6_WS_EXTEND_SOLID_SIDES)
             tail[i].index[1].st = (s16)(e->baseSt + i * (e->edgeTiled ? 4 : 2) + (e->edgeTiled ? 3 : 1));
     }
+    if (e->castleRim) {
+        /* Keep the original winding, normals, vertex colors and atlas
+         * coordinates. Only positions need their own storage. */
+        HSF_FACE *extra = tail + e->edgeCount;
+        int vertex = e->baseVtx + e->edgeCount * 2;
+        for (int i = 0; i < MP6_WS_CASTLE_FACES; ++i) {
+            int row = i % MP6_WS_CASTLE_ROWS;
+            extra[i] = row ? tail[e->castleRim + row - 2] : nativeFaces[9];
+            for (int j = 0; j < 4; ++j)
+                extra[i].index[j].vertex = (s16)vertex++;
+        }
+    }
 }
+
+/* Set only around mp6_widescreen_extend_mirror_tiled_rim's call (tiled only):
+ * every other tile runs back across the boundary band, so neighbouring tiles
+ * meet on the same texels (no seam). */
+static BOOL g_mp6WsRectMirrorTiles;
 
 static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int occurrence, int axis,
                                float boundary, float span, BOOL bothSides, BOOL mirror,
-                               int material, BOOL sloped, float tolerance, BOOL tiled)
+                               int material, BOOL sloped, float tolerance, BOOL tiled, BOOL castle)
 {
+    const BOOL mirrorTiles = g_mp6WsRectMirrorTiles;
     if (axis < 0 || axis > 2 || !isfinite(boundary) || !isfinite(span) || span < 0) return;
     if (!isfinite(tolerance) || tolerance < 0.01f || tolerance > 1.0f) return;
     HSF_OBJECT *o = mp6_ws_extend_locate_mesh_at(modelId, objName, TRUE, occurrence);
@@ -4263,6 +3177,11 @@ static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int oc
                     mp6_ws_extend_refuse(objName, "tiled boundary exceeds capacity or has a degenerate span");
                     return;
                 }
+                if (castle && f == 9 && o->mesh.vertex->count == 24 && o->mesh.face->count == 12 &&
+                    ((face->index[a].vertex == 1 && face->index[b].vertex == 8) ||
+                     (face->index[a].vertex == 8 && face->index[b].vertex == 1))) {
+                    pending.castleRim = (s16)(pending.edgeCount + 1);
+                }
                 for (int tile = 0; tile < 8; ++tile) {
                     MP6WSEdge copy = edge;
                     for (int j = 0; j < 2; ++j) {
@@ -4277,6 +3196,11 @@ static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int oc
                         copy.tileInnerUV[j] = copy.uv[j] = insideUV[j];
                         copy.uvSlope[j].x = (edge.uv[j].x-insideUV[j].x) / tileSpan[j];
                         copy.uvSlope[j].y = (edge.uv[j].y-insideUV[j].y) / tileSpan[j];
+                        if (mirrorTiles && (tile & 1) == 0) {
+                            copy.tileInnerUV[j] = copy.uv[j] = edge.uv[j];
+                            copy.uvSlope[j].x = -copy.uvSlope[j].x;
+                            copy.uvSlope[j].y = -copy.uvSlope[j].y;
+                        }
                     }
                     pending.edges[pending.edgeCount++] = copy;
                 }
@@ -4289,7 +3213,8 @@ static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int oc
         }
     }
     if (!pending.edgeCount) { mp6_ws_extend_refuse(objName, "no rectangular boundary edges"); return; }
-    if (o->mesh.vertex->count + pending.edgeCount * 2 > 32767 ||
+    const int extra = pending.castleRim ? MP6_WS_CASTLE_FACES : 0;
+    if (o->mesh.vertex->count + pending.edgeCount * 2 + extra * 4 > 32767 ||
         o->mesh.st->count + pending.edgeCount * (tiled ? 4 : 2) > 32767) return;
     e = mp6_ws_extend_alloc();
     if (!e) return;
@@ -4300,8 +3225,8 @@ static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int oc
     pending.baseVtx = o->mesh.vertex->count; pending.baseSt = o->mesh.st->count;
     pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
     *e = pending;
-    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2, e->edgeCount * (tiled ? 4 : 2), e->edgeCount,
-                            mp6_ws_extend_write_faces_edge, e)) {
+    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2 + extra * 4, e->edgeCount * (tiled ? 4 : 2),
+                            e->edgeCount + extra, mp6_ws_extend_write_faces_edge, e)) {
         e->obj = NULL; e->hsf = NULL; return;
     }
     e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
@@ -4309,19 +3234,38 @@ static void mp6_ws_extend_rect_mode(int16_t modelId, const char *objName, int oc
     GXInvalidateVtxCache();
 }
 
+void mp6_widescreen_extend_castle_walls(int16_t modelId)
+{
+    /* The first cube23 is the lower wall. Both upper walls have the same
+     * panel layout, rotated opposite ways along the hall. */
+    mp6_ws_extend_rect_mode(modelId, "cube23", 1, 1, 1128.73f, 0, FALSE, FALSE,
+                            -1, TRUE, 1.0f, TRUE, TRUE);
+    mp6_ws_extend_rect_mode(modelId, "cube30", 0, 1, 1128.73f, 0, FALSE, FALSE,
+                            -1, TRUE, 1.0f, TRUE, TRUE);
+}
+
+void mp6_widescreen_extend_mirror_tiled_rim(int16_t modelId, const char *objName,
+                                            int axis, float boundary, float reach, float tolerance)
+{
+    g_mp6WsRectMirrorTiles = TRUE;
+    mp6_ws_extend_rect_mode(modelId, objName, 0, axis, boundary, reach, FALSE, FALSE,
+                            -1, TRUE, tolerance, TRUE, FALSE);
+    g_mp6WsRectMirrorTiles = FALSE;
+}
+
 static void mp6_ws_extend_rect(int16_t modelId, const char *objName, int axis,
                                float boundary, float span, BOOL bothSides, BOOL mirror,
                                int material, BOOL sloped)
 {
     mp6_ws_extend_rect_mode(modelId, objName, 0, axis, boundary, span,
-                            bothSides, mirror, material, sloped, 0.01f, FALSE);
+                            bothSides, mirror, material, sloped, 0.01f, FALSE, FALSE);
 }
 
 void mp6_widescreen_extend_tiled_sloped_rim(int16_t modelId, const char *objName,
                                            int axis, float boundary, float reach, float tolerance)
 {
     mp6_ws_extend_rect_mode(modelId, objName, 0, axis, boundary, reach, FALSE, FALSE,
-                            -1, TRUE, tolerance, TRUE);
+                            -1, TRUE, tolerance, TRUE, FALSE);
 }
 
 void mp6_widescreen_extend_tiled_sloped_rim_at(int16_t modelId, const char *objName,
@@ -4330,14 +3274,14 @@ void mp6_widescreen_extend_tiled_sloped_rim_at(int16_t modelId, const char *objN
 {
     if (occurrence < 0) return;
     mp6_ws_extend_rect_mode(modelId, objName, occurrence, axis, boundary, reach, FALSE, FALSE,
-                            -1, TRUE, tolerance, TRUE);
+                            -1, TRUE, tolerance, TRUE, FALSE);
 }
 
 void mp6_widescreen_extend_tiled_rim_sides(int16_t modelId, const char *objName,
                                           float reach, float tolerance)
 {
     mp6_ws_extend_rect_mode(modelId, objName, 0, 0, 0.0f, reach, TRUE, FALSE,
-                            -1, TRUE, tolerance, TRUE);
+                            -1, TRUE, tolerance, TRUE, FALSE);
 }
 
 void mp6_widescreen_extend_sides(int16_t modelId, const char *objName, int mirror)
@@ -4581,8 +3525,136 @@ void mp6_widescreen_extend_edge(int16_t modelId, const char *objName, int axis, 
     mp6_widescreen_extend_edge_span(modelId, objName, axis, boundary, 0);
 }
 
-void mp6_widescreen_extend_strip_rim(int16_t modelId, const char *objName,
-                                   float minHeight, float reach)
+static void mp6_ws_finish_edges(int16_t modelId, HSF_OBJECT *o, MP6WSExtendEntry *pending,
+                                 MP6WSExtendMode mode)
+{
+    const int addedST = pending->edgeCount * (pending->edgeTiled ? 4 : 2);
+    if (!pending->edgeCount || o->mesh.vertex->count + pending->edgeCount * 2 > 32767 ||
+        o->mesh.st->count + addedST > 32767) return;
+    MP6WSExtendEntry *e = mp6_ws_extend_alloc();
+    if (!e) return;
+    pending->modelId = modelId; pending->hsf = Hu3DData[modelId].hsf; pending->obj = o;
+    pending->mode = mode;
+    pending->baseVtx = o->mesh.vertex->count; pending->baseSt = o->mesh.st->count;
+    pending->nativeMin = o->mesh.mesh.min; pending->nativeMax = o->mesh.mesh.max;
+    *e = *pending;
+    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2, addedST, e->edgeCount,
+                            mp6_ws_extend_write_faces_edge, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
+    mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
+/* MDObjMesh feeds the leading HSF triangle to GX in 0,2,1 order.
+ * Retain complete corner records: the same position can have different
+ * texture coordinates or normals on adjacent strips. */
+static int mp6_ws_perimeter_indices(const HSF_OBJECT *o, const HSF_FACE *face,
+                                     HSF_FACE_INDEX *indices, int capacity, BOOL allowOdd)
+{
+    static const int order[] = {0, 2, 1};
+    int kind = face->typeSrc & HSF_FACE_MASK;
+    int count = kind == HSF_FACE_QUAD ? 4 : kind == HSF_FACE_TRI ? 3 : 0;
+    if (kind == HSF_FACE_TRISTRIP) {
+        if (!face->strip.data || face->strip.count < 1 || face->strip.count > capacity - 3) return 0;
+        count = face->strip.count + 3;
+        if (!allowOdd && (count & 1)) return 0;
+    }
+    if (!count || count > capacity) return 0;
+    const HuVecF *v = o->mesh.vertex->data;
+    const HuVec2f *st = o->mesh.st->data;
+    for (int i = 0; i < count; ++i) {
+        HSF_FACE_INDEX id = i < 3 ? face->index[order[i]] :
+                            kind == HSF_FACE_QUAD ? face->index[3] : face->strip.data[i - 3];
+        if (id.vertex < 0 || id.vertex >= o->mesh.vertex->count ||
+            id.st < 0 || id.st >= o->mesh.st->count ||
+            id.normal < 0 || id.normal >= o->mesh.normal->count) return 0;
+        HuVecF p = v[id.vertex];
+        if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
+            !isfinite(st[id.st].x) || !isfinite(st[id.st].y)) return 0;
+        indices[i] = id;
+    }
+    return count;
+}
+
+static int mp6_ws_rim_indices(const HSF_OBJECT *o, const HSF_FACE *face,
+                              HSF_FACE_INDEX *indices, int capacity)
+{
+    return mp6_ws_perimeter_indices(o, face, indices, capacity, FALSE);
+}
+
+/* The two end caps close the even and odd rails. This also traverses a
+ * QUAD in the native 0,2,3,1 winding without touching its diagonal. */
+static int mp6_ws_rim_next(int i, int count)
+{
+    if (count == 3) return (i + 1) % 3;
+    if (i == 0) return 1;
+    if (i == count - 1) return count - 2;
+    return (i & 1) ? i + 2 : i - 2;
+}
+
+static MP6WSEdge *mp6_ws_rim_add(MP6WSExtendEntry *pending, const HSF_OBJECT *o, int face,
+                                 HSF_FACE_INDEX a, HSF_FACE_INDEX b)
+{
+    if (pending->edgeCount == MP6_WS_EXTEND_EDGE_MAX) return NULL;
+    MP6WSEdge *edge = &pending->edges[pending->edgeCount++];
+    edge->face = face;
+    for (int j = 0; j < 2; ++j) {
+        HSF_FACE_INDEX ix = j ? b : a;
+        edge->sourceIndex[j] = ix;
+        edge->pos[j] = ((HuVecF *)o->mesh.vertex->data)[ix.vertex];
+        edge->uv[j] = ((HuVec2f *)o->mesh.st->data)[ix.st];
+    }
+    return edge;
+}
+
+static HuVecF mp6_ws_alley_overlap(float x, float reach)
+{
+    return (HuVecF){x * 0.0008f / reach, -0.3f / reach, 3 / reach};
+}
+
+/* Successive sections are separate models. A common edge can round to
+ * opposite sides of one sample when transformed independently. Continue
+ * the exit cross section a few units behind the next piece, even where
+ * the exporter turned the strips sideways at a bend. */
+static BOOL mp6_ws_alley_join(MP6WSExtendEntry *pending, HSF_OBJECT *o, int face,
+                               const HSF_FACE_INDEX *indices, int count, float reach, BOOL bend)
+{
+    const HuVecF *v = o->mesh.vertex->data;
+    /* A bend's exit can lie entirely to one side of the model origin.
+     * Widen around the exit itself so neither lip covers the painted
+     * wall on the other side of the seam. */
+    float center = 0;
+    if (bend) {
+        float left = 0, right = 0;
+        BOOL found = FALSE;
+        for (int i = 0; i < count; ++i) {
+            const HuVecF p = v[indices[i].vertex];
+            if (fabsf(p.z) > 0.01f) continue;
+            if (!found || p.x < left) left = p.x;
+            if (!found || p.x > right) right = p.x;
+            found = TRUE;
+        }
+        if (!found) return TRUE;
+        center = (left + right) * 0.5f;
+    }
+    for (int i = 0; i < count; ++i) {
+        HSF_FACE_INDEX a = indices[i], b = indices[mp6_ws_rim_next(i, count)];
+        if (fabsf(v[a.vertex].z) > 0.01f || fabsf(v[b.vertex].z) > 0.01f) continue;
+        MP6WSEdge *edge = mp6_ws_rim_add(pending, o, face, a, b);
+        if (!edge) return FALSE;
+        for (int j = 0; j < 2; ++j) {
+            const float x = edge->pos[j].x;
+            edge->posSlope[j] = bend ? (HuVecF){(x - center) * 0.0032f, -1.1f, 1}
+                                     : mp6_ws_alley_overlap(x, reach);
+        }
+    }
+    return TRUE;
+}
+
+static void mp6_ws_strip_rim(int16_t modelId, const char *objName, float minHeight,
+                              float reach, BOOL joinExit)
 {
     if (!isfinite(minHeight) || !isfinite(reach) || reach <= 0) return;
     HSF_OBJECT *o = mp6_ws_extend_locate(modelId, objName);
@@ -4600,22 +3672,10 @@ void mp6_widescreen_extend_strip_rim(int16_t modelId, const char *objName,
     for (s32 f = 0; f < o->mesh.face->count; ++f) {
         HSF_FACE *face = &faces[f];
         if ((face->typeSrc & HSF_FACE_MASK) != HSF_FACE_TRISTRIP) continue;
-        if (!face->strip.data || face->strip.count < 1 || face->strip.count > 1021) return;
-        int count = (int)face->strip.count + 3;
-        if (count & 1) return;
         HSF_FACE_INDEX indices[1024];
-        const int first[3] = {0, 2, 1}; /* hsfdraw.c's actual GX emission order. */
-        for (int i = 0; i < count; ++i) {
-            HSF_FACE_INDEX id = i < 3 ? face->index[first[i]] : face->strip.data[i - 3];
-            if (id.vertex < 0 || id.vertex >= o->mesh.vertex->count ||
-                id.st < 0 || id.st >= o->mesh.st->count ||
-                id.normal < 0 || id.normal >= o->mesh.normal->count) return;
-            HuVecF p = vertices[id.vertex];
-            HuVec2f uv = uvs[id.st];
-            if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
-                !isfinite(uv.x) || !isfinite(uv.y)) return;
-            indices[i] = id;
-        }
+        int count = mp6_ws_rim_indices(o, face, indices, 1024);
+        if (!count) return;
+        if (joinExit && !mp6_ws_alley_join(&pending, o, f, indices, count, reach, FALSE)) return;
         float y[2] = {vertices[indices[0].vertex].y, vertices[indices[1].vertex].y};
         int top = y[0] > y[1] ? 0 : 1, inner = 1 - top;
         if (y[top] < minHeight || y[inner] >= minHeight) continue;
@@ -4645,29 +3705,37 @@ void mp6_widescreen_extend_strip_rim(int16_t modelId, const char *objName,
                 edge->pos[j] = p;
                 edge->posSlope[j].x = (p.x - q.x) / height;
                 edge->posSlope[j].y = 1;
-                edge->posSlope[j].z = 0;
                 edge->uv[j] = uvs[outer.st];
                 edge->uvSlope[j].x = (uvs[inside.st].x - uvs[outer.st].x) / height;
                 edge->uvSlope[j].y = (uvs[inside.st].y - uvs[outer.st].y) / height;
+                if (joinExit && fabsf(p.z) < 0.01f) {
+                    /* Continue the exit join up the new wall. Tilting
+                     * just its top leaves a pinhole at the old rail.
+                     * Share both endpoints with the raised edge. */
+                    MP6WSEdge *cap = mp6_ws_rim_add(&pending, o, f, outer, outer);
+                    if (!cap) return;
+                    const int corner = 2 * (int)(edge - pending.edges) + j;
+                    cap->sourceIndex[1 - j].vertex = (s16)(o->mesh.vertex->count + corner);
+                    cap->sourceIndex[1 - j].st = (s16)(o->mesh.st->count + corner);
+                    cap->uvSlope[1 - j] = edge->uvSlope[j];
+                    HuVecF overlap = mp6_ws_alley_overlap(p.x, reach);
+                    cap->posSlope[j] = overlap;
+                    cap->posSlope[1 - j] = (HuVecF){edge->posSlope[j].x + overlap.x,
+                                                     1 + overlap.y, overlap.z};
+                }
             }
         }
     }
-    if (!pending.edgeCount || o->mesh.vertex->count + pending.edgeCount * 2 > 32767 ||
-        o->mesh.st->count + pending.edgeCount * 2 > 32767) return;
-    e = mp6_ws_extend_alloc();
-    if (!e) return;
-    pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
-    pending.mode = MP6_WS_EXTEND_STRIP_RIM; pending.edgeSloped = TRUE; pending.edgeReach = reach;
-    pending.baseVtx = o->mesh.vertex->count; pending.baseSt = o->mesh.st->count;
-    pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
-    *e = pending;
-    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2, e->edgeCount * 2, e->edgeCount,
-                          mp6_ws_extend_write_faces_edge, e)) {
-        e->obj = NULL; e->hsf = NULL; return;
-    }
-    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
-    mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
-    GXInvalidateVtxCache();
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = reach;
+    if (joinExit) pending.edgeOverscan = 0.15f;
+    mp6_ws_finish_edges(modelId, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+}
+
+void mp6_widescreen_extend_strip_rim(int16_t modelId, const char *objName,
+                                   float minHeight, float reach)
+{
+    mp6_ws_strip_rim(modelId, objName, minHeight, reach, FALSE);
 }
 
 /* Continue the ends of an untextured vertical curtain. Its native curved
@@ -4777,10 +3845,29 @@ static BOOL mp6_ws_terrain_same(HuVecF a, HuVecF b)
     return mp6_ws_floor_same(a, b) && fabsf(a.y - b.y) < 0.01f;
 }
 
+typedef enum { WS_PLANE, WS_BOUNDARY_STRIP, WS_RAFTS_CLIFF } MP6WSWallMode;
+
+/* Both versions of the cliff use one clamped brick tile. Only take the
+ * sampler from the actual lower face, never from the grass or rainbow. */
+static HSF_ATTRIBUTE *mp6_ws_rafts_tile(HSF_DATA *hsf, const HSF_FACE *face)
+{
+    int m = face->mat & 0xFFF;
+    if (!hsf || !hsf->material || !hsf->attribute || m >= hsf->materialNum) return NULL;
+    const HSF_MATERIAL *mat = &hsf->material[m];
+    if (mat->attrNum != 1 || !mat->attr || mat->attr[0] < 0 ||
+        mat->attr[0] >= hsf->attributeNum) return NULL;
+    HSF_ATTRIBUTE *attr = &hsf->attribute[mat->attr[0]];
+    const HSF_BITMAP *bmp = attr->bitmap;
+    if (!bmp || !bmp->name || strcmp(bmp->name, "kabe") || bmp->sizeX != 256 ||
+        bmp->sizeY != 128 || attr->wrapS != GX_CLAMP || attr->wrapT != GX_CLAMP) return NULL;
+    return attr;
+}
+
 static void mp6_ws_extend_terrain(int16_t modelId, const char *objName,
                                   float centerX, float reach, int mirror, BOOL outerOnly,
-                                  int material, int planeAxis, BOOL wallBoundaryStrip)
+                                  int material, int planeAxis, MP6WSWallMode wallMode)
 {
+    const BOOL wallBoundaryStrip = wallMode == WS_BOUNDARY_STRIP;
     if (!isfinite(centerX) || !isfinite(reach) || reach <= 0) return;
     HSF_OBJECT *o = mp6_ws_extend_locate(modelId, objName);
     if (!o) return;
@@ -4797,8 +3884,15 @@ static void mp6_ws_extend_terrain(int16_t modelId, const char *objName,
     }
     MP6WSExtendEntry *e = mp6_ws_extend_find(o);
     if (e) {
-        if (e->mode == MP6_WS_EXTEND_SIDES || e->mode == MP6_WS_EXTEND_WALL_EDGES)
+        /* One object holds one extension. A second, different treatment
+         * would silently do nothing (Cashapult's brick front behind its
+         * already-extended top): combine both planes with
+         * mp6_widescreen_extend_box_outer_sides instead. */
+        if ((e->mode == MP6_WS_EXTEND_SIDES || e->mode == MP6_WS_EXTEND_WALL_EDGES) &&
+            e->edgePlane == planeAxis)
             mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
+        else
+            mp6_ws_extend_refuse(objName, "object already has a different extension");
         return;
     }
     if (o->mesh.face->count > 2048) return;
@@ -4838,90 +3932,120 @@ static void mp6_ws_extend_terrain(int16_t modelId, const char *objName,
         for (int c = 0; c < count; ++c) {
             int ia = winding[c], ib = winding[(c + 1) % count], iq = winding[(c + 2) % count];
             HuVecF a = v[face->index[ia].vertex], b = v[face->index[ib].vertex];
-            /* Terrain can contain river banks, holes and seams shared with
-             * another object. Restrict it to the two outside X planes; walls
-             * use the height-band silhouette test below for tapered sides. */
-            if (outerOnly && planeAxis != 1 && !((fabsf(a.x-lo) < 0.02f && fabsf(b.x-lo) < 0.02f) ||
-                               (fabsf(a.x-hi) < 0.02f && fabsf(b.x-hi) < 0.02f))) continue;
-            HuVecF q = v[face->index[iq].vertex];
-            float bx = b.x-a.x, bz = mp6_ws_edge_coord(b, planeAxis)-mp6_ws_edge_coord(a, planeAxis);
-            float qx = q.x-a.x, qz = mp6_ws_edge_coord(q, planeAxis)-mp6_ws_edge_coord(a, planeAxis);
-            float det = bx*qz-bz*qx;
-            /* A horizontal extension must point away from the owning face.
-             * Front/back edges and vertical walls add no ground coverage. */
-            if (fabsf(det) < 0.01f || fabsf(bz) < 0.01f ||
-                (a.x-centerX)*(b.x-centerX) < 0 ||
-                det*(-bz*((a.x+b.x)*0.5f-centerX)) >= -0.01f) continue;
-            if (outerOnly && planeAxis == 1) {
-                /* A wall can flare outward with height. Its exposed XY support
-                 * edge need not lie on a constant-X plane (S03's sky shell).
-                 * Keep vertices in this height band on the inward side; never extend
-                 * an interior joint, concave cutout or overlapping layer. */
-                BOOL outside = FALSE;
-                for (int g = 0; g < o->mesh.face->count && !outside; ++g) {
-                    if (material >= 0 && (faces[g].mat & 0xFFF) != material) continue;
-                    int n = mp6_ws_terrain_corners(&faces[g]);
-                    for (int j = 0; j < n; ++j) {
-                        HuVecF p = v[faces[g].index[j].vertex];
-                        if (p.y < fminf(a.y,b.y)-0.01f ||
-                            p.y > fmaxf(a.y,b.y)+0.01f) continue;
-                        float side = bx*(p.y-a.y)-bz*(p.x-a.x);
-                        if (side*det < -0.01f) { outside = TRUE; break; }
+            /* planeAxis 3 is a box: its XZ top/bottom (axis 2) and its XY
+             * front/back (axis 1) both continue outward in one registration. */
+            for (int pass = 0; pass < (planeAxis == 3 ? 2 : 1); ++pass) {
+                const int axis = planeAxis == 3 ? (pass ? 1 : 2) : planeAxis;
+                /* Terrain can contain river banks, holes and seams shared with
+                 * another object. Restrict it to the two outside X planes; walls
+                 * use the height-band silhouette test below for tapered sides. */
+                /* A box's top and front both end at the 4:3 edge, inside its
+                 * overall X extent: it uses the silhouette test for both. */
+                if (outerOnly && axis != 1 && planeAxis != 3 &&
+                    !((fabsf(a.x-lo) < 0.02f && fabsf(b.x-lo) < 0.02f) ||
+                                   (fabsf(a.x-hi) < 0.02f && fabsf(b.x-hi) < 0.02f))) continue;
+                HuVecF q = v[face->index[iq].vertex];
+                float bx = b.x-a.x, bz = mp6_ws_edge_coord(b, axis)-mp6_ws_edge_coord(a, axis);
+                float qx = q.x-a.x, qz = mp6_ws_edge_coord(q, axis)-mp6_ws_edge_coord(a, axis);
+                float det = bx*qz-bz*qx;
+                /* A horizontal extension must point away from the owning face.
+                 * Front/back edges and vertical walls add no ground coverage. */
+                if (fabsf(det) < 0.01f || fabsf(bz) < 0.01f ||
+                    (a.x-centerX)*(b.x-centerX) < 0 ||
+                    det*(-bz*((a.x+b.x)*0.5f-centerX)) >= -0.01f) continue;
+                if (outerOnly && (axis == 1 || planeAxis == 3)) {
+                    /* A wall can flare outward with height. Its exposed XY support
+                     * edge need not lie on a constant-X plane (S03's sky shell).
+                     * Keep vertices in this height band on the inward side; never extend
+                     * an interior joint, concave cutout or overlapping layer. */
+                    BOOL outside = FALSE;
+                    for (int g = 0; g < o->mesh.face->count && !outside; ++g) {
+                        if (material >= 0 && (faces[g].mat & 0xFFF) != material) continue;
+                        int n = mp6_ws_terrain_corners(&faces[g]);
+                        for (int j = 0; j < n; ++j) {
+                            HuVecF p = v[faces[g].index[j].vertex];
+                            float pc = mp6_ws_edge_coord(p, axis);
+                            float ac = mp6_ws_edge_coord(a, axis), bc = mp6_ws_edge_coord(b, axis);
+                            if (pc < fminf(ac,bc)-0.01f || pc > fmaxf(ac,bc)+0.01f) continue;
+                            float side = bx*(pc-ac)-bz*(p.x-a.x);
+                            if (side*det < -0.01f) { outside = TRUE; break; }
+                        }
+                    }
+                    if (outside) continue;
+                }
+                BOOL shared = FALSE;
+                for (int other = 0; other < o->mesh.face->count && !shared; ++other) {
+                    if (other == f) continue;
+                    if (material >= 0 && (faces[other].mat & 0xFFF) != material) continue;
+                    int n = mp6_ws_terrain_corners(&faces[other]);
+                    const int *ow = order[n - 3];
+                    for (int k = 0; k < n; ++k) {
+                        HuVecF p0 = v[faces[other].index[ow[k]].vertex];
+                        HuVecF p1 = v[faces[other].index[ow[(k+1)%n]].vertex];
+                        if ((mp6_ws_terrain_same(a,p0) && mp6_ws_terrain_same(b,p1)) ||
+                            (mp6_ws_terrain_same(a,p1) && mp6_ws_terrain_same(b,p0))) shared = TRUE;
                     }
                 }
-                if (outside) continue;
-            }
-            BOOL shared = FALSE;
-            for (int other = 0; other < o->mesh.face->count && !shared; ++other) {
-                if (other == f) continue;
-                if (material >= 0 && (faces[other].mat & 0xFFF) != material) continue;
-                int n = mp6_ws_terrain_corners(&faces[other]);
-                const int *ow = order[n - 3];
-                for (int k = 0; k < n; ++k) {
-                    HuVecF p0 = v[faces[other].index[ow[k]].vertex];
-                    HuVecF p1 = v[faces[other].index[ow[(k+1)%n]].vertex];
-                    if ((mp6_ws_terrain_same(a,p0) && mp6_ws_terrain_same(b,p1)) ||
-                        (mp6_ws_terrain_same(a,p1) && mp6_ws_terrain_same(b,p0))) shared = TRUE;
+                if (shared) continue;
+                if (pending.edgeCount == MP6_WS_EXTEND_EDGE_MAX) return;
+                MP6WSEdge *edge = &pending.edges[pending.edgeCount++];
+                edge->face = f; edge->corner[0] = ia; edge->corner[1] = ib;
+                edge->pos[0] = a; edge->pos[1] = b;
+                if (axis == 1 && !wallBoundaryStrip) {
+                    /* XY wall projection: continue its actual 3D plane, including
+                     * walls leaning in Z, rather than leaving a corner wedge. */
+                    float depthSlope = ((b.z-a.z)*qz-(q.z-a.z)*bz)/det;
+                    if (!isfinite(depthSlope)) return;
+                    for (int j = 0; j < 2; ++j) {
+                        float span = edge->pos[j].x - centerX;
+                        edge->posSlope[j] = (HuVecF){span, 0.0f, span * depthSlope};
+                    }
+                } else if (planeAxis == 3) {
+                    /* A box entry is sloped as a whole; its ground edges keep
+                     * the plain outward X push of terrain sides. */
+                    for (int j = 0; j < 2; ++j)
+                        edge->posSlope[j] = (HuVecF){edge->pos[j].x - centerX, 0.0f, 0.0f};
                 }
-            }
-            if (shared) continue;
-            if (pending.edgeCount == MP6_WS_EXTEND_EDGE_MAX) return;
-            MP6WSEdge *edge = &pending.edges[pending.edgeCount++];
-            edge->face = f; edge->corner[0] = ia; edge->corner[1] = ib;
-            edge->pos[0] = a; edge->pos[1] = b;
-            if (planeAxis == 1 && !wallBoundaryStrip) {
-                /* XY wall projection: continue its actual 3D plane, including
-                 * walls leaning in Z, rather than leaving a corner wedge. */
-                float depthSlope = ((b.z-a.z)*qz-(q.z-a.z)*bz)/det;
-                if (!isfinite(depthSlope)) return;
+                HuVec2f ua = uv[face->index[ia].st], ub = uv[face->index[ib].st];
+                HuVec2f uq = uv[face->index[iq].st];
+                edge->uv[0] = ua; edge->uv[1] = ub;
+                HuVec2f dx = {((ub.x-ua.x)*qz-(uq.x-ua.x)*bz)/det,
+                             ((ub.y-ua.y)*qz-(uq.y-ua.y)*bz)/det};
+                HuVec2f dz = {(bx*(uq.x-ua.x)-qx*(ub.x-ua.x))/det,
+                             (bx*(uq.y-ua.y)-qx*(ub.y-ua.y))/det};
                 for (int j = 0; j < 2; ++j) {
-                    float span = edge->pos[j].x - centerX;
-                    edge->posSlope[j] = (HuVecF){span, 0.0f, span * depthSlope};
+                    float x = edge->pos[j].x-centerX, z = 0;
+                    if (wallMode == WS_RAFTS_CLIFF &&
+                        fabsf(edge->pos[j].y - o->mesh.mesh.min.y) < 0.01f) {
+                        /* The angled camera sees below the wall on tall phones
+                         * in landscape. Lower only the new outer corners by one
+                         * unit per unit of horizontal reach. Project that drop
+                         * through the same plane and UV gradients as the wall. */
+                        HSF_ATTRIBUTE *tile = mp6_ws_rafts_tile(Hu3DData[modelId].hsf, face);
+                        if (tile && (!pending.cliffTile || pending.cliffTile == tile)) {
+                            pending.cliffTile = tile;
+                            z = -fabsf(x);
+                            edge->posSlope[j].y = z;
+                            edge->posSlope[j].z += z * ((bx*(q.z-a.z)-qx*(b.z-a.z))/det);
+                            if (!isfinite(edge->posSlope[j].z)) return;
+                        }
+                    }
+                    if (mirror) {
+                        float across = -x*bz/(bx*bx+bz*bz);
+                        x += 2*across*bz; z -= 2*across*bx;
+                    }
+                    edge->uvSlope[j].x = dx.x*x + dz.x*z;
+                    edge->uvSlope[j].y = dx.y*x + dz.y*z;
+                    if (wallBoundaryStrip) {
+                        /* The strip is a boundary cap, not a planar texture
+                         * extrapolation. Pin both loop coordinates to the
+                         * authored endpoint so a near-parallel XY edge cannot
+                         * turn a tiny determinant into UV spikes. */
+                        edge->uvSlope[j].x = 0.0f;
+                        edge->uvSlope[j].y = 0.0f;
+                    }
                 }
-            }
-            HuVec2f ua = uv[face->index[ia].st], ub = uv[face->index[ib].st];
-            HuVec2f uq = uv[face->index[iq].st];
-            edge->uv[0] = ua; edge->uv[1] = ub;
-            HuVec2f dx = {((ub.x-ua.x)*qz-(uq.x-ua.x)*bz)/det,
-                         ((ub.y-ua.y)*qz-(uq.y-ua.y)*bz)/det};
-            HuVec2f dz = {(bx*(uq.x-ua.x)-qx*(ub.x-ua.x))/det,
-                         (bx*(uq.y-ua.y)-qx*(ub.y-ua.y))/det};
-            for (int j = 0; j < 2; ++j) {
-                float x = edge->pos[j].x-centerX, z = 0;
-                if (mirror) {
-                    float across = -x*bz/(bx*bx+bz*bz);
-                    x += 2*across*bz; z -= 2*across*bx;
-                }
-                edge->uvSlope[j].x = dx.x*x + dz.x*z;
-                edge->uvSlope[j].y = dx.y*x + dz.y*z;
-                if (wallBoundaryStrip) {
-                    /* The strip is a boundary cap, not a planar texture
-                     * extrapolation. Pin both loop coordinates to the
-                     * authored endpoint so a near-parallel XY edge cannot
-                     * turn a tiny determinant into UV spikes. */
-                    edge->uvSlope[j].x = 0.0f;
-                    edge->uvSlope[j].y = 0.0f;
-                }
+                break;
             }
         }
     }
@@ -4933,7 +4057,8 @@ static void mp6_ws_extend_terrain(int16_t modelId, const char *objName,
     pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
     pending.mode = wallBoundaryStrip ? MP6_WS_EXTEND_WALL_EDGES : MP6_WS_EXTEND_SIDES;
     pending.edgeReach = reach; pending.floorCenterX = centerX;
-    pending.edgeSloped = planeAxis == 1 && !wallBoundaryStrip;
+    pending.edgeSloped = (planeAxis == 1 || planeAxis == 3) && !wallBoundaryStrip;
+    pending.edgePlane = (s16)planeAxis;
     pending.baseVtx = o->mesh.vertex->count; pending.baseSt = o->mesh.st->count;
     pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
     *e = pending;
@@ -5139,13 +4264,13 @@ void mp6_widescreen_shape_update(int16_t modelId)
 void mp6_widescreen_extend_terrain_sides(int16_t modelId, const char *objName,
                                         float centerX, int mirror)
 {
-    mp6_ws_extend_terrain(modelId, objName, centerX, 1, mirror, FALSE, -1, 2, FALSE);
+    mp6_ws_extend_terrain(modelId, objName, centerX, 1, mirror, FALSE, -1, 2, WS_PLANE);
 }
 
 void mp6_widescreen_extend_terrain_outer_sides(int16_t modelId, const char *objName,
                                               float centerX, float reach, int mirror)
 {
-    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 2, FALSE);
+    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 2, WS_PLANE);
 }
 
 void mp6_widescreen_extend_terrain_outer_sides_material(int16_t modelId,
@@ -5154,13 +4279,24 @@ void mp6_widescreen_extend_terrain_outer_sides_material(int16_t modelId,
                                                         int mirror, int material)
 {
     if (material < 0 || material >= 0x1000) return;
-    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, material, 2, FALSE);
+    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, material, 2, WS_PLANE);
 }
 
 void mp6_widescreen_extend_wall_outer_sides(int16_t modelId, const char *objName,
                                            float centerX, float reach, int mirror)
 {
-    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 1, FALSE);
+    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 1, WS_PLANE);
+}
+
+void mp6_widescreen_extend_rafts_cliff(int16_t modelId)
+{
+    mp6_ws_extend_terrain(modelId, "obj2", 0, 3, FALSE, TRUE, -1, 1, WS_RAFTS_CLIFF);
+}
+
+void mp6_widescreen_extend_box_outer_sides(int16_t modelId, const char *objName,
+                                          float centerX, float reach, int mirror)
+{
+    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 3, WS_PLANE);
 }
 
 void mp6_widescreen_extend_wall_edges(int16_t modelId, const char *objName,
@@ -5170,7 +4306,7 @@ void mp6_widescreen_extend_wall_edges(int16_t modelId, const char *objName,
      * appended strip horizontal in X.  In particular, do not infer a Z
      * plane from a near-parallel edge: source endpoint Y/Z and STs remain
      * fixed while only the generated X positions follow the live aspect. */
-    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 1, TRUE);
+    mp6_ws_extend_terrain(modelId, objName, centerX, reach, mirror, TRUE, -1, 1, WS_BOUNDARY_STRIP);
 }
 
 void mp6_widescreen_static_margins(int16_t modelId,
@@ -5232,7 +4368,7 @@ void mp6_widescreen_static_margins(int16_t modelId,
             else if (surface->plane == MP6_WS_MARGIN_TERRAIN || surface->plane == MP6_WS_MARGIN_WALL)
                 mp6_ws_extend_terrain(modelId, object->name, surface->centerX,
                     surface->reach, surface->mirror, TRUE, surface->material,
-                    surface->plane == MP6_WS_MARGIN_WALL ? 1 : 2, FALSE);
+                    surface->plane == MP6_WS_MARGIN_WALL ? 1 : 2, WS_PLANE);
             object->mesh.cenvNum = cenv;
             object->mesh.clusterNum = cluster;
             object->mesh.shapeNum = shape;
@@ -5246,7 +4382,119 @@ void mp6_widescreen_static_margins(int16_t modelId,
             break;
         }
     }
-    MakeDisplayList(modelId, model->mallocNo);
+    mp6_ws_rebuild_display_list(modelId, model->mallocNo);
+}
+
+/* Open far ends of QUAD strips running along (dirX, dirZ): each end grows
+ * along its own side edges, in repeats of the strip's last section, so CLAMP
+ * art keeps its density and rows of different lengths all carry on. With a
+ * period, the last section is the cut-off start of one that long: the first
+ * repeat finishes it and the rest are whole ones. */
+void mp6_widescreen_extend_strip_ends_period(int16_t modelId, const char *objName, int occurrence,
+                                             float dirX, float dirZ, float reach, int tiles,
+                                             float period)
+{
+    float length = sqrtf(dirX * dirX + dirZ * dirZ);
+    if (occurrence < 0 || !isfinite(length) || length < 0.001f || !isfinite(reach) || reach <= 0 ||
+        tiles < 1 || tiles > 8 || !isfinite(period) || period < 0) return;
+    HSF_OBJECT *o = mp6_ws_extend_locate_mesh_at(modelId, objName, TRUE, occurrence);
+    if (!o) return;
+    MP6WSExtendEntry *e = mp6_ws_extend_find(o);
+    if (e) {
+        if (e->mode == MP6_WS_EXTEND_EDGE) mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
+        return;
+    }
+    /* Registration-time adjacency scan only, never per frame. */
+    if (o->mesh.face->count > 2048) return;
+    MP6WSExtendEntry pending = {0};
+    HuVecF *vertices = o->mesh.vertex->data;
+    HuVec2f *uvs = o->mesh.st->data;
+    HSF_FACE *faces = o->mesh.face->data;
+    const int order[4] = {0, 2, 3, 1};
+    dirX /= length; dirZ /= length;
+    for (s32 f = 0; f < o->mesh.face->count; ++f) {
+        HSF_FACE *face = &faces[f];
+        BOOL usable = (face->typeSrc & HSF_FACE_MASK) == HSF_FACE_QUAD;
+        for (int c = 0; c < 4 && usable; ++c)
+            usable = face->index[c].vertex >= 0 && face->index[c].vertex < o->mesh.vertex->count &&
+                     face->index[c].st >= 0 && face->index[c].st < o->mesh.st->count;
+        for (int c = 0; c < 4 && usable; ++c) {
+            int outer[2] = {order[c], order[(c + 1) % 4]};
+            int inner[2] = {order[(c + 3) % 4], order[(c + 2) % 4]};
+            MP6WSEdge edge = {0};
+            HuVec2f insideUV[2];
+            float span[2];
+            BOOL end = TRUE;
+            for (int j = 0; j < 2 && end; ++j) {
+                HuVecF p = vertices[face->index[outer[j]].vertex];
+                HuVecF q = vertices[face->index[inner[j]].vertex];
+                HuVecF side = {p.x - q.x, p.y - q.y, p.z - q.z};
+                span[j] = side.x * dirX + side.z * dirZ;
+                /* Both side edges lead to this edge along the strip. */
+                end = span[j] > 1.0f &&
+                      span[j] > 0.95f * sqrtf(side.x * side.x + side.y * side.y + side.z * side.z);
+                if (!end) break;
+                edge.pos[j] = p;
+                edge.posSlope[j].x = side.x / span[j];
+                edge.posSlope[j].y = side.y / span[j];
+                edge.posSlope[j].z = side.z / span[j];
+                edge.uv[j] = uvs[face->index[outer[j]].st];
+                insideUV[j] = uvs[face->index[inner[j]].st];
+            }
+            /* An edge another face also has is a joint between two sections. */
+            for (s32 other = 0; other < o->mesh.face->count && end; ++other) {
+                int n = other == f ? 0 : mp6_ws_terrain_corners(&faces[other]);
+                for (int k = 0; k < n && end; ++k) {
+                    HuVecF a = vertices[faces[other].index[k].vertex];
+                    for (int m = 0; m < n && end; ++m) {
+                        HuVecF b = vertices[faces[other].index[m].vertex];
+                        end = !(fabsf(a.y - edge.pos[0].y) < 0.01f && mp6_ws_floor_same(a, edge.pos[0]) &&
+                                fabsf(b.y - edge.pos[1].y) < 0.01f && mp6_ws_floor_same(b, edge.pos[1]));
+                    }
+                }
+            }
+            if (!end) continue;
+            if (pending.edgeCount + tiles > MP6_WS_EXTEND_EDGE_MAX) {
+                mp6_ws_extend_refuse(objName, "strip ends exceed capacity"); return;
+            }
+            edge.face = f;
+            for (int tile = 0; tile < tiles; ++tile) {
+                MP6WSEdge copy = edge;
+                for (int j = 0; j < 2; ++j) {
+                    float whole = period > 0 ? period : span[j];
+                    float rest = whole - span[j] > 1.0f ? whole - span[j] : 0;
+                    BOOL finish = rest > 0 && tile == 0;
+                    copy.corner[j] = outer[j];
+                    copy.tileOffset[j] = finish ? 0 : rest + (tile - (rest > 0)) * whole;
+                    copy.tileSpan[j] = finish ? rest : whole;
+                    copy.sourceIndex[j] = face->index[outer[j]];
+                    if (tile) copy.sourceIndex[j].vertex = (s16)(o->mesh.vertex->count + (pending.edgeCount - 1) * 2 + j);
+                    copy.tileInnerUV[j] = copy.uv[j] = finish ? edge.uv[j] : insideUV[j];
+                    copy.uvSlope[j].x = (edge.uv[j].x - insideUV[j].x) / span[j];
+                    copy.uvSlope[j].y = (edge.uv[j].y - insideUV[j].y) / span[j];
+                }
+                pending.edges[pending.edgeCount++] = copy;
+            }
+        }
+    }
+    if (!pending.edgeCount) { mp6_ws_extend_refuse(objName, "no open strip ends along the direction"); return; }
+    if (o->mesh.vertex->count + pending.edgeCount * 2 > 32767 ||
+        o->mesh.st->count + pending.edgeCount * 4 > 32767) return;
+    e = mp6_ws_extend_alloc();
+    if (!e) return;
+    pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf;
+    pending.obj = o; pending.mode = MP6_WS_EXTEND_EDGE;
+    pending.edgeSloped = TRUE; pending.edgeTiled = TRUE; pending.edgeReach = reach;
+    pending.baseVtx = o->mesh.vertex->count; pending.baseSt = o->mesh.st->count;
+    pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
+    *e = pending;
+    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2, e->edgeCount * 4, e->edgeCount,
+                            mp6_ws_extend_write_faces_edge, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
+    mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
 }
 
 void mp6_widescreen_extend_floor_at(int16_t modelId, const char *objName, int occurrence,
@@ -5325,23 +4573,9 @@ void mp6_widescreen_extend_floor_at(int16_t modelId, const char *objName, int oc
         }
     }
     if (!pending.edgeCount) { mp6_ws_extend_refuse(objName, "no outer floor edges"); return; }
-    if (o->mesh.vertex->count + pending.edgeCount * 2 > 32767 ||
-        o->mesh.st->count + pending.edgeCount * 2 > 32767) return;
-    e = mp6_ws_extend_alloc();
-    if (!e) return;
-    pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
-    pending.mode = MP6_WS_EXTEND_FLOOR; pending.edgeReach = reach;
     pending.floorCenterX = centerX; pending.floorCenterZ = centerZ;
-    pending.baseVtx = o->mesh.vertex->count; pending.baseSt = o->mesh.st->count;
-    pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
-    *e = pending;
-    if (!mp6_ws_extend_grow(modelId, o, e->edgeCount * 2, e->edgeCount * 2, e->edgeCount,
-                            mp6_ws_extend_write_faces_edge, e)) {
-        e->obj = NULL; e->hsf = NULL; return;
-    }
-    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
-    mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
-    GXInvalidateVtxCache();
+    pending.edgeReach = reach;
+    mp6_ws_finish_edges(modelId, o, &pending, MP6_WS_EXTEND_FLOOR);
 }
 
 void mp6_widescreen_extend_floor(int16_t modelId, const char *objName,
@@ -5430,7 +4664,7 @@ void mp6_widescreen_extend_color_rim(int16_t modelId, const char *objName,
     e = mp6_ws_extend_alloc();
     if (!e) return;
     pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
-    pending.mode = MP6_WS_EXTEND_COLOR_RIM; pending.edgeReach = 1;
+    pending.mode = MP6_WS_EXTEND_COLOR_RIM; pending.edgeReach = 1; pending.edgeAxis = (s16)axis;
     pending.floorCenterX = centerX;
     pending.baseVtx = o->mesh.vertex->count;
     pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
@@ -5464,6 +4698,782 @@ void mp6_widescreen_extend_color_rim_bottom(int16_t modelId, const char *objName
     e->colorBottomY = bottomY;
     mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
     GXInvalidateVtxCache();
+}
+
+/* The cave water is a 5x5 grid with a single vertex color. A continuous
+ * sheet just below it fills the wide margins and the subpixel cracks at
+ * four-way joints, without replacing any of the original tiles. */
+static void mp6_ws_water_sheet_apply(MP6WSExtendEntry *e, float k)
+{
+    if (e->rimApplied && e->lastRimScale == k) return;
+    e->obj->mesh.mesh.min = e->nativeMin;
+    e->obj->mesh.mesh.max = e->nativeMax;
+    for (int i = 0; i < 4; ++i) {
+        HuVecF p = e->vtx[e->rimVtx[i]];
+        if (k > 1) {
+            p.x *= k;
+            p.y -= 0.001f;
+            if (p.x < e->obj->mesh.mesh.min.x) e->obj->mesh.mesh.min.x = p.x;
+            if (p.x > e->obj->mesh.mesh.max.x) e->obj->mesh.mesh.max.x = p.x;
+            if (p.y < e->obj->mesh.mesh.min.y) e->obj->mesh.mesh.min.y = p.y;
+        } else p.x = 0;
+        e->vtx[e->baseVtx + i] = p;
+    }
+    e->lastRimScale = k;
+    e->rimApplied = TRUE;
+}
+
+static void mp6_ws_write_water_sheet(MP6WSExtendEntry *e, HSF_FACE *tail, const HSF_FACE *faces)
+{
+    *tail = faces[0];
+    for (int i = 0; i < 4; ++i) tail->index[i].vertex = (s16)(e->baseVtx + i);
+}
+
+static void mp6_ws_rapids_cave(int16_t modelId)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate_mesh(modelId, "grid7", FALSE);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != 36 ||
+        o->mesh.face->count != 25 || !o->mesh.color || !o->mesh.color->data) return;
+    HSF_FACE *faces = o->mesh.face->data;
+    HuVecF *v = o->mesh.vertex->data;
+    static const s16 corners[4] = {0, 5, 30, 35};
+    if ((faces[0].typeSrc & HSF_FACE_MASK) != HSF_FACE_QUAD) return;
+    for (int i = 0; i < 4; ++i) {
+        HSF_FACE_INDEX id = faces[0].index[i];
+        if (id.normal < 0 || id.normal >= o->mesh.normal->count ||
+            id.color < 0 || id.color >= o->mesh.color->count) return;
+        HuVecF p = v[corners[i]];
+        if (p.x != (i & 2 ? 2.5f : -2.5f) || p.z != (i & 1 ? 2.5f : -2.5f) || p.y != 0)
+            return;
+    }
+    MP6WSExtendEntry *e = mp6_ws_extend_alloc();
+    if (!e) return;
+    memset(e, 0, sizeof(*e));
+    e->modelId = modelId; e->hsf = Hu3DData[modelId].hsf; e->obj = o;
+    e->mode = MP6_WS_EXTEND_WATER_SHEET; e->baseVtx = o->mesh.vertex->count;
+    e->nativeMin = o->mesh.mesh.min; e->nativeMax = o->mesh.mesh.max;
+    memcpy(e->rimVtx, corners, sizeof(corners));
+    if (!mp6_ws_extend_grow(modelId, o, 4, 0, 1, mp6_ws_write_water_sheet, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    e->vtx = o->mesh.vertex->data;
+    mp6_ws_water_sheet_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
+/* Wrasslin' Rapids uses the same banks for day and night. Continue the
+ * upper grass lip at y = 45 and tuck the two open stretches of wall under
+ * the water at y = -3.01. Leave the animated foam and collision mesh alone. */
+static void mp6_ws_rapids_bank(int16_t modelId, BOOL caveWall)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(modelId, caveWall ? "obj2" : "sougen");
+    if (!o) return;
+    MP6WSExtendEntry *e = mp6_ws_extend_find(o);
+    if (e) {
+        if (e->mode == MP6_WS_EXTEND_FLOOR)
+            mp6_ws_extend_edge_apply(e, mp6_widescreen_scale_factor());
+        return;
+    }
+    HuVecF *v = o->mesh.vertex->data;
+    HuVec2f *uv = o->mesh.st->data;
+    HSF_FACE *faces = o->mesh.face->data;
+    MP6WSExtendEntry pending = {0};
+    for (s32 f = 0; f < o->mesh.face->count; ++f) {
+        HSF_FACE *face = &faces[f];
+        int count = mp6_ws_terrain_corners(face);
+        const int orders[2][4] = {{0, 2, 1, 0}, {0, 2, 3, 1}};
+        if (!count) continue;
+        const int *order = orders[count - 3];
+        for (int k = 0; k < count; ++k) {
+            int ia = order[k], ib = order[(k + 1) % count];
+            HSF_FACE_INDEX a = face->index[ia], b = face->index[ib];
+            if (a.vertex < 0 || a.vertex >= o->mesh.vertex->count ||
+                b.vertex < 0 || b.vertex >= o->mesh.vertex->count) return;
+            HuVecF p = v[a.vertex], q = v[b.vertex];
+            if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) ||
+                !isfinite(q.x) || !isfinite(q.y) || !isfinite(q.z)) return;
+            BOOL lower = fabsf(p.y + 3.01f) < 0.01f && fabsf(q.y + 3.01f) < 0.01f;
+            if (!lower && (caveWall || fabsf(p.y - 45) > 0.01f || fabsf(q.y - 45) > 0.01f)) continue;
+            if (a.st < 0 || a.st >= o->mesh.st->count ||
+                b.st < 0 || b.st >= o->mesh.st->count) return;
+            if (lower) {
+                BOOL cave = caveWall && p.x < -590 && p.x > -760 && p.z > 250 && q.z < 430;
+                BOOL tracks = !caveWall && p.x > 545 && p.x < 585 && p.z > -380 && q.z < -325;
+                if (p.z >= q.z || (!cave && !tracks)) continue;
+            }
+            /* The inner bank is visible only where the train rounds the
+             * corner. Stop the two short strips before the track bed. */
+            BOOL inner = !lower && fabsf(p.x) < 500 && p.z > -700;
+            if (inner && (fminf(p.x, q.x) < 100 || fmaxf(p.z, q.z) > -100)) continue;
+            if (pending.edgeCount >= MP6_WS_EXTEND_EDGE_MAX) return;
+            MP6WSEdge *edge = &pending.edges[pending.edgeCount++];
+            edge->face = f;
+            edge->corner[0] = ia; edge->corner[1] = ib;
+            edge->pos[0] = p; edge->pos[1] = q;
+            edge->uv[0] = uv[a.st]; edge->uv[1] = uv[b.st];
+            /* Both banks share the same repeating planar grass mapping.
+             * Shared endpoints must move identically across model seams. */
+            for (int j = 0; j < 2; ++j) {
+                HuVecF r = edge->pos[j];
+                HuVecF delta = inner ? (HuVecF){-64, 0, 64} : (HuVecF){r.x, 0, r.z + 200};
+                if (lower) delta = (HuVecF){48, 0, 0};
+                edge->posSlope[j] = delta;
+                if (!lower)
+                    edge->uvSlope[j] = (HuVec2f){delta.x * 0.005210f, delta.z * -0.005567f};
+            }
+        }
+    }
+    if (!pending.edgeCount) return;
+    pending.edgeReach = 0.65f;
+    pending.edgeSloped = TRUE;
+    mp6_ws_finish_edges(modelId, o, &pending, MP6_WS_EXTEND_FLOOR);
+}
+
+/* Endurance Alley. Only explicitly listed course meshes are extended.
+ * Its wall strips run lengthwise in straight sections and across the
+ * tunnel in bends, so their open edges live on different strip rails. */
+typedef enum {
+    MP6_ALLEY_BEND, MP6_ALLEY_EXIT, MP6_ALLEY_WALLED_EXIT, MP6_ALLEY_CLIFF,
+    MP6_ALLEY_LEDGE, MP6_ALLEY_SKY, MP6_ALLEY_STARS
+} MP6WSAlleySurface;
+
+static void mp6_ws_alley_surface(int16_t id, const char *name, MP6WSAlleySurface surface)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, name);
+    if (!o || mp6_ws_extend_find(o)) return;
+    HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    const int count = o->mesh.face->count;
+    const BOOL isExit = surface == MP6_ALLEY_EXIT || surface == MP6_ALLEY_WALLED_EXIT;
+    const BOOL arch = surface == MP6_ALLEY_BEND || isExit;
+    if (count != (arch ? 5 : surface == MP6_ALLEY_CLIFF ? 79 : 1)) return;
+
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = 1;
+    for (int f = 0; f < count; ++f) {
+        HSF_FACE_INDEX indices[34];
+        int n = mp6_ws_rim_indices(o, &faces[f], indices, 34);
+        if (n < 4 || (arch && n != 22) || (surface == MP6_ALLEY_LEDGE && n != 4) ||
+            (surface == MP6_ALLEY_SKY && n != 18) || (surface == MP6_ALLEY_STARS && n != 34)) return;
+        if (surface == MP6_ALLEY_BEND && !mp6_ws_alley_join(&pending, o, f, indices, n, 1, TRUE)) return;
+        for (int i = 0; i < n; ++i) {
+            int next = mp6_ws_rim_next(i, n);
+            HSF_FACE_INDEX a = indices[i], b = indices[next];
+            HuVecF p = v[a.vertex], q = v[b.vertex];
+            BOOL lip = i == 0 || i == n - 1;
+            if (arch) {
+                if (lip) {
+                    if (p.y < 499 || q.y < 499) return;
+                } else if (!isExit || f != 4 || p.z > -3010 || q.z > -3010) {
+                    continue;
+                } else if (surface == MP6_ALLEY_WALLED_EXIT && p.x <= 0 && q.x <= 0) {
+                    /* Section 2 has the cliff behind the left rim. Section 4
+                     * uses the same arch without the cliff and needs both sides. */
+                    continue;
+                }
+            } else if (surface == MP6_ALLEY_CLIFF) {
+                if (!((p.x < -2941 && q.x < -2941) || (p.x > 1052 && q.x > 1052) ||
+                      (p.z >= 13009 && q.z >= 13009))) continue;
+            }
+            MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+            if (!edge) return;
+            for (int j = 0; j < 2; ++j) {
+                int c = j ? next : i;
+                HuVecF pos = edge->pos[j];
+                HuVecF *d = &edge->posSlope[j];
+                HuVec2f *uv = &edge->uvSlope[j];
+                if (arch && lip) {
+                    d->y = 850;
+                    uv->x = i ? -0.8f : 0.8f;
+                } else if (arch) {
+                    d->x = pos.x * 0.6f;
+                    d->z = -50;
+                    uv->y = -0.7f;
+                } else if (surface == MP6_ALLEY_CLIFF) {
+                    d->x = pos.x < -2941 ? -1500 : pos.x > 1052 ? 9500 : 0;
+                    d->z = pos.z >= 13009 ? 11200 : 0;
+                    uv->x = d->x * 0.006f;
+                } else if (surface == MP6_ALLEY_LEDGE) {
+                    /* The rocky shoulder is outside the battlements. Give
+                     * adjacent instances a narrow overlap at both ends. */
+                    d->x = pos.x < -1400 ? -2 : 480;
+                    d->z = (pos.z - 1000) * 0.003f;
+                    uv->x = -d->x / 433.043f;
+                    uv->y = -d->z / 600;
+                } else if (surface == MP6_ALLEY_STARS) {
+                    if (c < 2 || c >= n - 2) {
+                        d->x = c < 2 ? 8800 : -8800;
+                        d->z = 4700;
+                        uv->x = -d->x * 0.000054f;
+                    }
+                    d->y = (c & 1) ? -1400 : 1000;
+                    uv->y = d->y / 15000;
+                } else {
+                    /* The curved horizon repeats once per strip segment. */
+                    if (c < 2) {
+                        d->x = -380; d->z = 2220; uv->x = -2.85f;
+                    } else if (c >= n - 2) {
+                        d->x = 12200; d->z = -1220; uv->x = 15.64f;
+                        if (!(c & 1)) { d->y = -2200; uv->y = -0.12f; }
+                    }
+                    if (c & 1) { d->y = 2700; uv->y = 0.58f; }
+                }
+            }
+        }
+    }
+    /* Keep the padded border of the sky textures out of the join. The
+     * original UVs are saved on the edges for restoring 4:3 on resize. */
+    if (arch) pending.edgeOverscan = 0.15f;
+    if (surface == MP6_ALLEY_LEDGE) pending.edgeOverscan = 0.05f;
+    if (surface == MP6_ALLEY_STARS) pending.edgeOverscan = 0.10f;
+    if (surface == MP6_ALLEY_SKY) pending.edgeOverscan = 0.02f;
+    pending.skyInsetU = surface == MP6_ALLEY_STARS ? 0.025f : 0;
+    pending.skyInsetV = surface == MP6_ALLEY_SKY ? 0.01f : 0;
+    mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+}
+
+/* The bridge passes through the plane of the distant clouds. Mirror
+ * whole panels on the exposed side only. Stretching a rim diagonally
+ * bends the stripes, and growing both sides cuts through the walkway.
+ * The last bridge also needs a distant layer behind the moving panels. */
+static void mp6_ws_alley_clouds_apply(MP6WSExtendEntry *e, float k)
+{
+    if (e->rimApplied && e->lastRimScale == k) return;
+    HuVecF *lo = &e->obj->mesh.mesh.min, *hi = &e->obj->mesh.mesh.max;
+    *lo = e->nativeMin;
+    *hi = e->nativeMax;
+    float side = e->edgeCount == 1 ? 5000 : -5000;
+    for (int tile = 0; tile < e->edgeCount; ++tile) {
+        for (int i = 0; i < 4; ++i) {
+            /* The gap above the far clouds is also visible at 4:3.
+             * The near panel has no upper copy, so this never crosses the road. */
+            BOOL active = k > 1 || tile == 1;
+            HuVecF p = e->vtx[active ? i : 0];
+            if (active && tile == 5) {
+                p.x = 14 * p.x + 3000;
+                p.y = 8 * p.y - 14400;
+                p.z -= 14900;
+            } else if (active) {
+                if (tile == 0 || tile >= 3) p.x = side - p.x;
+                if (tile) {
+                    /* Follow the slight pitch of the source quad. */
+                    float sign = (tile & 1) ? 1 : -1;
+                    p.y = sign * 2 * fabsf(p.y) - p.y;
+                    p.z = sign * 2 * fabsf(p.z) - p.z;
+                }
+            }
+            e->vtx[e->baseVtx + tile * 4 + i] = p;
+            if (p.x < lo->x) lo->x = p.x;
+            if (p.y < lo->y) lo->y = p.y;
+            if (p.z < lo->z) lo->z = p.z;
+            if (p.x > hi->x) hi->x = p.x;
+            if (p.y > hi->y) hi->y = p.y;
+            if (p.z > hi->z) hi->z = p.z;
+        }
+    }
+    e->rimApplied = TRUE;
+    e->lastRimScale = k;
+}
+
+static void mp6_ws_alley_cloud_faces(MP6WSExtendEntry *e, HSF_FACE *tail, const HSF_FACE *faces)
+{
+    for (int tile = 0; tile < e->edgeCount; ++tile) {
+        tail[tile] = faces[0];
+        HSF_FACE_INDEX *ix = tail[tile].index;
+        for (int i = 0; i < 4; ++i) ix[i].vertex += (s16)(e->baseVtx + tile * 4);
+        if (tile < 3) {
+            /* A single reflection reverses the draw winding. */
+            HSF_FACE_INDEX tmp = ix[1];
+            ix[1] = ix[2];
+            ix[2] = tmp;
+        }
+    }
+}
+
+static void mp6_ws_alley_clouds(int16_t id, const char *name, int tiles)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, name);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.face->count != 1 || o->mesh.vertex->count != 4) return;
+    HSF_FACE *f = o->mesh.face->data;
+    HSF_FACE_INDEX indices[4];
+    if ((f->typeSrc & HSF_FACE_MASK) != HSF_FACE_QUAD || mp6_ws_rim_indices(o, f, indices, 4) != 4) return;
+    for (int i = 0; i < 4; ++i) {
+        HuVecF p = ((HuVecF *)o->mesh.vertex->data)[i];
+        if (fabsf(fabsf(p.x) - 2500) > 0.01f || fabsf(fabsf(p.y) - 2500) > 0.01f ||
+            fabsf(p.z) > 4 || p.z * p.y < 0) return;
+    }
+    MP6WSExtendEntry *e = mp6_ws_extend_alloc();
+    if (!e) return;
+    memset(e, 0, sizeof(*e));
+    e->modelId = id; e->hsf = Hu3DData[id].hsf; e->obj = o;
+    e->mode = MP6_WS_EXTEND_CLOUDS; e->baseVtx = 4; e->edgeCount = tiles;
+    e->nativeMin = o->mesh.mesh.min; e->nativeMax = o->mesh.mesh.max;
+    if (!mp6_ws_extend_grow(id, o, 4 * tiles, 0, tiles, mp6_ws_alley_cloud_faces, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    e->vtx = o->mesh.vertex->data;
+    mp6_ws_alley_clouds_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
+/* Opaque lava below the moving tiles, then the original translucent
+ * distance fade, then its outer edges. Appending the opaque layer last
+ * would cover the gradient where the original tiles end. */
+enum {
+    MP6_LAVA_W = 43, MP6_LAVA_H = 63,
+    MP6_LAVA_FACES = (MP6_LAVA_W - 1) * (MP6_LAVA_H - 1)
+};
+
+/* The lava repeats every five cells. Its UVs wander at individual
+ * corners, so a single flat quad leaves a line through bright ripples.
+ * Save one period from the original strip in the UV scratch arrays. */
+static BOOL mp6_ws_lava_period(HSF_OBJECT *tiles, MP6WSExtendEntry *e)
+{
+    if (!tiles || tiles->mesh.vertex->count != 121 || tiles->mesh.face->count != 10 ||
+        tiles->mesh.st->count != 400) return FALSE;
+    const HSF_FACE *faces = tiles->mesh.face->data;
+    const HuVecF *v = tiles->mesh.vertex->data;
+    const HuVec2f *uv = tiles->mesh.st->data;
+    unsigned seen = 0;
+    for (int f = 0; f < 10; ++f) {
+        HSF_FACE_INDEX ix[22];
+        if (faces[f].mat != faces[0].mat || mp6_ws_rim_indices(tiles, faces+f, ix, 22) != 22) return FALSE;
+        for (int i = 0; i < 22; ++i) {
+            HuVecF p = v[ix[i].vertex];
+            int x = ix[i].vertex / 11, z = ix[i].vertex % 11;
+            if (fabsf(p.x - (x-5)*200) > 0.01f || fabsf(p.z - (z-5)*200) > 0.01f) return FALSE;
+            int j = (x % 5)*5 + z % 5;
+            HuVec2f st = uv[ix[i].st];
+            e->rimU[j] = st.x - 1 - p.x/1000;
+            e->rimV[j] = st.y - p.z/1000;
+            seen |= 1u << j;
+        }
+    }
+    return seen == (1u << 25) - 1;
+}
+
+static void mp6_ws_alley_lava_faces(MP6WSExtendEntry *e, HSF_FACE *tail, const HSF_FACE *faces)
+{
+    int n = e->obj->mesh.face->count;
+    mp6_ws_extend_write_faces_edge(e, tail + MP6_LAVA_FACES, faces);
+    HSF_FACE *base = tail - n;
+    memcpy(base + MP6_LAVA_FACES, faces, n * sizeof(*faces));
+    const int offset[] = {1, MP6_LAVA_H + 1, 0, MP6_LAVA_H};
+    for (int x = 0; x < MP6_LAVA_W - 1; ++x) {
+        for (int z = 0; z < MP6_LAVA_H - 1; ++z, ++base) {
+            *base = faces[0];
+            base->typeSrc = (faces[0].typeSrc & ~HSF_FACE_MASK) | HSF_FACE_QUAD;
+            base->mat = e->skirtMat;
+            for (int i = 0; i < 4; ++i) {
+                int j = 2*e->edgeCount + x*MP6_LAVA_H + z + offset[i];
+                base->index[i] = faces[0].index[0];
+                base->index[i].vertex = (s16)(e->baseVtx + j);
+                base->index[i].st = (s16)(e->baseSt + j);
+            }
+        }
+    }
+}
+
+static void mp6_ws_alley_lava_apply(MP6WSExtendEntry *e, float k)
+{
+    if (e->rimApplied && e->lastRimScale == k) return;
+    mp6_ws_extend_edge_apply(e, k);
+    /* Match every cell along the original perimeter. Beyond the last
+     * tile a single row continues beneath the distant fade. */
+    HuVecF *lo = &e->obj->mesh.mesh.min, *hi = &e->obj->mesh.mesh.max;
+    for (int i = 0; i < MP6_LAVA_W; ++i) {
+        int x = i == 0 ? -65 : i == MP6_LAVA_W-1 ? 35 : i-16;
+        for (int j = 0; j < MP6_LAVA_H; ++j) {
+            int z = j == 0 ? -65 : j == MP6_LAVA_H-1 ? 40 : j-26;
+            int slot = ((x+65)%5)*5 + (z+65)%5;
+            int offset = 2*e->edgeCount + i*MP6_LAVA_H + j;
+            HuVecF p = {0, -20.15f, 0};
+            if (k > 1) {
+                p.x = (x*200 + 700) / 1.407477f;
+                p.z = (z*200 + 50) / 1.898831f;
+                if (p.x < lo->x) lo->x = p.x;
+                if (p.x > hi->x) hi->x = p.x;
+                if (p.z < lo->z) lo->z = p.z;
+                if (p.z > hi->z) hi->z = p.z;
+                if (p.y < lo->y) lo->y = p.y;
+            }
+            e->vtx[e->baseVtx + offset] = p;
+            e->st[e->baseSt + offset] = (HuVec2f){1 + x*0.2f + e->rimU[slot], z*0.2f + e->rimV[slot]};
+        }
+    }
+}
+
+static void mp6_ws_alley_fade(int16_t id, BOOL lava)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, lava ? "grid373" : "grid383");
+    if (!o || mp6_ws_extend_find(o) || o->mesh.face->count != (lava ? 8 : 6) ||
+        o->mesh.vertex->count != (lava ? 11 : 8) || o->mesh.st->count != (lava ? 26 : 18)) return;
+    MP6WSExtendEntry pending = {0};
+    HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = 1;
+    for (int f = 0; f < 6; ++f) {
+        HSF_FACE_INDEX indices[3];
+        if (mp6_ws_rim_indices(o, &faces[f], indices, 3) != 3) return;
+        for (int i = 0; i < 3; ++i) {
+            HSF_FACE_INDEX a = indices[i], b = indices[(i + 1) % 3];
+            HuVecF p = v[a.vertex], q = v[b.vertex];
+            BOOL right = p.x == 2500 && q.x == 2500;
+            BOOL left = p.x == -2500 && q.x == -2500;
+            BOOL far = p.z == -2500 && q.z == -2500;
+            if (!right && !(lava && (left || far))) continue;
+            MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+            if (!edge) return;
+            for (int j = 0; j < 2; ++j) {
+                HuVecF pos = edge->pos[j];
+                edge->posSlope[j].x = pos.x == 2500 ? 6200 : pos.x == -2500 ? -7600 : 0;
+                edge->posSlope[j].z = pos.z == -2500 ? -8800 : 0;
+            }
+        }
+    }
+    if (!pending.edgeCount) return;
+    if (!lava) {
+        mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+        return;
+    }
+    HSF_OBJECT *tiles = mp6_ws_extend_locate(id, "grid371");
+    if (!mp6_ws_lava_period(tiles, &pending)) return;
+    MP6WSExtendEntry *e = mp6_ws_extend_alloc();
+    if (!e) return;
+    *e = pending;
+    e->modelId = id; e->hsf = Hu3DData[id].hsf; e->obj = o;
+    e->mode = MP6_WS_EXTEND_LAVA;
+    e->baseVtx = o->mesh.vertex->count; e->baseSt = o->mesh.st->count;
+    e->nativeMin = o->mesh.mesh.min; e->nativeMax = o->mesh.mesh.max;
+    e->skirtMat = ((HSF_FACE *)tiles->mesh.face->data)[0].mat;
+    int added = MP6_LAVA_W * MP6_LAVA_H + 2 * e->edgeCount;
+    if (!mp6_ws_extend_grow(id, o, added, added, MP6_LAVA_FACES + e->edgeCount, mp6_ws_alley_lava_faces, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
+    mp6_ws_alley_lava_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
+/* Adjacent castle sections are separate instances. Their transformed
+ * edges can quantize to opposite sides of the same sample. Tuck a narrow
+ * lip below each shared end, without changing the walkable surface. */
+static void mp6_ws_alley_walk(int16_t id, const char *name, int occurrence)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate_mesh_at(id, name, TRUE, occurrence);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.face->count > 160) return;
+    const BOOL wall = o->mesh.vertex->count == 147 && o->mesh.face->count == 130;
+    /* Match the top of the pit lining to the bevel on the broken path.
+     * Keep the entire opening and the drop below it. */
+    const BOOL pit = o->mesh.vertex->count == 50 && o->mesh.face->count == 10;
+    const float rim = pit ? -10 : 0;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = 0.45f;
+    pending.edgeOverscan = 1;
+    const HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    for (int f = 0; f < o->mesh.face->count; ++f) {
+        HSF_FACE_INDEX ix[128];
+        int n = mp6_ws_rim_indices(o, &faces[f], ix, 128);
+        if (n < 3) return;
+        for (int i = 0; i < n; ++i) {
+            HSF_FACE_INDEX a = ix[i], b = ix[mp6_ws_rim_next(i, n)];
+            HuVecF p = v[a.vertex], q = v[b.vertex];
+            if (fabsf(p.y - rim) > 0.01f || fabsf(q.y - rim) > 0.01f) continue;
+            BOOL end = fabsf(p.z-q.z) < 0.01f &&
+                       (fabsf(p.z) < 0.01f || fabsf(p.z+3000) < 0.01f);
+            BOOL side = fabsf(p.x-q.x) < 0.01f && fabsf(p.x) >= 500 && fabsf(p.z-q.z) > 2700;
+            BOOL foot = wall && fabsf(p.x - q.x) < 0.01f && fabsf(p.z - q.z) > 30;
+            if (!end && !side && !foot && !pit) continue;
+            MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+            if (!edge) return;
+            for (int j = 0; j < 2; ++j) {
+                HuVecF pos = edge->pos[j];
+                edge->posSlope[j] = (HuVecF){
+                    side ? copysignf(1, pos.x) : 0,
+                    pit ? 0.5f : wall ? -1 : -0.125f,
+                    end ? (pos.z < -1500 ? -1 : 1) : 0
+                };
+            }
+        }
+    }
+    mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+}
+
+/* The drawbridge pivots on its top edge. Continue its end grain one
+ * unit below the deck to meet the stone ledge as the bridge turns.
+ * Extending the stationary ledge instead would cover the wood. */
+static void mp6_ws_alley_bridge(int16_t id)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate_mesh(id, "cube390", TRUE);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != 8 || o->mesh.face->count != 6) return;
+    const HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = TRUE;
+    for (int f = 0; f < o->mesh.face->count; ++f) {
+        HSF_FACE_INDEX ix[4];
+        if (mp6_ws_rim_indices(o, &faces[f], ix, 4) != 4) return;
+        int at = -1;
+        for (int i = 0; i < 4; ++i) {
+            HuVecF a = v[ix[i].vertex], b = v[ix[mp6_ws_rim_next(i, 4)].vertex];
+            if (fabsf(a.z) > 0.01f) {
+                at = -1;
+                break;
+            }
+            if (fabsf(a.y + 80) < 0.01f && fabsf(b.y + 80) < 0.01f) at = i;
+        }
+        if (at < 0) continue;
+        MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, ix[at], ix[mp6_ws_rim_next(at, 4)]);
+        if (!edge) return;
+        /* Taper the ends so the side faces keep their original outline. */
+        for (int j = 0; j < 2; ++j) {
+            edge->pos[j].x -= copysignf(140, edge->pos[j].x);
+            edge->pos[j].y -= 1;
+        }
+        mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+        return;
+    }
+}
+
+/* The sign and post sit under the course model. They have finished
+ * their exit before the victory music starts. Only hide their meshes,
+ * leaving the motion and the moon's shadow receiver in place. */
+void mp6_widescreen_alley_finish(int16_t id)
+{
+    HSF_OBJECT *post = mp6_ws_extend_locate(id, "cube148");
+    HSF_OBJECT *board = mp6_ws_extend_locate(id, "cube149");
+    if (!post || !board || post->mesh.vertex->count != 8 || post->mesh.face->count != 5 ||
+        board->mesh.vertex->count != 8 || board->mesh.face->count != 6) return;
+    post->flags |= HSF_MATERIAL_DISPOFF;
+    board->flags |= HSF_MATERIAL_DISPOFF;
+}
+
+/* The animated color wash behind the moon ends at a 32-sided rim.
+ * Continue its outer texels horizontally. Leave the inner gradient and
+ * the moon's landing surface untouched. */
+static void mp6_ws_alley_finale(int16_t id)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, "cyl146");
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != 321 ||
+        o->mesh.face->count != 41) return;
+    const HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    HSF_FACE_INDEX indices[66];
+    int n = mp6_ws_rim_indices(o, &faces[40], indices, 66);
+    if (n != 66) return;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = 1;
+    for (int i = 0; i < n; ++i) {
+        HSF_FACE_INDEX a = indices[i], b = indices[mp6_ws_rim_next(i, n)];
+        if (fabsf(v[a.vertex].z) > 0.01f || fabsf(v[b.vertex].z) > 0.01f) continue;
+        MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, 40, a, b);
+        if (!edge) return;
+        for (int j = 0; j < 2; ++j)
+            edge->posSlope[j].x = edge->pos[j].x;
+    }
+    if (pending.edgeCount == 32)
+        mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+}
+
+void mp6_widescreen_extend_alley(int16_t id, int section, int stop)
+{
+    static const char *const first[] = {
+        "grid267", "grid274", "grid275", "grid276", "grid277", "grid278",
+        "grid279", "grid280", "grid281", "grid282", "grid283"
+    };
+    static const char *const second[] = {
+        "grid352", "grid354", "grid355", "grid356", "grid357", "grid358",
+        "grid359", "grid360", "grid361", "grid369"
+    };
+    static const char *const shoulder[][5] = {
+        {"grid458", "grid586", "grid590", "grid594", "grid636"},
+        {"grid444", "grid451", "grid541", "grid591", "grid599"}
+    };
+
+    switch (section) {
+    case 0:
+        /* The entrance continues past local z = 0 in the same strip. */
+        mp6_ws_strip_rim(id, "grid537", 500, 550, FALSE);
+        mp6_ws_alley_surface(id, "grid609", MP6_ALLEY_BEND);
+        mp6_ws_alley_surface(id, "grid610", MP6_ALLEY_BEND);
+        mp6_ws_alley_surface(id, "grid611", MP6_ALLEY_BEND);
+        mp6_ws_alley_surface(id, "grid612", MP6_ALLEY_BEND);
+        break;
+    case 1:
+        for (int i = 0; i < (int)(sizeof(first) / sizeof(first[0])); ++i)
+            mp6_ws_strip_rim(id, first[i], 500, 550, TRUE);
+        break;
+    case 2:
+        mp6_ws_alley_surface(id, "grid325", MP6_ALLEY_CLIFF);
+        mp6_ws_alley_surface(id, "grid326", MP6_ALLEY_WALLED_EXIT);
+        mp6_ws_strip_rim(id, "grid312", 500, 720, TRUE);
+        mp6_ws_strip_rim(id, "grid324", 500, 720, TRUE);
+        break;
+    case 3:
+        for (int i = 0; i < (int)(sizeof(second) / sizeof(second[0])); ++i)
+            mp6_ws_strip_rim(id, second[i], 500, 950, TRUE);
+        mp6_ws_strip_rim(id, "grid370", 2500, 950, TRUE);
+        break;
+    case 4:
+        mp6_ws_alley_surface(id, "grid326", MP6_ALLEY_EXIT);
+        mp6_ws_strip_rim(id, "grid312", 500, 950, TRUE);
+        break;
+    case 5:
+        mp6_widescreen_extend_terrain_outer_sides(id, "grid2", 0, 1.45f, FALSE);
+        mp6_widescreen_extend_terrain_outer_sides(id, "grid403", 30000, 1.45f, FALSE);
+        break;
+    case 9:
+        mp6_widescreen_extend_terrain_outer_sides(id, "grid402", 0, 1.45f, FALSE);
+        mp6_widescreen_extend_terrain_outer_sides(id, "grid418", 60000, 1.45f, FALSE);
+        break;
+    case 10:
+    case 15:
+        for (int i = 0; i < 5; ++i)
+            mp6_ws_alley_surface(id, shoulder[section == 15][i], MP6_ALLEY_LEDGE);
+        mp6_ws_alley_walk(id, "grid441", 0);
+        mp6_ws_alley_walk(id, "cube476", 0);
+        mp6_ws_alley_walk(id, "cube476", 1);
+        if (section == 10) {
+            mp6_ws_alley_walk(id, "cube476", 2);
+            mp6_ws_alley_walk(id, "cube480", 0);
+            mp6_ws_alley_clouds(id, "grid600", 1);
+        } else {
+            mp6_ws_alley_walk(id, "cube370", 0);
+            mp6_ws_alley_walk(id, "cube441", 0);
+            mp6_ws_alley_walk(id, "cube448", 0);
+            mp6_ws_alley_walk(id, "cube368", 0);
+            mp6_ws_alley_walk(id, "cube378", 0);
+            mp6_ws_alley_walk(id, "cube421", 0);
+        }
+        break;
+    case 11:
+        mp6_ws_alley_clouds(id, "grid597", 5);
+        break;
+    case 12:
+        mp6_ws_alley_bridge(id);
+        break;
+    case 13:
+        /* The course loads the horizon through stop 69 and the stars
+         * from 80 onwards. Only the intervening bridge has no sky. */
+        mp6_ws_alley_clouds(id, "grid598", stop >= 70 && stop < 80 ? 6 : 5);
+        break;
+    case 16:
+        mp6_ws_alley_walk(id, "cube457", 0);
+        break;
+    case 19:
+        mp6_ws_alley_fade(id, TRUE);
+        break;
+    case 20:
+        mp6_ws_alley_fade(id, FALSE);
+        mp6_ws_alley_surface(id, "cyl95", MP6_ALLEY_SKY);
+        break;
+    case 21:
+        mp6_ws_alley_surface(id, "grid461", MP6_ALLEY_STARS);
+        break;
+    case 22:
+        mp6_ws_alley_finale(id);
+        break;
+    }
+}
+
+/* The Mount Duel camera pulls back far enough to reveal the cut ends
+ * of the cliffs. The two sides have different elevations. Continue the
+ * actual outline, keeping the ledges and their original texture seams. */
+static void mp6_ws_mount_surface(int16_t id, const char *name, int vertices, int faces,
+                                 int left, int right, float limit, float reach, float span)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, name);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != vertices ||
+        o->mesh.face->count != faces) return;
+    const HSF_FACE *src = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = TRUE;
+    pending.edgeReach = 1;
+    /* Stretch only the clean part of the texture on very wide displays.
+     * The sky wraps, so its two repeats can extend indefinitely. */
+    if (span <= 1) pending.edgeUVLimit = 1;
+    for (int f = 0; f < faces; ++f) {
+        HSF_FACE_INDEX ix[46];
+        int n = mp6_ws_rim_indices(o, &src[f], ix, 46);
+        if (n == 0) return;
+        for (int i = 0; i < n; ++i) {
+            HSF_FACE_INDEX a = ix[i], b = ix[mp6_ws_rim_next(i, n)];
+            float x = v[a.vertex].x;
+            if (fabsf(fabsf(x) - limit) > 0.01f || fabsf(v[b.vertex].x - x) > 0.01f)
+                continue;
+            MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+            if (!edge) return;
+            float dx = copysignf(reach, x);
+            if (x < 0) --left;
+            else --right;
+            for (int j = 0; j < 2; ++j) {
+                edge->posSlope[j].x = dx;
+                edge->uvSlope[j].x = -copysignf(span, x);
+            }
+        }
+    }
+    if (!left && !right)
+        mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_STRIP_RIM);
+}
+
+void mp6_widescreen_extend_mount(int16_t stageId, int16_t skyId)
+{
+    /* Match the sky's two horizontal repeats without folding the cloud layers. */
+    mp6_ws_mount_surface(skyId, "grid83", 6, 2, 2, 2, 2350, 2500, 2500.0f / 2350);
+    /* The front wall meets the cave floor along the same texture seam. */
+    mp6_ws_mount_surface(stageId, "grid440", 158, 62, 5, 5, 1260, 1550, 0.22f);
+    mp6_ws_mount_surface(stageId, "grid248", 51, 2, 1, 1, 1260, 1550, 0.22f);
+    /* Only the outer sand is unoccupied. Mirroring the middle also copies
+     * the painted shadows under the podiums. */
+    mp6_ws_mount_surface(stageId, "grid214", 150, 27, 9, 9, 1850, 2400, 0.125f);
+    mp6_ws_mount_surface(stageId, "grid267", 42, 3, 1, 1, 1160, 2100, 0.45f);
+    /* Opposite rotations put both mountain panels' outer edges at local -X. */
+    mp6_ws_mount_surface(stageId, "yamama1", 4, 1, 1, 0, 828.60f, 2000, 0.97f);
+    mp6_ws_mount_surface(stageId, "yamama2", 4, 1, 1, 0, 788.04f, 2000, 0.97f);
+}
+
+/* A display list can batch an original face with new margin quads.
+ * Submit only the original faces to the ray scene. Scenery outside
+ * the playfield must not throw new shadows onto the board or water. */
+int mp6_widescreen_native_batch(const HSF_OBJECT *object, const HSF_FACE *first, int count)
+{
+    const MP6WSExtendEntry *e = mp6_ws_extend_find(object);
+    if (!e || (!e->castleRim && !mp6_ws_fixed_rim(e) && e->mode != MP6_WS_EXTEND_SIDES)) return count;
+    const HSF_BUFFER *fb = object->mesh.face;
+    const uintptr_t offset = (uintptr_t)first - (uintptr_t)fb->data;
+    if (offset % sizeof(*first) || offset / sizeof(*first) >= fb->count) return count;
+    /* The lawn and lava underlays precede the original artwork, in
+     * separate material batches. The garden paths follow it. */
+    if (e->mode == MP6_WS_EXTEND_SKIRT)
+        return offset / sizeof(*first) < MP6_WS_LAWN_FACES ? 0 : count;
+    /* The prefix can be split into multiple draw lists. */
+    if (e->mode == MP6_WS_EXTEND_LAVA && offset / sizeof(*first) < MP6_LAVA_FACES) return 0;
+    int tail = e->mode == MP6_WS_EXTEND_WATER_SHEET ? 1 : e->edgeCount;
+    /* Both the upper rows and the near columns are scenery added for
+     * wide views. Tracing the rows darkens the left balcony and carpet
+     * as the view widens, even at the center of the original picture. */
+    if (e->castleRim) tail += MP6_WS_CASTLE_FACES;
+    int remaining = fb->count - tail - (int)(offset / sizeof(*first));
+    if (remaining <= 0) return 0;
+    return remaining < count ? remaining : count;
+}
+
+void mp6_widescreen_extend_rapids(int16_t cliff, int16_t firstBank, int16_t bend,
+                                  int16_t river, int16_t finish)
+{
+    mp6_ws_rapids_bank(cliff, TRUE);
+    mp6_ws_rapids_bank(firstBank, FALSE);
+    mp6_ws_rapids_bank(bend, FALSE);
+    mp6_ws_rapids_cave(river);
+    /* Both objects are named grid8. The second carries the moving ripples. */
+    mp6_widescreen_extend_color_rim(finish, "grid8", 1, 0, -300);
+    mp6_widescreen_extend_floor_at(finish, "grid8", 1, 0, 0, -300, 1);
 }
 
 static void mp6_ws_extend_ring_mode(int16_t modelId, const char *objName, BOOL reflectUv)
@@ -5676,71 +5686,13 @@ void mp6_widescreen_extend_ring_reflect_uv(int16_t modelId, const char *objName)
     mp6_ws_extend_ring_mode(modelId, objName, TRUE);
 }
 
-/* ==========================================================================
- * Party pillar EDGE EXTRUSION -- replaces an earlier split+move+Z-back
- * treatment of the party proscenium border (mdparty[0], object "pillar")
- * outright. Directive chain: extend the pillars instead of moving them;
- * grab the outermost vertices and move them to the screen edge; extrude
- * rather than pull-stretch. Standard mesh-extrude semantics: every native
- * vertex/face/UV/normal stays byte-identical, the 7 outermost verts per
- * side (|x| = 800 exactly; the nearest interior vert is 106.4 units away
- * at |x| = 693.595, so "outermost" is exact, not a band) are DUPLICATED,
- * only the duplicates translate outward to +-800k, and the bridging quad
- * strips carry PINNED UVs -- both strip columns sample the source edge
- * loop's own STs, so the border art continues outward at native texel
- * density with zero stretch (the swirl rim ring's own trick, one
- * mechanism over). Measured off the real texture: the edge texel column
- * is pure flat white over the column band (sd 0.0) and horizontally
- * uniform grey + the gold trim exit over the arch band (adjacent-column
- * RMS <= 1.84), so the horizontally-constant strip is pixel-equivalent to
- * what the art itself does at its own edge.
- *
- * WHY THIS SUPERSEDES THE SPLIT: moving the split halves outward is what
- * opened the floor-behind-border parallax window -- the Z-back/size-
- * preserve family above exists only to compensate that movement, and an
- * extended floor-gap row scan measured the shipped split form STILL
- * leaking hundreds of pixels of floor below the historically-scanned
- * band, at both tested aspects. With the border NATIVE (no split, no
- * Z-back, centre-x untouched, arch corner pieces continuous, strips lying
- * IN their sheets' authored z planes) the parallax mechanism is
- * structurally absent -- the design renders measure 0/0 across the FULL
- * extended band at both aspects, with a control render (border ends at
- * +-800) confirming the metric bites. A simpler alternative tried first
- * (translate the edge verts, append nothing) also measured 0/0 but smears
- * the arch trim's wisp ornament ~6x across the margin -- its resampling
- * zone reaches inboard to world |x| 565..800, INSIDE the native frame --
- * exactly the stretch this directive rejects.
- *
- * THE STRIP GEOMETRY (per side): three extrudable edge chains -- column
- * front edge (z=-750; y 0 / 267.47 / 499.43), arch front edge (z=-700; y
- * 421.57 / 508.86 / 1000) and the arch rim pair (the two y=421.57 verts at
- * z=-700/-800 joined by the arch's bottom rim-wall quad) -- give 2+2+1 = 5
- * bridge quads and 3+3+2 = 8 duplicates per side (the arch's bottom corner
- * vert duplicates once for its fill strip and once for the rim strip:
- * per-loop UVs are face-dependent -- that vert carries u=0.004 on the
- * front fill but u=0.886 on its rim-wall quad -- and the extrusion honours
- * the per-face loop UV exactly as authored). Totals: 16 duplicated verts,
- * 16 appended STs (pinned copies, written once), 10 QUAD faces, fixed for
- * all k. Winding is DERIVED from the native data, not assumed: each strip
- * quad's emission cycle traverses its shared edge OPPOSITE to the native
- * face it continues (the standard manifold-consistency rule,
- * convention-free), read off the real faces' own GX emission order (TRI
- * emits corners 0,2,1; QUAD 0,2,3,1 -- game/hsfdraw.c's FaceDraw, same
- * facts the section header above records). Appended corners copy their
- * source loop's own normal INDEX (zero normal growth) and color -1 (no
- * colour buffer on this object -- validated).
- *
- * Registration anchors on the measured shipped layout and REFUSES
- * (degrade to native, loud under MP6_WS_HSF_DIAG) anything else: half
- * width exactly 800, exactly 7 edge verts per side, the 3/3/1 z-sheet
- * census per side, left/right mirror symmetry, sheet-fill loop STs that
- * agree per vert, exactly one rim-wall face per side, and no TRISTRIP
- * face touching any edge vert (the pillar's 6 strips are interior rim
- * walls -- verified on the real data). Coverage: +-800k is algebraically
- * the shipped split's own outer-edge reach (800 + 800(k-1)), which covers
- * the live frame edge with >20% margin at both proven aspects (resting-
- * camera frame edge ~658k at the column plane; spec section 1.3).
- * ========================================================================== */
+/* ---- Party pillar edge extrusion ----
+ * The pillar stays fully native. The 7 outermost vertices per side (|x| = 800
+ * in three chains) are duplicated into the object's grown buffers and only the
+ * duplicates move (x = +-800k), bridged by 10 quads that carry the source
+ * edges' own STs, so the border art continues at native density. Unlike the
+ * split, nothing moves in front of the floor, so no parallax gap opens.
+ * Registration checks the measured layout and refuses anything else. */
 #define MP6_WS_PILLAR_HALF_W   800.0f  /* |x| of the outer edge columns (measured, exact) */
 #define MP6_WS_PILLAR_COL_Z    (-750.0f) /* column front fill sheet */
 #define MP6_WS_PILLAR_ARCH_Z   (-700.0f) /* arch front fill sheet */
@@ -5751,14 +5703,9 @@ void mp6_widescreen_extend_ring_reflect_uv(int16_t modelId, const char *objName)
 #define MP6_WS_PILLAR_DUPS     16      /* 8 per side: 3 column + 3 arch + 2 rim */
 #define MP6_WS_PILLAR_QUADS    10      /* 5 per side: 2 column + 2 arch + 1 rim */
 
-/* Registration -> face-writer handoff. mp6_ws_extend_grow()'s writeFaces
- * callback only receives the entry + the buffer tails, and the pillar's 10
- * quads are fully determined during registration (native/duplicate corner
- * indices, per-corner st/normal indices, per-quad source face for
- * mat/nbt) -- staged here, consumed synchronously by the writer inside the
- * same registration call. Slot order is GX storage order (index[0..3]);
- * the emission CYCLE positions were already mapped to slots when this was
- * filled (cycle p -> slot {0,2,3,1}[p]). */
+/* The pillar's 10 quads are fully decided at registration and handed to the
+ * face writer here, in GX storage order (emission cycle p -> slot
+ * {0,2,3,1}[p]). */
 typedef struct {
     s16 vertex[MP6_WS_PILLAR_QUADS][4];
     s16 st[MP6_WS_PILLAR_QUADS][4];
@@ -6396,8 +6343,6 @@ void mp6_widescreen_extend_results_set(int16_t modelId)
             }
             e->vtx = (HuVecF *)o->mesh.vertex->data;
             e->st = (HuVec2f *)o->mesh.st->data;
-            if (getenv("MP6_WS_HSF_DIAG"))
-                printf("[MP6-WS-EXTEND] results %s: appended %d pinned-UV quads\n", p->name, p->quadCount);
         }
         mp6_ws_extend_apply(e, mp6_widescreen_scale_factor());
     }
@@ -6516,7 +6461,7 @@ static void mp6_ws_extend_reapply_all(float k)
         if (!mp6_ws_model_live(e->modelId, e->hsf)) {
             continue; /* dead / reused modelId slot -- never resurrect */
         }
-        if (e->mode == MP6_WS_EXTEND_STRIP_RIM && e->rimApplied && e->lastRimScale == k) continue;
+        if (mp6_ws_fixed_rim(e) && e->rimApplied && e->lastRimScale == k) continue;
         mp6_ws_extend_apply(e, k);
         any = TRUE;
     }
@@ -6525,14 +6470,9 @@ static void mp6_ws_extend_reapply_all(float k)
     }
 }
 
-/* ==========================================================================
- * The single per-frame entry point -- called once per tick from
- * src/gx/aurora_bridge.c's VIWaitForRetrace (the same site the
- * render-width refresh, mp6_widescreen_apply_render_width(), already uses),
- * so a continuous drag-resize converges every frame, not just at the next
- * scene-(re)load event. Returning to native aspect restores the baselines
- * once; subsequent native frames skip geometry work.
- * ========================================================================== */
+/* ---- Per-tick reapply (from VIWaitForRetrace) ----
+ * Returning to native aspect restores the baselines once; later native ticks
+ * skip geometry work. */
 static void mp6_ws_repeat_reapply_all(float k)
 {
     s16 i;
@@ -6549,7 +6489,6 @@ static void mp6_ws_repeat_reapply_all(float k)
         GXInvalidateVtxCache();
     }
 }
-
 
 /* Per-frame re-apply for the two selective/border registries above --
  * same "flat loop over the already-flattened registry, no re-walk"
@@ -6627,25 +6566,7 @@ static void mp6_ws_split_reapply_all(float k)
     }
 }
 
-/* ==========================================================================
- * Outer-edge X extension of a flat backdrop card, wall strip or bed
- * ==========================================================================
- * Only the vertices on a mesh's outermost planes along its model-X axis
- * move (both, or only the left/right one for a half that meets its twin),
- * outward by min(reach*(k-1), limit) local units; every interior vertex,
- * face and texture record stays native. The model-X axis is whichever
- * local axis the object's rotation turns closest to model X, so a bed
- * authored lengthwise along Z still grows sideways on screen. Each moved
- * corner's ST follows its own face's planar texture gradient, so a REPEAT
- * texture keeps its native texel density and simply continues (no
- * stretch, no mirror). `tile` also lets a CLAMP mesh continue by switching
- * its attribute to REPEAT while widened; that is for art whose two ends
- * nearly meet (small seam) and is restored at 4:3. Without `tile`, CLAMP
- * end panels stretch instead. Faces lying across the axis (end caps) only
- * translate. An ST index shared between an outer and an interior corner,
- * or between faces with different gradients, is refused rather than
- * guessed. Snapshots are fixed arrays inside the entry, never host-heap
- * memory, so a savestate restore cannot leave a dangling native copy. */
+/* ---- Outer-X extension of cards, wall strips and beds ---- */
 #define MP6_WS_OUTER_X_MAX 8
 #define MP6_WS_OUTER_X_VERTS 128
 typedef struct {
@@ -6883,18 +6804,7 @@ void mp6_widescreen_extend_outer_x(int16_t modelId, const char *objName, int occ
     GXInvalidateVtxCache();
 }
 
-/* ==========================================================================
- * Stems for flower heads that only a wide view shows
- * ==========================================================================
- * Some scenery gives stems only to the flower heads inside the 4:3 frame;
- * heads past the native edge float once a wider view reveals them. Each
- * stem is one connected piece of the stem mesh. For every head face in
- * `headName` with no stem top within `headRadius` (model X/Z) of its
- * centre, this appends a copy of the stem whose top height best matches
- * the head's base, moved in model X/Z to sit under that head. Native
- * faces, vertices and the heads stay untouched; heads that already have a
- * stem (including earlier copies) are skipped, so a repeated call is a
- * no-op. Copies reuse the source faces' normal/colour/ST indices. */
+/* ---- Stems for flower heads only a wide view shows ---- */
 #define MP6_WS_STEM_VERTS 256
 #define MP6_WS_STEM_PIECES 32
 #define MP6_WS_STEM_NEW 32
@@ -7085,9 +6995,6 @@ void mp6_widescreen_add_stems(int16_t modelId, const char *stemName, const char 
         plan->localMove[plan->pieces].y = local.y - topLocal[best].y;
         plan->localMove[plan->pieces].z = local.z - topLocal[best].z;
         plan->modelTop[plan->pieces] = target;
-        if (getenv("MP6_WS_HSF_DIAG"))
-            printf("[MP6-WS-STEM] %s/%s head=(%.1f,%.1f,%.1f) stem=%d top=(%.1f,%.1f,%.1f)\n", stemName, headName,
-                   centre.x, centre.y, centre.z, (int)best, topModel[best].x, topModel[best].y, topModel[best].z);
         newVtx += plan->vtxCount[best];
         newFaces += plan->faceCount[best];
         plan->pieces++;
@@ -7122,18 +7029,7 @@ void mp6_widescreen_add_stems(int16_t modelId, const char *stemName, const char 
     GXInvalidateVtxCache();
 }
 
-/* ==========================================================================
- * Mirrored continuation of scenery cut off just past the 4:3 frame
- * ==========================================================================
- * Appends one reflected copy of a whole mesh across the local plane
- * `axis` = `plane` (0/1/2 = X/Y/Z), so a walkway that simply ends where the
- * native view stopped instead continues into its own mirror image. Every
- * face is copied with its corners reflected and its winding reversed, so
- * the copy faces the same way; ST, colour and normal indices are reused
- * (the reflected copy keeps the source's texture and its top surfaces'
- * lighting). The native faces and vertices are untouched, and a mesh
- * already mirrored this way is left alone, so a repeated call is a no-op.
- * Only for scenery whose cut lies outside the native frame. */
+/* ---- Mirrored continuation of scenery cut just past 4:3 ---- */
 #define MP6_WS_MIRROR_MESH_MAX 8
 typedef struct {
     HU3D_MODELID modelId;
@@ -7211,6 +7107,772 @@ void mp6_widescreen_mirror_mesh(int16_t modelId, const char *objName, int occurr
     GXInvalidateVtxCache();
 }
 
+/* mp6_widescreen_mirror_mesh for meshes that also hold triangle strips (m671's
+ * stair blocks), reflected across the mesh's own outer plane on `axis`: its
+ * minimum (side < 0) or maximum (side > 0). A mirrored strip is re-emitted
+ * with its first corner doubled, which flips the winding of every triangle
+ * after the leading degenerate one. The strip index arrays come from one
+ * pool on the model's heap, freed with it. */
+static HSF_FACE_INDEX *g_mp6WsMirrorStripPool;
+
+static void mp6_ws_mirror_strip_write_faces(MP6WSExtendEntry *unused, HSF_FACE *tail,
+                                            const HSF_FACE *nativeFaces)
+{
+    s32 f, c, count = g_mp6WsMirrorFaceCount;
+    s16 base = (s16)g_mp6WsMirrorBaseVtx;
+    HSF_FACE_INDEX *pool = g_mp6WsMirrorStripPool;
+    (void)unused;
+    for (f = 0; f < count; ++f) {
+        const HSF_FACE *src = &nativeFaces[f];
+        tail[f] = *src;
+        if ((src->typeSrc & HSF_FACE_MASK) == HSF_FACE_TRISTRIP) {
+            /* GX order: index[0], index[2], index[1], data[0..count). */
+            HSF_FACE_INDEX s0 = src->strip.index[0], s1 = src->strip.index[2];
+            HSF_FACE_INDEX s2 = src->strip.index[1];
+            u32 n = src->strip.count;
+            s0.vertex += base; s1.vertex += base; s2.vertex += base;
+            tail[f].strip.index[0] = s0;
+            tail[f].strip.index[2] = s0;
+            tail[f].strip.index[1] = s1;
+            pool[0] = s2;
+            for (u32 i = 0; i < n; ++i) {
+                pool[1 + i] = src->strip.data[i];
+                pool[1 + i].vertex += base;
+            }
+            tail[f].strip.data = pool;
+            tail[f].strip.count = n + 1;
+            pool += n + 1;
+        } else {
+            HSF_FACE_INDEX swap;
+            int corners = mp6_ws_terrain_corners(src);
+            for (c = 0; c < corners; ++c) tail[f].index[c].vertex += base;
+            swap = tail[f].index[1];
+            tail[f].index[1] = tail[f].index[2];
+            tail[f].index[2] = swap;
+        }
+    }
+}
+
+void mp6_widescreen_mirror_mesh_at_bound(int16_t modelId, const char *objName, int occurrence,
+                                         int axis, int side)
+{
+    HSF_OBJECT *o;
+    HSF_DATA *hsf;
+    HSF_FACE *faces;
+    HuVecF *v;
+    HSF_FACE_INDEX *pool = NULL;
+    s32 i, slot = -1, count, stripEntries = 0;
+    float plane;
+
+    if (axis < 0 || axis > 2 || side == 0) return;
+    o = mp6_ws_extend_locate_mesh_at(modelId, objName, FALSE, occurrence);
+    if (o == NULL) return;
+    hsf = Hu3DData[modelId].hsf;
+    for (i = 0; i < MP6_WS_MIRROR_MESH_MAX; ++i) {
+        MP6WSMirroredMesh *m = &g_mp6WsMirrored[i];
+        BOOL live = m->obj != NULL && mp6_ws_model_live(m->modelId, m->hsf);
+        if (live && m->obj == o) return;
+        if (slot < 0 && !live) slot = i;
+    }
+    if (slot < 0) return;
+    faces = o->mesh.face->data;
+    count = o->mesh.face->count;
+    if (o->mesh.vertex->count * 2 > 32767) return;
+    for (i = 0; i < count; ++i) {
+        if ((faces[i].typeSrc & HSF_FACE_MASK) == HSF_FACE_TRISTRIP) {
+            if (faces[i].strip.data == NULL || faces[i].strip.count < 1 ||
+                faces[i].strip.count > 1021) {
+                mp6_ws_extend_refuse(objName, "mirror: malformed strip");
+                return;
+            }
+            stripEntries += (s32)faces[i].strip.count + 1;
+        } else if (!mp6_ws_terrain_corners(&faces[i])) {
+            mp6_ws_extend_refuse(objName, "mirror: TRI/QUAD/TRISTRIP faces only");
+            return;
+        }
+    }
+    v = o->mesh.vertex->data;
+    plane = side < 0 ? INFINITY : -INFINITY;
+    for (i = 0; i < o->mesh.vertex->count; ++i) {
+        float c = axis == 0 ? v[i].x : axis == 1 ? v[i].y : v[i].z;
+        if (!isfinite(c)) return;
+        plane = side < 0 ? fminf(plane, c) : fmaxf(plane, c);
+    }
+    if (stripEntries > 0) {
+        pool = (HSF_FACE_INDEX *)HuMemDirectMallocNum(HEAP_MODEL,
+            (s32)(stripEntries * sizeof(HSF_FACE_INDEX)), Hu3DData[modelId].mallocNo);
+        if (pool == NULL) return;
+    }
+    g_mp6WsMirrorBaseVtx = o->mesh.vertex->count;
+    g_mp6WsMirrorFaceCount = count;
+    g_mp6WsMirrorStripPool = pool;
+    if (!mp6_ws_extend_grow(modelId, o, o->mesh.vertex->count, 0, count,
+                            mp6_ws_mirror_strip_write_faces, NULL)) {
+        if (pool != NULL) HuMemDirectFree(pool);
+        return;
+    }
+    v = o->mesh.vertex->data;
+    for (i = 0; i < g_mp6WsMirrorBaseVtx; ++i) {
+        HuVecF p = v[i];
+        float *coord = axis == 0 ? &p.x : axis == 1 ? &p.y : &p.z;
+        *coord = 2.0f * plane - *coord;
+        v[g_mp6WsMirrorBaseVtx + i] = p;
+    }
+    {
+        float *lo = axis == 0 ? &o->mesh.mesh.min.x : axis == 1 ? &o->mesh.mesh.min.y : &o->mesh.mesh.min.z;
+        float *hi = axis == 0 ? &o->mesh.mesh.max.x : axis == 1 ? &o->mesh.mesh.max.y : &o->mesh.mesh.max.z;
+        float rlo = 2.0f * plane - *hi, rhi = 2.0f * plane - *lo;
+        if (rlo < *lo) *lo = rlo;
+        if (rhi > *hi) *hi = rhi;
+    }
+    g_mp6WsMirrored[slot].modelId = modelId;
+    g_mp6WsMirrored[slot].hsf = hsf;
+    g_mp6WsMirrored[slot].obj = o;
+    GXInvalidateVtxCache();
+}
+
+/* Trap Ease Artist. The lawn starts under the ring and stays below the
+ * bottom of the pond. The outermost cells reach the old far boundary.
+ * Within a 32:9 view the cells retain the same texel density as at 16:9. */
+static float mp6_ws_lawn_offset(int i)
+{
+    if (!i) return -12000.0f;
+    if (i == MP6_WS_LAWN_SIDE - 1) return 12000.0f;
+    return (i - MP6_WS_LAWN_RADIUS) * 367.0f;
+}
+
+static void mp6_ws_extend_skirt_apply(MP6WSExtendEntry *e, float k)
+{
+    /* A fully painted patch between the cutout and the shadow in gro_out_h.
+     * Adjacent cells meet at the same texel, including at the corners. */
+    static const HuVec2f grass[] = {
+        {0.267f, 0.291f}, {0.571f, 0.291f}, {0.267f, 0.594f}, {0.571f, 0.594f}
+    };
+    memcpy(e->st + e->baseSt, grass, sizeof(grass));
+    HuVecF origin = e->obj->mesh.base.pos;
+    HuVecF *lo = &e->obj->mesh.mesh.min, *hi = &e->obj->mesh.mesh.max;
+    *lo = e->nativeMin;
+    *hi = e->nativeMax;
+    for (int z = 0; z < MP6_WS_LAWN_SIDE; ++z) {
+        for (int x = 0; x < MP6_WS_LAWN_SIDE; ++x) {
+            HuVecF p = e->vtx[0];
+            if (k > 1.0f) {
+                p.x = mp6_ws_lawn_offset(x) - origin.x;
+                p.y = -70.0f - origin.y;
+                p.z = mp6_ws_lawn_offset(z) - origin.z;
+            }
+            e->vtx[e->baseVtx + z * MP6_WS_LAWN_SIDE + x] = p;
+        }
+    }
+    if (k > 1.0f) {
+        HuVecF a = e->vtx[e->baseVtx];
+        HuVecF b = e->vtx[e->baseVtx + MP6_WS_LAWN_SIDE * MP6_WS_LAWN_SIDE - 1];
+        lo->x = fminf(lo->x, a.x);
+        lo->y = fminf(lo->y, a.y);
+        lo->z = fminf(lo->z, a.z);
+        hi->x = fmaxf(hi->x, b.x);
+        hi->z = fmaxf(hi->z, b.z);
+    }
+    e->rimApplied = TRUE;
+    e->lastRimScale = k;
+}
+
+static void mp6_ws_extend_write_faces_skirt(MP6WSExtendEntry *e, HSF_FACE *tail,
+                                           const HSF_FACE *nativeFaces)
+{
+    /* The first patch has a soft cutout. Draw the grass underneath first
+     * so the transparent fringe blends over grass instead of the clear. */
+    int n = e->obj->mesh.face->count;
+    tail -= n;
+    memcpy(tail + MP6_WS_LAWN_FACES, nativeFaces, n * sizeof(*tail));
+    const HSF_FACE *source = &nativeFaces[44];
+    for (int z = 0; z < MP6_WS_LAWN_SIDE - 1; ++z) {
+        for (int x = 0; x < MP6_WS_LAWN_SIDE - 1; ++x) {
+            if ((x == MP6_WS_LAWN_RADIUS || x == MP6_WS_LAWN_RADIUS - 1) &&
+                (z == MP6_WS_LAWN_RADIUS || z == MP6_WS_LAWN_RADIUS - 1)) continue;
+            *tail = *source;
+            tail->mat = e->skirtMat;
+            for (int c = 0; c < 4; ++c) {
+                int i = x + (c & 1), j = z + 1 - (c >> 1);
+                tail->index[c] = source->index[0];
+                tail->index[c].vertex = (s16)(e->baseVtx + j * MP6_WS_LAWN_SIDE + i);
+                tail->index[c].st = (s16)(e->baseSt + (j & 1) * 2 + (i & 1));
+            }
+            ++tail;
+        }
+    }
+}
+
+static void mp6_ws_fixed_corner(MP6WSEdge *edge, int j, HuVecF p, HuVec2f a, HuVec2f b)
+{
+    edge->posSlope[j] = (HuVecF){p.x - edge->pos[j].x, p.y - edge->pos[j].y, p.z - edge->pos[j].z};
+    edge->tileSpan[j] = 1.0f;
+    edge->tileInnerUV[j] = edge->uv[j] = a;
+    edge->uvSlope[j] = (HuVec2f){b.x - a.x, b.y - a.y};
+}
+
+/* Light Breeze. The backdrop, beach and sea share the same local X
+ * limits. Keep the sea on its own animated material. Folding the outer
+ * quarter of its texture avoids a second copy of the moon's reflection.
+ * On shore use only the empty beach beyond the villages. */
+enum { MP6_BAY_SKY, MP6_BAY_SHORE, MP6_BAY_SEA, MP6_BAY_RIDGE };
+
+static HuVec2f mp6_ws_bay_uv(HuVec2f uv, int surface, int column, float inset)
+{
+    if (surface == MP6_BAY_SHORE) {
+        /* Bend the waterline within the painted beach band. Leave both
+         * ends of the strip and the joins to the sea unchanged. */
+        static const float drift[] = {0, -0.024f, 0.018f, -0.012f, 0};
+        float t = fminf(1, fmaxf(0, uv.y * 1.5f));
+        uv.y += drift[column] * (4 * t * (1 - t));
+    }
+    if (inset) {
+        if (uv.x == 1) uv.x = 1 - fabsf(inset);
+        else if (uv.x == 0 && inset > 0) uv.x = inset;
+    }
+    if (column & 1) {
+        const float width = surface == MP6_BAY_SEA ? 0.25f :
+                            surface == MP6_BAY_SHORE ? (uv.x > 0.5f ? 0.021f : 0.055f) : 0.2f;
+        uv.x += uv.x < 0.5f ? width : -width;
+    }
+    return uv;
+}
+
+/* The left hill stops above the beach. Roll the near slope down into
+ * the sand, retaining the native grass and the two short cliff edges. */
+static HuVecF mp6_ws_bay_foot(HuVecF p)
+{
+    p.z += fmaxf(0, p.y - 2.74f) * 1.75f;
+    p.y = -15;
+    return p;
+}
+
+static HuVec2f mp6_ws_bay_foot_uv(HuVec2f uv, BOOL cliff)
+{
+    if (cliff) uv.x -= 0.22f;
+    else uv.y -= 0.22f;
+    return uv;
+}
+
+static void mp6_ws_bay_surface(int16_t model, const char *name, int surface,
+                               int vertexCount, int faceCount, int expected)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(model, name);
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != vertexCount ||
+        o->mesh.face->count != faceCount) return;
+    const HSF_FACE *src = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeTiled = pending.edgeSloped = TRUE;
+    pending.fixedStripMin = 1.334f;
+    /* The sky's two outer texels and the rightmost shore and sea
+     * columns are padding. Inset the native seam and its copies alike. */
+    pending.bayInset = surface == MP6_BAY_SKY ? 0.012f :
+                       surface == MP6_BAY_SHORE ? -0.05f : surface == MP6_BAY_SEA ? -0.016f : 0;
+    if (pending.bayInset) {
+        const HuVec2f *st = o->mesh.st->data;
+        if (o->mesh.st->count > 32767) return;
+        for (int i = 0; i < o->mesh.st->count; ++i) {
+            if (st[i].x != 1 && !(pending.bayInset > 0 && st[i].x == 0)) continue;
+            if (pending.baySeamCount == sizeof(pending.baySeam) / sizeof(*pending.baySeam)) return;
+            pending.baySeam[pending.baySeamCount++] = (s16)i;
+        }
+    }
+    const BOOL ridge = surface == MP6_BAY_RIDGE;
+    const int columns = surface == MP6_BAY_SKY ? 1 : surface == MP6_BAY_SEA ? 3 : 4;
+    const float width = surface == MP6_BAY_SKY ? 6400 : surface == MP6_BAY_SEA ? 1627.6985f : 1200;
+    for (int f = 0; f < faceCount; ++f) {
+        HSF_FACE_INDEX ix[64];
+        int n = mp6_ws_perimeter_indices(o, &src[f], ix, 64, TRUE);
+        if (!n) return;
+        for (int i = 0; i < n; ++i) {
+            int next = mp6_ws_rim_next(i, n);
+            /* Odd strips finish on the even rail. */
+            if (n > 3 && (n & 1) && i >= n - 2) next = i == n - 2 ? n - 1 : n - 3;
+            HSF_FACE_INDEX a = ix[i], b = ix[next];
+            HuVecF p = v[a.vertex], q = v[b.vertex];
+            if (ridge) {
+                if (p.z > 2950 && q.z > 2950) {
+                    MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+                    if (!edge) return;
+                    for (int j = 0; j < 2; ++j) {
+                        HuVec2f uv = edge->uv[j];
+                        mp6_ws_fixed_corner(edge, j, mp6_ws_bay_foot(edge->pos[j]), uv,
+                                             mp6_ws_bay_foot_uv(uv, (src[f].mat & 0xfff) == 3));
+                    }
+                    continue;
+                }
+                if (p.x >= 0 || q.x >= 0) continue;
+            } else if (fabsf(p.x) < 3255 || fabsf(p.x - q.x) > 0.01f) continue;
+            int previous = -1;
+            HuVecF last = p;
+            for (int c = 1; c <= columns; ++c) {
+                int first = vertexCount + pending.edgeCount * 2;
+                MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, a, b);
+                if (!edge) return;
+                HuVecF current = p;
+                for (int j = 0; j < 2; ++j) {
+                    HuVecF point = edge->pos[j];
+                    /* The outermost shore and ridge meet the sea beyond
+                     * the widest fly-in. Keep the rolling water tiles even. */
+                    point.x += copysignf(width * c + (c == 4 ? 1800 : 0), point.x);
+                    if (ridge) {
+                        static const float rise[] = {0, 33, -41, -65, -22};
+                        point.y += rise[c];
+                    }
+                    if (!j) current = point;
+                    if (previous >= 0) edge->sourceIndex[j].vertex = (s16)(previous + j);
+                    HuVec2f uv = edge->uv[j];
+                    mp6_ws_fixed_corner(edge, j, point, mp6_ws_bay_uv(uv, surface, c - 1, pending.bayInset),
+                                         mp6_ws_bay_uv(uv, surface, c, pending.bayInset));
+                }
+                if (ridge && a.vertex == 32) {
+                    /* Continue the beach-facing slope around the corner.
+                     * The top vertices follow the ridge even when the
+                     * extra columns collapse back to the original edge. */
+                    MP6WSEdge *front = mp6_ws_rim_add(&pending, o, f, a, a);
+                    if (!front) return;
+                    if (previous >= 0) front->sourceIndex[0].vertex = (s16)previous;
+                    front->sourceIndex[1].vertex = (s16)first;
+                    for (int j = 0; j < 2; ++j) {
+                        HuVec2f uv = mp6_ws_bay_uv(front->uv[j], surface, c - 1 + j, 0);
+                        mp6_ws_fixed_corner(front, j, mp6_ws_bay_foot(j ? current : last), uv,
+                                             mp6_ws_bay_foot_uv(uv, FALSE));
+                    }
+                    last = current;
+                }
+                previous = first;
+            }
+        }
+    }
+    if (pending.edgeCount == expected)
+        mp6_ws_finish_edges(model, o, &pending, MP6_WS_EXTEND_FIXED_STRIP);
+}
+
+/* The old 16:9 mirror repeats the lighthouse promontory over open
+ * water. Above that width keep its first grassy slope under the fence
+ * and continue toward the beach instead of repeating the cliff tip.
+ * Each cross section is ordered from the beach up to the skyline. */
+static void mp6_ws_bay_headland(int16_t model)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(model, "island01");
+    if (!o || mp6_ws_extend_find(o) || o->mesh.vertex->count != 38 || o->mesh.face->count != 28) return;
+    const HSF_FACE *faces = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    const HuVec2f *st = o->mesh.st->data;
+    static const float slopes[][5] = {
+        /* X, middle Y, crest Y, middle Z, crest Z */
+        {-1100, 100, 309, -858, -313}, {-1640, 117, 242, -882, -348},
+        {-2210,  76, 199, -806, -414}, {-2840,  67, 214, -826, -372},
+        {-3490, 121, 271, -914, -333}, {-4250, 135, 323, -943, -345},
+        {-4960, 104, 264, -907, -302}, {-5510,  81, 180, -853, -340}, {-6280, 99, 215, -917, -361}
+    };
+    MP6WSExtendEntry pending = {0};
+    pending.edgeTiled = pending.edgeSloped = TRUE;
+    pending.fixedStripMin = 1.334f;
+    for (int f = 10; f <= 11; ++f) {
+        HSF_FACE_INDEX ix[4];
+        if (mp6_ws_rim_indices(o, &faces[f], ix, 4) != 4 ||
+            ix[3].vertex != f + 5 || ix[2].vertex != f + 4) return;
+        HuVec2f last[2] = {st[ix[3].st], st[ix[2].st]};
+        for (int c = 0; c <= (int)(sizeof(slopes) / sizeof(slopes[0])); ++c) {
+            int first = o->mesh.vertex->count + pending.edgeCount * 2;
+            MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, f, ix[3], ix[2]);
+            if (!edge) return;
+            for (int j = 0; j < 2; ++j) {
+                int level = f - 9 - j;
+                HuVecF p = v[ix[1 - j].vertex];
+                p.x = 2 * edge->pos[j].x - p.x;
+                HuVec2f uv = st[ix[1 - j].st];
+                if (c) {
+                    const float *section = slopes[c - 1];
+                    p.x = section[0];
+                    p.y = level ? section[level] : -12;
+                    p.z = level ? section[level + 2] : -1275;
+                    if (c & 1) uv.x = 0.313f;
+                    edge->sourceIndex[j].vertex = (s16)(first - 2 + j);
+                }
+                mp6_ws_fixed_corner(edge, j, p, last[j], uv);
+                last[j] = uv;
+            }
+        }
+    }
+    mp6_ws_finish_edges(model, o, &pending, MP6_WS_EXTEND_FIXED_STRIP);
+}
+
+void mp6_widescreen_extend_bay(int16_t sky, int16_t map)
+{
+    mp6_ws_bay_headland(map);
+    mp6_ws_bay_surface(sky, "bg", MP6_BAY_SKY, 20, 1, 2);
+    mp6_ws_bay_surface(map, "sea01", MP6_BAY_SEA, 140, 13, 78);
+    mp6_ws_bay_surface(map, "riku01", MP6_BAY_SHORE, 247, 79, 96);
+    mp6_ws_bay_surface(map, "island02", MP6_BAY_RIDGE, 76, 49, 35);
+}
+
+static void mp6_ws_garden_path(int16_t id, BOOL right)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, right ? "road_b" : "road_a");
+    if (!o || mp6_ws_extend_find(o) || o->mesh.face->count != (right ? 10 : 7) ||
+        o->mesh.vertex->count != (right ? 19 : 13)) return;
+    const HSF_FACE *src = o->mesh.face->data;
+    const HuVecF *v = o->mesh.vertex->data;
+    const HuVec2f *st = o->mesh.st->data;
+    /* At the right turn a corner of the grass lies above the last four
+     * panels. Carry those same panels over the grass before continuing.
+     * Neither the road nor the grass used by the game is moved. */
+    int end = right ? 3 : 5, cover = right ? 4 : 0;
+    HSF_FACE_INDEX ix[4], anchor[4];
+    if (mp6_ws_rim_indices(o, &src[end], ix, 4) != 4 ||
+        ix[0].vertex != 0 || ix[1].vertex != (right ? 9 : 6)) return;
+    if (mp6_ws_rim_indices(o, &src[right ? end + cover - 1 : end], anchor, 4) != 4) return;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeSloped = pending.edgeTiled = TRUE;
+    for (int i = -cover; i < 26; ++i) {
+        int face = i < 0 ? end - 1 - i : end;
+        if (mp6_ws_rim_indices(o, &src[face], ix, 4) != 4) return;
+        MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, face, anchor[right ? 2 : 0], anchor[right ? 3 : 1]);
+        if (!edge) return;
+        for (int j = 0; j < 2; ++j) {
+            if (i + cover) edge->sourceIndex[j].vertex = (s16)(o->mesh.vertex->count + 2 * (i + cover - 1) + j);
+            float along = i < 0 ? 0.0f : (i + 1) * (right ? 104.0f : 118.0f);
+            HuVecF p = v[ix[j].vertex];
+            p.x += along * (right ? 0.24f : -1.0f);
+            p.z += along * (right ? 1.0f : -0.66f);
+            if (right) p.y += 5.0f;
+            BOOL reversed = i < 0 || (i & 1);
+            mp6_ws_fixed_corner(edge, j, p, st[ix[j + (reversed ? 2 : 0)].st],
+                                 st[ix[j + (reversed ? 0 : 2)].st]);
+        }
+    }
+    mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_FIXED_STRIP);
+}
+
+static void mp6_ws_garden_gable(int16_t id)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, "pink");
+    if (!o || mp6_ws_extend_find(o) || o->mesh.face->count != 153 ||
+        o->mesh.vertex->count != 267) return;
+    /* The far end of the pink roof has only trim. Close the gable, the
+     * underside of the eave and the wall with the plain siding between
+     * the two windows. Keep the original facade and windows intact. */
+    const HuVecF *v = o->mesh.vertex->data;
+    const HSF_FACE *f = o->mesh.face->data;
+    HSF_FACE_INDEX wall[4], rim[4], eave[4];
+    if (mp6_ws_rim_indices(o, &f[0], wall, 4) != 4 || wall[2].vertex != 2 || wall[3].vertex != 3 ||
+        mp6_ws_rim_indices(o, &f[14], rim, 4) != 4 || rim[0].vertex != 24 || rim[2].vertex != 22 ||
+        mp6_ws_rim_indices(o, &f[12], eave, 4) != 4 || eave[2].vertex != 23) return;
+    MP6WSExtendEntry pending = {0};
+    pending.edgeTiled = pending.edgeSloped = TRUE;
+    for (int face = 0; face < 3; ++face) {
+        MP6WSEdge *edge = mp6_ws_rim_add(&pending, o, 0, rim[2], face ? eave[2] : rim[0]);
+        if (!edge) return;
+        for (int j = 0; j < 2; ++j) {
+            edge->sourceIndex[j].normal = wall[j * 2].normal;
+            if (face == 2) edge->sourceIndex[j].vertex = (s16)(o->mesh.vertex->count + 2 + j);
+            HuVecF p = v[23];
+            float u = j ? 0.345f : 0.515f;
+            HuVec2f a = {u, face == 1 ? 0.70f : 0.03f};
+            HuVec2f b = {u, face == 1 ? 0.86f : 0.96f};
+            if (!face) {
+                a = j ? (HuVec2f){0.43f, 0.03f} : (HuVec2f){0.515f, 0.96f};
+                b.x = 0.345f;
+            } else {
+                p = v[face == 1 ? 3 : 2];
+                if (!j) {
+                    p.x += 0.69f * (v[22].x - v[23].x);
+                    p.z += 0.69f * (v[22].z - v[23].z);
+                }
+            }
+            mp6_ws_fixed_corner(edge, j, p, a, b);
+        }
+    }
+    mp6_ws_finish_edges(id, o, &pending, MP6_WS_EXTEND_FIXED_STRIP);
+}
+
+void mp6_widescreen_extend_garden(int16_t id)
+{
+    HSF_OBJECT *o = mp6_ws_extend_locate(id, "gro_out_a");
+    HSF_OBJECT *art = mp6_ws_extend_locate(id, "gro_out_h");
+    if (!o || !art || mp6_ws_extend_find(o) || o->mesh.face->count != 78 ||
+        o->mesh.vertex->count != 83 || o->mesh.st->count != 280 ||
+        art->mesh.face->count != 16 || art->mesh.vertex->count != 25) return;
+    const HSF_TRANSFORM *t = &o->mesh.base;
+    const HSF_FACE *f = o->mesh.face->data;
+    HSF_FACE_INDEX ix[4];
+    if (t->rot.x || t->rot.y || t->rot.z || t->scale.x != 1 || t->scale.y != 1 || t->scale.z != 1 ||
+        (f[44].typeSrc & HSF_FACE_MASK) != HSF_FACE_QUAD ||
+        mp6_ws_rim_indices(o, &f[44], ix, 4) != 4 || ix[0].vertex != 2 || ix[1].vertex != 11) return;
+    MP6WSExtendEntry *e = mp6_ws_extend_alloc();
+    if (!e) return;
+    memset(e, 0, sizeof(*e));
+    e->modelId = id; e->hsf = Hu3DData[id].hsf; e->obj = o;
+    e->mode = MP6_WS_EXTEND_SKIRT;
+    e->baseVtx = o->mesh.vertex->count; e->baseSt = o->mesh.st->count;
+    e->nativeMin = o->mesh.mesh.min; e->nativeMax = o->mesh.mesh.max;
+    e->skirtMat = ((HSF_FACE *)art->mesh.face->data)->mat;
+    if (!mp6_ws_extend_grow(id, o, MP6_WS_LAWN_SIDE * MP6_WS_LAWN_SIDE, 4, MP6_WS_LAWN_FACES,
+                            mp6_ws_extend_write_faces_skirt, e)) {
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    mp6_ws_garden_path(id, FALSE);
+    mp6_ws_garden_path(id, TRUE);
+    mp6_ws_garden_gable(id);
+    GXInvalidateVtxCache();
+}
+
+/* Repeated face window: copies of the faces inside an authored box, laid
+ * out along X at a fixed period (a crenellated wall continuing past the
+ * 4:3 edge). Copies share the source's ST, normal and colour records. */
+static s32 *g_mp6WsRepeatFaces;
+static s32 g_mp6WsRepeatFaceCount;
+static s16 *g_mp6WsRepeatMap;
+
+static void mp6_ws_extend_repeat_apply(MP6WSExtendEntry *e, float k)
+{
+    HuVecF *lo = &e->obj->mesh.mesh.min, *hi = &e->obj->mesh.mesh.max;
+    for (int c = 0; c < e->repeatCopies; ++c) {
+        for (s32 u = 0; u < e->repeatUnique; ++u) {
+            HuVecF p = e->repeatSource[k > 1.0f ? u : 0];
+            if (k > 1.0f && e->repeatMtx) {
+                const float *m = e->repeatMtx + 12 * c;
+                HuVecF s = p;
+                p.x = m[0] * s.x + m[1] * s.y + m[2] * s.z + m[3];
+                p.y = m[4] * s.x + m[5] * s.y + m[6] * s.z + m[7];
+                p.z = m[8] * s.x + m[9] * s.y + m[10] * s.z + m[11];
+            } else if (k > 1.0f) p.x += e->repeatPeriod * (float)(c + 1);
+            e->vtx[e->baseVtx + c * e->repeatUnique + u] = p;
+            if (p.x < lo->x) lo->x = p.x;
+            if (p.y < lo->y) lo->y = p.y;
+            if (p.z < lo->z) lo->z = p.z;
+            if (p.x > hi->x) hi->x = p.x;
+            if (p.y > hi->y) hi->y = p.y;
+            if (p.z > hi->z) hi->z = p.z;
+        }
+    }
+}
+
+static void mp6_ws_extend_write_faces_repeat(MP6WSExtendEntry *e, HSF_FACE *tail,
+                                            const HSF_FACE *nativeFaces)
+{
+    for (int c = 0; c < e->repeatCopies; ++c) {
+        for (s32 f = 0; f < g_mp6WsRepeatFaceCount; ++f) {
+            HSF_FACE *out = &tail[c * g_mp6WsRepeatFaceCount + f];
+            const HSF_FACE *source = &nativeFaces[g_mp6WsRepeatFaces[f]];
+            int count = mp6_ws_terrain_corners(source);
+            *out = *source;
+            for (int k = 0; k < count; ++k) {
+                out->index[k].vertex = (s16)(e->baseVtx + c * e->repeatUnique +
+                                             g_mp6WsRepeatMap[source->index[k].vertex]);
+            }
+        }
+    }
+}
+
+void mp6_widescreen_repeat_faces_x(int16_t modelId, const char *objName, const float boxMin[3],
+                                   const float boxMax[3], float period, int copies)
+{
+    if (!boxMin || !boxMax || !isfinite(period) || fabsf(period) < 1.0f ||
+        copies < 1 || copies > 16) return;
+    HSF_OBJECT *o = mp6_ws_extend_locate(modelId, objName);
+    if (!o) return;
+    for (s16 i = 0; i < g_mp6WsExtendNum; i++) {
+        MP6WSExtendEntry *e = &g_mp6WsExtend[i];
+        if (e->obj == o && e->mode == MP6_WS_EXTEND_REPEAT_X && e->repeatPeriod == period &&
+            mp6_ws_model_live(e->modelId, e->hsf)) {
+            mp6_ws_extend_apply(e, mp6_widescreen_scale_factor());
+            return;
+        }
+    }
+    HuVecF *v = o->mesh.vertex->data;
+    HSF_FACE *faces = o->mesh.face->data;
+    s32 vertexCount = o->mesh.vertex->count;
+    u32 mallocNo = Hu3DData[modelId].mallocNo;
+    s32 *picked = HuMemDirectMallocNum(HEAP_MODEL, o->mesh.face->count * sizeof(s32), mallocNo);
+    s16 *map = HuMemDirectMallocNum(HEAP_MODEL, vertexCount * sizeof(s16), mallocNo);
+    if (picked == NULL || map == NULL) {
+        if (picked) HuMemDirectFree(picked);
+        if (map) HuMemDirectFree(map);
+        return;
+    }
+    for (s32 i = 0; i < vertexCount; ++i) map[i] = -1;
+    s32 faceCount = 0, unique = 0;
+    for (s32 f = 0; f < o->mesh.face->count; ++f) {
+        int count = mp6_ws_terrain_corners(&faces[f]);
+        BOOL inside = count >= 3;
+        for (int c = 0; c < count && inside; ++c) {
+            s16 id = faces[f].index[c].vertex;
+            if (id < 0 || id >= vertexCount) { inside = FALSE; break; }
+            HuVecF p = v[id];
+            inside = p.x >= boxMin[0] - 0.05f && p.x <= boxMax[0] + 0.05f &&
+                     p.y >= boxMin[1] - 0.05f && p.y <= boxMax[1] + 0.05f &&
+                     p.z >= boxMin[2] - 0.05f && p.z <= boxMax[2] + 0.05f;
+        }
+        if (!inside) continue;
+        picked[faceCount++] = f;
+        for (int c = 0; c < count; ++c) {
+            s16 id = faces[f].index[c].vertex;
+            if (map[id] < 0) map[id] = (s16)unique++;
+        }
+    }
+    MP6WSExtendEntry *e = NULL;
+    HuVecF *source = NULL;
+    if (faceCount == 0 || vertexCount + unique * copies > 32767 ||
+        (source = HuMemDirectMallocNum(HEAP_MODEL, unique * sizeof(HuVecF), mallocNo)) == NULL ||
+        (e = mp6_ws_extend_alloc()) == NULL) {
+        if (faceCount == 0) mp6_ws_extend_refuse(objName, "repeat: no faces inside the box");
+        if (source) HuMemDirectFree(source);
+        HuMemDirectFree(picked);
+        HuMemDirectFree(map);
+        return;
+    }
+    for (s32 i = 0; i < vertexCount; ++i) {
+        if (map[i] >= 0) source[map[i]] = v[i];
+    }
+    MP6WSExtendEntry pending = {0};
+    pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
+    pending.mode = MP6_WS_EXTEND_REPEAT_X;
+    pending.baseVtx = vertexCount; pending.baseSt = o->mesh.st->count;
+    pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
+    pending.repeatSource = source;
+    pending.repeatUnique = unique;
+    pending.repeatPeriod = period;
+    pending.repeatCopies = (s16)copies;
+    *e = pending;
+    g_mp6WsRepeatFaces = picked;
+    g_mp6WsRepeatFaceCount = faceCount;
+    g_mp6WsRepeatMap = map;
+    BOOL grown = mp6_ws_extend_grow(modelId, o, unique * copies, 0, faceCount * copies,
+                                    mp6_ws_extend_write_faces_repeat, e);
+    g_mp6WsRepeatFaces = NULL;
+    g_mp6WsRepeatMap = NULL;
+    HuMemDirectFree(picked);
+    HuMemDirectFree(map);
+    if (!grown) {
+        HuMemDirectFree(source);
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    /* Another extension already on this object keeps working on the new
+     * buffers: its own appended range is unchanged, only the arrays moved. */
+    for (s16 i = 0; i < g_mp6WsExtendNum; i++) {
+        MP6WSExtendEntry *other = &g_mp6WsExtend[i];
+        if (other != e && other->obj == o && mp6_ws_model_live(other->modelId, other->hsf)) {
+            other->vtx = o->mesh.vertex->data;
+            other->st = o->mesh.st->data;
+        }
+    }
+    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st->data;
+    mp6_ws_extend_repeat_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
+void mp6_widescreen_repeat_faces_affine(int16_t modelId, const char *objName, const float boxMin[3],
+                                        const float boxMax[3], const float (*mtx)[3][4], int copies)
+{
+    if (!boxMin || !boxMax || !mtx || copies < 1 || copies > 16) return;
+    for (int c = 0; c < copies; ++c) {
+        for (int r = 0; r < 3; ++r) {
+            for (int col = 0; col < 4; ++col) {
+                if (!isfinite(mtx[c][r][col])) return;
+            }
+        }
+    }
+    HSF_OBJECT *o = mp6_ws_extend_locate(modelId, objName);
+    if (!o) return;
+    for (s16 i = 0; i < g_mp6WsExtendNum; i++) {
+        MP6WSExtendEntry *e = &g_mp6WsExtend[i];
+        if (e->obj == o && e->mode == MP6_WS_EXTEND_REPEAT_X && e->repeatMtx &&
+            e->repeatCopies == copies && memcmp(e->repeatMtx, mtx, sizeof(float) * 12 * copies) == 0 &&
+            mp6_ws_model_live(e->modelId, e->hsf)) {
+            mp6_ws_extend_apply(e, mp6_widescreen_scale_factor());
+            return;
+        }
+    }
+    HuVecF *v = o->mesh.vertex->data;
+    HSF_FACE *faces = o->mesh.face->data;
+    s32 vertexCount = o->mesh.vertex->count;
+    u32 mallocNo = Hu3DData[modelId].mallocNo;
+    s32 *picked = HuMemDirectMallocNum(HEAP_MODEL, o->mesh.face->count * sizeof(s32), mallocNo);
+    s16 *map = HuMemDirectMallocNum(HEAP_MODEL, vertexCount * sizeof(s16), mallocNo);
+    if (picked == NULL || map == NULL) {
+        if (picked) HuMemDirectFree(picked);
+        if (map) HuMemDirectFree(map);
+        return;
+    }
+    for (s32 i = 0; i < vertexCount; ++i) map[i] = -1;
+    s32 faceCount = 0, unique = 0;
+    for (s32 f = 0; f < o->mesh.face->count; ++f) {
+        int count = mp6_ws_terrain_corners(&faces[f]);
+        BOOL inside = count >= 3;
+        for (int c = 0; c < count && inside; ++c) {
+            s16 id = faces[f].index[c].vertex;
+            if (id < 0 || id >= vertexCount) { inside = FALSE; break; }
+            HuVecF p = v[id];
+            inside = p.x >= boxMin[0] - 0.05f && p.x <= boxMax[0] + 0.05f &&
+                     p.y >= boxMin[1] - 0.05f && p.y <= boxMax[1] + 0.05f &&
+                     p.z >= boxMin[2] - 0.05f && p.z <= boxMax[2] + 0.05f;
+        }
+        if (!inside) continue;
+        picked[faceCount++] = f;
+        for (int c = 0; c < count; ++c) {
+            s16 id = faces[f].index[c].vertex;
+            if (map[id] < 0) map[id] = (s16)unique++;
+        }
+    }
+    MP6WSExtendEntry *e = NULL;
+    HuVecF *source = NULL;
+    float *matrices = NULL;
+    if (faceCount == 0 || vertexCount + unique * copies > 32767 ||
+        (source = HuMemDirectMallocNum(HEAP_MODEL, unique * sizeof(HuVecF), mallocNo)) == NULL ||
+        (matrices = HuMemDirectMallocNum(HEAP_MODEL, sizeof(float) * 12 * copies, mallocNo)) == NULL ||
+        (e = mp6_ws_extend_alloc()) == NULL) {
+        if (faceCount == 0) mp6_ws_extend_refuse(objName, "repeat affine: no faces inside the box");
+        if (source) HuMemDirectFree(source);
+        if (matrices) HuMemDirectFree(matrices);
+        HuMemDirectFree(picked);
+        HuMemDirectFree(map);
+        return;
+    }
+    for (s32 i = 0; i < vertexCount; ++i) {
+        if (map[i] >= 0) source[map[i]] = v[i];
+    }
+    memcpy(matrices, mtx, sizeof(float) * 12 * copies);
+    MP6WSExtendEntry pending = {0};
+    pending.modelId = modelId; pending.hsf = Hu3DData[modelId].hsf; pending.obj = o;
+    pending.mode = MP6_WS_EXTEND_REPEAT_X;
+    pending.baseVtx = vertexCount; pending.baseSt = o->mesh.st ? o->mesh.st->count : 0;
+    pending.nativeMin = o->mesh.mesh.min; pending.nativeMax = o->mesh.mesh.max;
+    pending.repeatSource = source;
+    pending.repeatUnique = unique;
+    pending.repeatPeriod = 0.0f;
+    pending.repeatCopies = (s16)copies;
+    pending.repeatMtx = matrices;
+    *e = pending;
+    g_mp6WsRepeatFaces = picked;
+    g_mp6WsRepeatFaceCount = faceCount;
+    g_mp6WsRepeatMap = map;
+    BOOL grown = mp6_ws_extend_grow(modelId, o, unique * copies, 0, faceCount * copies,
+                                    mp6_ws_extend_write_faces_repeat, e);
+    g_mp6WsRepeatFaces = NULL;
+    g_mp6WsRepeatMap = NULL;
+    HuMemDirectFree(picked);
+    HuMemDirectFree(map);
+    if (!grown) {
+        HuMemDirectFree(source);
+        HuMemDirectFree(matrices);
+        e->obj = NULL; e->hsf = NULL; return;
+    }
+    for (s16 i = 0; i < g_mp6WsExtendNum; i++) {
+        MP6WSExtendEntry *other = &g_mp6WsExtend[i];
+        if (other != e && other->obj == o && mp6_ws_model_live(other->modelId, other->hsf)) {
+            other->vtx = o->mesh.vertex->data;
+            other->st = o->mesh.st ? o->mesh.st->data : NULL;
+        }
+    }
+    e->vtx = o->mesh.vertex->data; e->st = o->mesh.st ? o->mesh.st->data : NULL;
+    mp6_ws_extend_repeat_apply(e, mp6_widescreen_scale_factor());
+    GXInvalidateVtxCache();
+}
+
 void mp6_widescreen_reapply(void)
 {
     static float previousScale = -1.0f;
@@ -7255,6 +7917,7 @@ void mp6_widescreen_forget_model(int16_t modelId)
     s16 i;
     mp6_widescreen_tile_forget(modelId);
     mp6_widescreen_motion_forget(modelId);
+    mp6_widescreen_native_fade(modelId, 0, 0.0f);
     /* Never touch the arena arrays here: links can still share them, and
      * Hu3DModelKill owns their lifetime. Only these native snapshots use
      * malloc. Invalidation must happen even when widescreen is now off. */
@@ -7330,354 +7993,18 @@ void mp6_widescreen_forget_model(int16_t modelId)
     }
 }
 
-void mp6_widescreen_debug_dump_model(HU3D_MODELID modelId, const char *label)
-{
-    HSF_DATA *hsf;
-    HuVecF topPos, topRot, topScale, hierCenter;
-    BOOL hasHierCenter;
-    s16 i;
 
-    if (!getenv("MP6_WS_HSF_DIAG")) {
-        return;
-    }
-    if (modelId < 0) {
-        printf("[MP6-WS-DIAG] %s: modelId=%d (invalid)\n", label, modelId);
-        fflush(stdout);
-        return;
-    }
-    hsf = Hu3DData[modelId].hsf;
-    if (hsf == NULL) {
-        printf("[MP6-WS-DIAG] %s: modelId=%d hsf=NULL\n", label, modelId);
-        fflush(stdout);
-        return;
-    }
-    Hu3DModelPosGet(modelId, &topPos);
-    Hu3DModelRotGet(modelId, &topRot);
-    Hu3DModelScaleGet(modelId, &topScale);
-    hasHierCenter = mp6_ws_model_center(hsf, &hierCenter);
-    printf("[MP6-WS-DIAG] %s: modelId=%d objectNum=%d attributeNum=%d "
-           "topPos=(%.2f,%.2f,%.2f) topRot=(%.2f,%.2f,%.2f) topScale=(%.2f,%.2f,%.2f) "
-           "hierCenter=(%.2f,%.2f,%.2f)\n",
-           label, modelId, hsf->objectNum, hsf->attributeNum,
-           topPos.x, topPos.y, topPos.z, topRot.x, topRot.y, topRot.z,
-           topScale.x, topScale.y, topScale.z,
-           hasHierCenter ? hierCenter.x : 0.0f, hasHierCenter ? hierCenter.y : 0.0f,
-           hasHierCenter ? hierCenter.z : 0.0f);
-    for (i = 0; i < hsf->objectNum; i++) {
-        HSF_OBJECT *o = &hsf->object[i];
-        if (o->type != HSF_OBJ_MESH) {
-            continue;
-        }
-        /* Includes vtxBuf=/vtxData=/childNum= in this reusable diagnostic --
-         * a raw pointer
-         * identity check across every object in a census, needed to confirm
-         * or rule out two DIFFERENT-named sub-objects (e.g. a "grid*"
-         * background decoration and a "chara*" foreground portrait)
-         * referencing the SAME shared HSF vertex-pool entry (the HSF file
-         * format stores vertex arrays in one pool, `ctx->vertex[]`, indexed
-         * by a per-object `vertexId` -- src/hsf/hsf_load_native.c's
-         * LoadVertexArrays()/`out[i].mesh.vertex = &ctx->vertex[vertexId]` --
-         * so nothing in the format itself guarantees each mesh object owns
-         * an exclusive buffer). Mutating a SHARED buffer in place (every
-         * mechanism in this file does this) would silently stretch every
-         * OTHER object referencing that same pool entry too, regardless of
-         * whether that other object's own name matched the caller's
-         * predicate -- a real risk this print makes directly checkable
-         * instead of assumed away. */
-        HuVecF rawMin = {0}, rawMax = {0};
-        if (o->mesh.vertex && o->mesh.vertex->data && o->mesh.vertex->count > 0) {
-            HuVecF *v = o->mesh.vertex->data;
-            rawMin = rawMax = v[0];
-            for (s32 j = 1; j < o->mesh.vertex->count; ++j) {
-                if (v[j].x < rawMin.x) rawMin.x = v[j].x;
-                if (v[j].y < rawMin.y) rawMin.y = v[j].y;
-                if (v[j].z < rawMin.z) rawMin.z = v[j].z;
-                if (v[j].x > rawMax.x) rawMax.x = v[j].x;
-                if (v[j].y > rawMax.y) rawMax.y = v[j].y;
-                if (v[j].z > rawMax.z) rawMax.z = v[j].z;
-            }
-        }
-        printf("[MP6-WS-DIAG]   obj[%d] name=%s vtx=%d vtxBuf=%p vtxData=%p childNum=%u min=(%.2f,%.2f,%.2f) max=(%.2f,%.2f,%.2f) "
-               "basePos=(%.2f,%.2f,%.2f) baseRot=(%.2f,%.2f,%.2f) baseScale=(%.2f,%.2f,%.2f) "
-               "ownAttr=%p rawMin=(%.2f,%.2f,%.2f) rawMax=(%.2f,%.2f,%.2f)\n",
-               i, o->name ? o->name : "(null)",
-               o->mesh.vertex ? o->mesh.vertex->count : -1,
-               (void *)o->mesh.vertex,
-               (void *)(o->mesh.vertex ? o->mesh.vertex->data : NULL),
-               (unsigned)o->mesh.childNum,
-               o->mesh.mesh.min.x, o->mesh.mesh.min.y, o->mesh.mesh.min.z,
-               o->mesh.mesh.max.x, o->mesh.mesh.max.y, o->mesh.mesh.max.z,
-               o->mesh.base.pos.x, o->mesh.base.pos.y, o->mesh.base.pos.z,
-               o->mesh.base.rot.x, o->mesh.base.rot.y, o->mesh.base.rot.z,
-               o->mesh.base.scale.x, o->mesh.base.scale.y, o->mesh.base.scale.z,
-               /* Multi-material meshes retain an index/sentinel here. The
-                * resolved attribute table is printed separately below. */
-               (void *)o->mesh.attribute,
-               rawMin.x, rawMin.y, rawMin.z, rawMax.x, rawMax.y, rawMax.z);
-    }
-    for (i = 0; i < hsf->attributeNum; i++) {
-        HSF_ATTRIBUTE *a = &hsf->attribute[i];
-        printf("[MP6-WS-DIAG]   attr[%d] name=%s wrapS=%u wrapT=%u bitmap=%s\n",
-               i, a->name ? a->name : "(null)",
-               (unsigned)a->wrapS, (unsigned)a->wrapT,
-               a->bitmap && a->bitmap->name ? a->bitmap->name : "(null)");
-    }
-    fflush(stdout);
-}
-
-/* TEMPORARY diagnostic (removed before final commit): raw vertex/ST
- * dump + material attribute-list dump for ONE named sub-object of a model --
- * mp6_widescreen_debug_dump_model() above reports only min/max/base transform
- * per object, not enough to (a) understand a mesh's own internal vertex-grid
- * layout (needed to design a border-only extend) or (b) see whether an
- * object's MATERIAL references more than one texture attribute (multi-
- * texture/TEV blend passes aren't visible via mesh.attribute alone, which is
- * only the first/primary attribute). Gated on the same MP6_WS_HSF_DIAG env
- * var, zero output/cost otherwise. */
-void mp6_widescreen_debug_dump_verts(HU3D_MODELID modelId, const char *objName, const char *label)
-{
-    HSF_DATA *hsf;
-    s16 i;
-    s32 j, printN;
-
-    if (!getenv("MP6_WS_HSF_DIAG")) {
-        return;
-    }
-    if (modelId < 0 || Hu3DData[modelId].hsf == NULL) {
-        printf("[MP6-WS-VERTS] %s/%s: invalid model\n", label, objName);
-        fflush(stdout);
-        return;
-    }
-    hsf = Hu3DData[modelId].hsf;
-    for (i = 0; i < hsf->objectNum; i++) {
-        HSF_OBJECT *o = &hsf->object[i];
-        HuVecF *v;
-        HuVec2f *st;
-        if (o->type != HSF_OBJ_MESH || o->name == NULL || strcmp(o->name, objName) != 0) {
-            continue;
-        }
-        printf("[MP6-WS-VERTS] %s/%s: obj[%d] vtxCount=%d stCount=%d\n",
-               label, objName, i, o->mesh.vertex ? o->mesh.vertex->count : -1,
-               o->mesh.st ? o->mesh.st->count : -1);
-        if (o->mesh.material) {
-            printf("[MP6-WS-VERTS]   material name=%s vtxMode=%u pass=%u attrNum=%u attrs=[",
-                   o->mesh.material->name ? o->mesh.material->name : "(null)",
-                   (unsigned)o->mesh.material->vtxMode, (unsigned)o->mesh.material->pass,
-                   (unsigned)o->mesh.material->attrNum);
-            for (j = 0; j < (s32)o->mesh.material->attrNum; j++) {
-                s32 idx = o->mesh.material->attr[j];
-                const char *bmp = (idx >= 0 && idx < hsf->attributeNum && hsf->attribute[idx].bitmap)
-                    ? hsf->attribute[idx].bitmap->name : "(?)";
-                printf("%d:%s ", idx, bmp);
-            }
-            printf("] (NOTE: mesh.material is a WHOLE-ARRAY pointer -- ctx->material,\n"
-                   "[MP6-WS-VERTS]   always material[0] regardless of THIS object -- see REAL below)\n");
-        } else {
-            printf("[MP6-WS-VERTS]   material=NULL\n");
-        }
-        /* The REAL per-object material, resolved the same way
-         * game/hsfdraw.c's own FaceDraw() does it --
-         * `objPtr->mesh.material[face->mat & 0xFFF]` -- i.e. THIS object's
-         * first face's own `.mat` index into the (whole-array) material
-         * pointer above, not mesh.material itself (which is always index 0,
-         * confirmed a whole-array-pointer artifact, not a per-object field --
-         * see hsf_load_native.c's own LoadObjects() comment). This is the
-         * only accurate way to answer "what texture does THIS specific
-         * sub-object actually show". */
-        if (o->mesh.face != NULL && o->mesh.face->data != NULL && o->mesh.face->count > 0 && o->mesh.material != NULL) {
-            HSF_FACE *faces = (HSF_FACE *)o->mesh.face->data;
-            s16 realMatIdx = faces[0].mat & 0xFFF;
-            HSF_MATERIAL *realMat = &o->mesh.material[realMatIdx];
-            printf("[MP6-WS-VERTS]   REAL(per-face) material[%d] name=%s attrNum=%u attrs=[",
-                   (int)realMatIdx, realMat->name ? realMat->name : "(null)", (unsigned)realMat->attrNum);
-            for (j = 0; j < (s32)realMat->attrNum; j++) {
-                s32 idx = realMat->attr[j];
-                const char *bmp = (idx >= 0 && idx < hsf->attributeNum && hsf->attribute[idx].bitmap)
-                    ? hsf->attribute[idx].bitmap->name : "(?)";
-                printf("%d:%s ", idx, bmp);
-            }
-            printf("]\n");
-        } else {
-            printf("[MP6-WS-VERTS]   REAL(per-face) material: no face/material data\n");
-        }
-        if (o->mesh.vertex && o->mesh.vertex->data) {
-            v = (HuVecF *)o->mesh.vertex->data;
-            printN = o->mesh.vertex->count;
-            if (printN > 80) printN = 80;
-            printf("[MP6-WS-VERTS]   verts(x,y,z):");
-            for (j = 0; j < printN; j++) {
-                printf(" [%d](%.1f,%.1f,%.1f)", j, v[j].x, v[j].y, v[j].z);
-            }
-            printf("\n");
-        }
-        if (o->mesh.st && o->mesh.st->data) {
-            st = (HuVec2f *)o->mesh.st->data;
-            printN = o->mesh.st->count;
-            if (printN > 80) printN = 80;
-            printf("[MP6-WS-VERTS]   st(s,t):");
-            for (j = 0; j < printN; j++) {
-                printf(" [%d](%.3f,%.3f)", j, st[j].x, st[j].y);
-            }
-            printf("\n");
-        }
-        if (o->mesh.face) {
-            printf("[MP6-WS-VERTS]   faceBufCount=%d\n", o->mesh.face->count);
-        }
-        fflush(stdout);
-        return;
-    }
-    printf("[MP6-WS-VERTS] %s/%s: object not found (objectNum=%d)\n", label, objName, hsf->objectNum);
-    fflush(stdout);
-}
-
-/* Per-object COMPOSED world/model-space bbox dump -- mp6_widescreen_debug_dump_model() above
- * only prints each object's own RAW `mesh.base.pos/rot/scale` (its
- * placement relative to its own immediate PARENT), which reads as (0,0,0)
- * for a mesh authored at local origin under a separate, non-mesh placement
- * joint/null (confirmed for real by this investigation: mdpartydll's props
- * model, DATA_mdparty+2, has its "kinoko"/"kinoko1..3"/"saku"/"sou" mesh
- * objects all report basePos=(0,0,0) despite visually standing at
- * different corners of the party board -- each is a child of its OWN
- * placement joint, not a direct child of hsf->root). This walks the
- * hierarchy exactly like mp6_ws_accum_bbox_r() above (same mtxRot +
- * PSMTXScale + PSMTXConcat + mtxTransCat, then parent-concat, starting from
- * an IDENTITY matrix at hsf->root) but, instead of accumulating one global
- * min/max, prints each individual HSF_OBJ_MESH leaf's own FULLY-COMPOSED
- * (root-to-leaf) world-space bbox -- transforming all 8 corners of its raw
- * local min/max (not just the two corner points) so a rotated placement
- * joint is handled correctly, matching the same rigor
- * mp6_ws_selective_apply() already uses for a rotated sub-object's own
- * min/max. Gated on MP6_WS_HSF_DIAG, zero cost otherwise -- a permanent,
- * reusable diagnostic (matching mp6_widescreen_debug_dump_model()/_verts()'s
- * own established precedent), even though any one investigation's own
- * temporary CALL SITE is removed again afterward. */
-static void mp6_ws_dump_world_bbox_r(HSF_OBJECT *object, Mtx parentMtx, const char *label)
-{
-    Mtx rotMtx, mtx;
-    HSF_TRANSFORM *t;
-    u32 i;
-
-    if (object == NULL || object->type == HSF_OBJ_CAMERA || object->type == HSF_OBJ_LIGHT) {
-        return;
-    }
-
-    t = &object->mesh.base;
-    mtxRot(rotMtx, t->rot.x, t->rot.y, t->rot.z);
-    PSMTXScale(mtx, t->scale.x, t->scale.y, t->scale.z);
-    PSMTXConcat(rotMtx, mtx, mtx);
-    mtxTransCat(mtx, t->pos.x, t->pos.y, t->pos.z);
-    PSMTXConcat(parentMtx, mtx, mtx); /* mtx: this object's own model-local accumulated transform */
-
-    if (object->type == HSF_OBJ_MESH && object->mesh.vertex != NULL) {
-        HuVecF *mn = &object->mesh.mesh.min;
-        HuVecF *mx = &object->mesh.mesh.max;
-        HuVecF corner, p, wmin, wmax;
-        int c;
-        for (c = 0; c < 8; c++) {
-            corner.x = (c & 1) ? mx->x : mn->x;
-            corner.y = (c & 2) ? mx->y : mn->y;
-            corner.z = (c & 4) ? mx->z : mn->z;
-            PSMTXMultVec(mtx, &corner, &p);
-            if (c == 0) {
-                wmin = wmax = p;
-            } else {
-                if (p.x < wmin.x) wmin.x = p.x;
-                if (p.y < wmin.y) wmin.y = p.y;
-                if (p.z < wmin.z) wmin.z = p.z;
-                if (p.x > wmax.x) wmax.x = p.x;
-                if (p.y > wmax.y) wmax.y = p.y;
-                if (p.z > wmax.z) wmax.z = p.z;
-            }
-        }
-        printf("[MP6-WS-WBBOX] %s: obj name=%s worldMin=(%.2f,%.2f,%.2f) worldMax=(%.2f,%.2f,%.2f)\n",
-               label, object->name ? object->name : "(null)",
-               wmin.x, wmin.y, wmin.z, wmax.x, wmax.y, wmax.z);
-        fflush(stdout);
-    }
-    if (object->type != HSF_OBJ_REPLICA) {
-        for (i = 0; i < object->mesh.childNum; i++) {
-            mp6_ws_dump_world_bbox_r(object->mesh.child[i], mtx, label);
-        }
-    }
-}
-
-void mp6_widescreen_debug_dump_world_bbox(HU3D_MODELID modelId, const char *label)
-{
-    HSF_DATA *hsf;
-    Mtx identity;
-
-    if (!getenv("MP6_WS_HSF_DIAG")) {
-        return;
-    }
-    if (modelId < 0) {
-        printf("[MP6-WS-WBBOX] %s: modelId=%d (invalid)\n", label, modelId);
-        fflush(stdout);
-        return;
-    }
-    hsf = Hu3DData[modelId].hsf;
-    if (hsf == NULL) {
-        printf("[MP6-WS-WBBOX] %s: modelId=%d hsf=NULL\n", label, modelId);
-        fflush(stdout);
-        return;
-    }
-    PSMTXIdentity(identity);
-    mp6_ws_dump_world_bbox_r(hsf->root, identity, label);
-}
-
-/* =======================================================================
- * Savestate rehydrate
- * =======================================================================
- * Every registry in this file is HALF game state and HALF host state, which
- * is exactly why this TU is deliberately NOT carved out of the savestate:
- *   - GAME half (`ptr`, `liveMin`/`liveMax`, `hsf`, `modelId`, the cached
- *     native bbox/center scalars): arena addresses and model ids describing
- *     extrusions ALREADY APPLIED to restored arena geometry. These must be
- *     restored, or the arena comes back permanently extruded with an empty
- *     registry and nothing left to re-derive it from.
- *   - HOST half (`native`): a C-runtime-heap snapshot of the pristine
- *     pre-extrude vertices. Not captured, not at a reproducible address.
- *
- * The registries' own liveness guards cannot detect the problem, which is
- * what makes this dangerous rather than merely broken: they test
- * `entry.ptr == ptr && Hu3DData[id].hsf == entry.hsf`, and all three of
- * those ARE restored and DO match. So the registrar takes its "already
- * tracked" path, never re-snapshots, and the per-frame apply reads through
- * a foreign heap pointer -- plus free() would later be handed a pointer this
- * process's allocator never issued, and the repeat registry's reuse branch
- * would memcpy through it.
- *
- * Nulling `native` fixes all three at once by making the EXISTING
- * re-snapshot path do the work: free(NULL) is a no-op, the reuse branch
- * sees NULL and takes the fresh-malloc else-branch, and each *_apply() now
- * early-outs until the registrar has re-taken the snapshot from restored
- * arena data. No new mechanism, no change to the extrusion math.
- *
- * NOTE this is unobservable in the headless build (mp6_widescreen_enabled()
- * hard-returns 0 there), so it is windowed-only to test -- and the enabled
- * flag itself lives in a carved-out TU, meaning a restore correctly reflects
- * the RESTORING process's widescreen setting, not the captured one. */
-/* C4 (review) REPLACED the original null-and-let-the-registrar-resnapshot
- * rehydrate, which was wrong twice over:
- *  1. The registrars only re-snapshot when find() fails or the hsf pointer
- *     differs -- and after a restore, ptr/hsf/modelId are all restored arena
- *     values that still MATCH, so the snapshot was never re-taken mid-scene
- *     and every vertex registry early-outed until full scene re-entry
- *     (live-resize extrusion silently dead, geometry frozen at captured k).
- *  2. Even forcing a re-snapshot would be wrong: the restored arena holds
- *     EXTRUDED vertices (that is what capture captured), so re-snapshotting
- *     records extruded-as-native and every later apply extrudes on top --
- *     double extrusion. The pristine data exists only in the capturing
- *     process's native buffers.
- * So the native buffers are game state and must travel IN the state file.
- * These four functions are that: serialize every live native snapshot at
- * capture, free this process's own snapshots before the image restore
- * overwrites the pointers (S5 -- otherwise they leak on every load), and
- * rebuild each entry's native from the blob afterwards.
- *
- * Blob layout, all little-endian u32 (same-binary contract as the rest of
- * the format): [entryCount] then per entry [registryId][slotIndex]
- * [floatCount][floatCount * f32]. Registry ids: 0=repeat 1=selective
- * 2=border 3=split. */
+/* ---- Savestates ----
+ * Each registry entry is half game state (arena pointers, model ids, cached
+ * native bbox and centre: restored with the image) and half host state (the
+ * malloc'd native vertex snapshot). This TU is therefore not carved out. */
+/* The native snapshots travel in the state file: the restored arena holds
+ * already-widened vertices, so re-snapshotting would widen twice. Capture
+ * serializes every snapshot, the pre-restore step frees this process's own,
+ * and they are rebuilt from the blob after the image restore.
+ * Blob (little-endian u32): [entryCount], then per entry [registryId]
+ * [slotIndex][floatCount][floatCount * f32]. Registry ids: 0 repeat,
+ * 1 selective, 2 border, 3 split. */
 
 static uint32_t mp6_ws_entry_float_count(int registry, int slot)
 {
@@ -7816,7 +8143,6 @@ int mp6_widescreen_savestate_validate_natives(const void *blob, size_t blobSize)
 void mp6_widescreen_savestate_apply_natives(const void *blob, size_t blobSize)
 {
     const unsigned char *p;
-    const unsigned char *end;
     uint32_t n, k;
 
     /* The image restore just installed the CAPTURING process's native
@@ -7840,25 +8166,16 @@ void mp6_widescreen_savestate_apply_natives(const void *blob, size_t blobSize)
         fprintf(stderr, "[SAVESTATE] malformed widescreen snapshot blob -- all entries left disabled\n");
         return;
     }
-    p = (const unsigned char *)blob;
-    end = p + blobSize;
+    p = (const unsigned char *)blob; /* validated above: every read below is in bounds */
     memcpy(&n, p, sizeof(n));
     p += sizeof(n);
     for (k = 0; k < n; k++) {
         uint32_t hdr3[3];
         uint32_t fc, expect;
         float *fresh;
-        if ((size_t)(end - p) < sizeof(hdr3)) {
-            fprintf(stderr, "[SAVESTATE] widescreen blob truncated at entry %u -- remaining entries skipped\n", k);
-            return;
-        }
         memcpy(hdr3, p, sizeof(hdr3));
         p += sizeof(hdr3);
         fc = hdr3[2];
-        if ((size_t)(end - p) < (size_t)fc * sizeof(float)) {
-            fprintf(stderr, "[SAVESTATE] widescreen blob truncated in entry %u -- skipped\n", k);
-            return;
-        }
         if (hdr3[0] >= 4 || (int)hdr3[1] >= mp6_ws_registry_num((int)hdr3[0])) {
             p += (size_t)fc * sizeof(float);
             continue; /* registry slot the restored image does not have -- skip */
@@ -7883,4 +8200,42 @@ void mp6_widescreen_savestate_apply_natives(const void *blob, size_t blobSize)
         p += (size_t)fc * sizeof(float);
         mp6_ws_entry_set_native((int)hdr3[0], (int)hdr3[1], fresh);
     }
+}
+
+/* Query the data uploaded by the native renderer. In-place edits and
+ * animated geometry require live arrays. For a static rim, compare the
+ * scale actually applied to its vertices, even during a window resize. */
+float mp6_widescreen_array_scale(const HSF_DATA *hsf, const HSF_OBJECT *object)
+{
+    s16 i;
+    float scale = 0;
+    if (hsf == NULL) return 0;
+#define MP6_WS_EDITED_IN(arr, num)                                                   \
+    for (i = 0; i < (num); i++) {                                                    \
+        if ((arr)[i].hsf == hsf && mp6_ws_model_live((arr)[i].modelId, (arr)[i].hsf)) \
+            return -1;                                                                \
+    }
+    MP6_WS_EDITED_IN(g_mp6WsModels, g_mp6WsModelNum)
+    MP6_WS_EDITED_IN(g_mp6WsRepeat, g_mp6WsRepeatNum)
+    MP6_WS_EDITED_IN(g_mp6WsSelective, g_mp6WsSelectiveNum)
+    MP6_WS_EDITED_IN(g_mp6WsReposition, g_mp6WsRepositionNum)
+    MP6_WS_EDITED_IN(g_mp6WsBorder, g_mp6WsBorderNum)
+    MP6_WS_EDITED_IN(g_mp6WsSplit, g_mp6WsSplitNum)
+    for (i = 0; i < g_mp6WsExtendNum; ++i) {
+        const MP6WSExtendEntry *e = &g_mp6WsExtend[i];
+        if (e->hsf != hsf || !mp6_ws_model_live(e->modelId, hsf)) continue;
+        if (!mp6_ws_fixed_rim(e) || !e->rimApplied) return -1;
+        /* Growth gives the rim private arrays. Unrelated meshes in the
+         * same model have no resize dependency. */
+        if (object == e->obj || (object->mesh.vertex && object->mesh.vertex->data == e->vtx) ||
+            (e->st && object->mesh.st && object->mesh.st->data == e->st))
+            scale = e->lastRimScale;
+    }
+    MP6_WS_EDITED_IN(g_mp6WsOuterX, g_mp6WsOuterXNum)
+    MP6_WS_EDITED_IN(g_mp6WsMirrored, MP6_WS_MIRROR_MESH_MAX)
+#undef MP6_WS_EDITED_IN
+    for (i = 0; i < g_mp6WsFloorDupNum; i++) {
+        if (g_mp6WsFloorDup[i].dupHsf == hsf && mp6_ws_model_live(g_mp6WsFloorDup[i].dupModelId, hsf)) return -1;
+    }
+    return scale;
 }

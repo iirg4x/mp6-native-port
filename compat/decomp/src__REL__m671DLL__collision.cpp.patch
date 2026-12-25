@@ -1,0 +1,8 @@
+--- a/src/REL/m671DLL/collision.cpp
++++ b/src/REL/m671DLL/collision.cpp
+@@ -19 +19 @@
+-std::vector<CollisionObject *> lbl_1_bss_C;
++MP6_REL_OBJECT(RelVector<CollisionObject *>, lbl_1_bss_C);
+@@ -159 +159 @@
+-    std::vector<GameObject *> list;
++    RelVector<GameObject *> list;

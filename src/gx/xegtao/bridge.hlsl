@@ -18,12 +18,7 @@
 // The initial baseline is FP32 and spatial-only.  This avoids a hidden
 // precision change while comparing the upstream implementation on WebGPU.
 #define XE_GTAO_USE_HALF_FLOAT_PRECISION 0
-// The R16 storage build defines MP6_XEGTAO_R16_STORAGE on the compiler
-// command line.  Leaving XE_GTAO_FP32_DEPTHS undefined in that build selects
-// XeGTAO's upstream FP16-depth bias while all arithmetic remains FP32.
-#if !defined(MP6_XEGTAO_R16_STORAGE)
 #define XE_GTAO_FP32_DEPTHS 1
-#endif
 #define XE_GTAO_USE_DEFAULT_CONSTANTS 1
 #define XE_GTAO_DEFAULT_THIN_OBJECT_HEURISTIC 0
 
@@ -84,6 +79,15 @@ float2 xegtao_spatiotemporal_noise(uint2 pixCoord, uint temporalIndex)
                                     0.5698402909980532659114));
 }
 
+// Normal, main and denoise dispatches may start partway into an AO
+// image. Padding0 carries two 12-bit group offsets as an exact integer.
+// Keep absolute pixel coordinates for the depth gathers and Hilbert noise.
+uint2 xegtao_dispatch_origin()
+{
+    const uint packed = uint(g_GTAOConsts.Padding0);
+    return uint2(packed & 4095u, packed >> 12u) * uint2(16u, 8u);
+}
+
 [numthreads(8, 8, 1)]
 void CSPrefilterDepths16x16(uint2 dispatchThreadID : SV_DispatchThreadID,
                             uint2 groupThreadID : SV_GroupThreadID)
@@ -101,6 +105,7 @@ void CSPrefilterDepths16x16(uint2 dispatchThreadID : SV_DispatchThreadID,
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSGTAOLow(uint2 pixCoord : SV_DispatchThreadID)
 {
+    pixCoord += xegtao_dispatch_origin();
     XeGTAO_MainPass(pixCoord, 1, 2,
                     xegtao_spatiotemporal_noise(pixCoord, g_GTAOConsts.NoiseIndex),
                     xegtao_load_normal(int2(pixCoord)), g_GTAOConsts,
@@ -111,6 +116,7 @@ void CSGTAOLow(uint2 pixCoord : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSGTAOMedium(uint2 pixCoord : SV_DispatchThreadID)
 {
+    pixCoord += xegtao_dispatch_origin();
     XeGTAO_MainPass(pixCoord, 2, 2,
                     xegtao_spatiotemporal_noise(pixCoord, g_GTAOConsts.NoiseIndex),
                     xegtao_load_normal(int2(pixCoord)), g_GTAOConsts,
@@ -121,6 +127,7 @@ void CSGTAOMedium(uint2 pixCoord : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSGTAOHigh(uint2 pixCoord : SV_DispatchThreadID)
 {
+    pixCoord += xegtao_dispatch_origin();
     XeGTAO_MainPass(pixCoord, 3, 3,
                     xegtao_spatiotemporal_noise(pixCoord, g_GTAOConsts.NoiseIndex),
                     xegtao_load_normal(int2(pixCoord)), g_GTAOConsts,
@@ -133,6 +140,7 @@ void CSGTAOHigh(uint2 pixCoord : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSGTAOUltra(uint2 pixCoord : SV_DispatchThreadID)
 {
+    pixCoord += xegtao_dispatch_origin();
     XeGTAO_MainPass(pixCoord, 9, 3,
                     xegtao_spatiotemporal_noise(pixCoord, g_GTAOConsts.NoiseIndex),
                     xegtao_load_normal(int2(pixCoord)), g_GTAOConsts,
@@ -143,7 +151,7 @@ void CSGTAOUltra(uint2 pixCoord : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSDenoisePass(uint2 dispatchThreadID : SV_DispatchThreadID)
 {
-    const uint2 pixCoordBase = dispatchThreadID * uint2(2, 1);
+    const uint2 pixCoordBase = dispatchThreadID * uint2(2, 1) + xegtao_dispatch_origin();
     XeGTAO_Denoise(pixCoordBase, g_GTAOConsts, g_srcWorkingAOTerm,
                    g_srcWorkingEdges, g_samplerPointClamp,
                    g_outFinalAOTerm, false);
@@ -152,7 +160,7 @@ void CSDenoisePass(uint2 dispatchThreadID : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSDenoiseLastPass(uint2 dispatchThreadID : SV_DispatchThreadID)
 {
-    const uint2 pixCoordBase = dispatchThreadID * uint2(2, 1);
+    const uint2 pixCoordBase = dispatchThreadID * uint2(2, 1) + xegtao_dispatch_origin();
     XeGTAO_Denoise(pixCoordBase, g_GTAOConsts, g_srcWorkingAOTerm,
                    g_srcWorkingEdges, g_samplerPointClamp,
                    g_outFinalAOTerm, true);
@@ -161,6 +169,7 @@ void CSDenoiseLastPass(uint2 dispatchThreadID : SV_DispatchThreadID)
 [numthreads(XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1)]
 void CSGenerateNormals(uint2 pixCoord : SV_DispatchThreadID)
 {
+    pixCoord += xegtao_dispatch_origin();
     const float3 viewspaceNormal = XeGTAO_ComputeViewspaceNormal(
         pixCoord, g_GTAOConsts, g_srcRawDepthNormals, g_samplerPointClamp);
     g_outNormalmap[pixCoord] = XeGTAO_FLOAT3_to_R11G11B10_UNORM(

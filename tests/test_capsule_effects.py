@@ -15,7 +15,7 @@ class CapsuleEffects(unittest.TestCase):
         relative = 'src/board/capevent.c'
         original = (Path(build.DECOMP) / relative).read_text(encoding='utf-8')
         source = apply_patches.apply_unified_diff(
-            original, (ROOT / 'compat/decomp' / (relative + '.patch')).read_text())
+            original, (ROOT / 'compat/decomp' / (relative.replace('/', '__') + '.patch')).read_text())
         # Extract source, not a hand-maintained copy of the faulty layout or
         # algorithm. No game assets, renderer, or upstream writes are needed.
         declarations = [re.search(

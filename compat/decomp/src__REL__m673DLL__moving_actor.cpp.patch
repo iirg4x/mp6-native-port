@@ -1,0 +1,46 @@
+--- a/src/REL/m673DLL/moving_actor.cpp
++++ b/src/REL/m673DLL/moving_actor.cpp
+@@ -46 +46 @@
+-const unsigned long lbl_1_rodata_408[7] = {
++const u32 lbl_1_rodata_408[7] = {
+@@ -79 +79 @@
+-    std::vector<Vec> availablePoints;
++    RelVector<Vec> availablePoints;
+@@ -86 +86 @@
+-        unsigned long index = (s32)RandomUnsigned() % remaining;
++        s32 index = RandomInteger(remaining);
+@@ -89 +89 @@
+-        availablePoints.erase(&availablePoints.at(index));
++        availablePoints.erase(availablePoints.begin() + index);
+@@ -98 +98 @@
+-        std::bind1st(std::mem_fun(&MovingActor::fn_1_AE54), this), 0);
++        [this](const EventPacket &event) { fn_1_AE54(event); }, 0);
+@@ -100 +100 @@
+-        std::bind1st(std::mem_fun(&MovingActor::fn_1_AF1C), this), 1);
++        [this](const EventPacket &event) { fn_1_AF1C(event); }, 1);
+@@ -102 +102 @@
+-        std::bind1st(std::mem_fun(&MovingActor::fn_1_AF5C), this), 2);
++        [this](const EventPacket &event) { fn_1_AF5C(event); }, 2);
+@@ -104 +104 @@
+-        std::bind1st(std::mem_fun(&MovingActor::fn_1_AFD8), this), 4);
++        [this](const EventPacket &event) { fn_1_AFD8(event); }, 4);
+@@ -106 +106 @@
+-        std::bind1st(std::mem_fun(&MovingActor::fn_1_B05C), this), 5);
++        [this](const EventPacket &event) { fn_1_B05C(event); }, 5);
+@@ -155,2 +154,0 @@
+-    // The constructor leaves the offset untouched. This read also runs before the first
+-    // burst explicitly assigns its components.
+@@ -184,2 +182,2 @@
+-    static s32 fallDelayFrames = (s32)secondsToFrames(0.5);
+-    static s32 modelRiseDelayFrames = (s32)secondsToFrames(0.5);
++    const s32 fallDelayFrames = (s32)secondsToFrames(0.5);
++    const s32 modelRiseDelayFrames = (s32)secondsToFrames(0.5);
+@@ -319,4 +317,4 @@
+-    static s32 burstFrame = (s32)secondsToFrames(0.9f);
+-    static s32 fadeStartFrame = (s32)secondsToFrames(1.0f);
+-    static s32 fadeOutFrame = (s32)secondsToFrames(2.0f);
+-    static s32 finishMotionFrame = (s32)secondsToFrames(4.5f);
++    const s32 burstFrame = (s32)secondsToFrames(0.9f);
++    const s32 fadeStartFrame = (s32)secondsToFrames(1.0f);
++    const s32 fadeOutFrame = (s32)secondsToFrames(2.0f);
++    const s32 finishMotionFrame = (s32)secondsToFrames(4.5f);

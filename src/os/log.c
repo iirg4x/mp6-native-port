@@ -12,9 +12,3 @@ void mp6_shim_log(const char *family, const char *name)
     fprintf(stdout, "[SDK] %s.%s(...)\n", family, name);
     fflush(stdout);
 }
-
-void mp6_boot_log(const char *msg)
-{
-    fprintf(stdout, "[BOOT] %s\n", msg);
-    fflush(stdout);
-}

@@ -1,0 +1,7 @@
+--- a/include/REL/m611DLL/player_state.h
++++ b/include/REL/m611DLL/player_state.h
+@@ -11,0 +12 @@
++    MP6_REL_ALLOCATORS
+@@ -84 +85 @@
+-    std::vector<s16> m_mot_id;
++    RelVector<s16> m_mot_id;

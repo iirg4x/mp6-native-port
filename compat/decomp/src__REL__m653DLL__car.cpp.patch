@@ -1,0 +1,8 @@
+--- a/src/REL/m653DLL/car.cpp
++++ b/src/REL/m653DLL/car.cpp
+@@ -77 +77 @@
+-         PlayerInfo *setting, ExhaustSmoke *smoke)
++         CarPlayerInfo *setting, ExhaustSmoke *smoke)
+@@ -311 +311 @@
+-        void call(EventMessage *event) { op(value, event); }
++        void call(EventMessage *event) { this->op(this->value, event); }

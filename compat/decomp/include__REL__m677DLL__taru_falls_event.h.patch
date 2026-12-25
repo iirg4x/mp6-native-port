@@ -1,0 +1,5 @@
+--- a/include/REL/m677DLL/taru_falls_event.h
++++ b/include/REL/m677DLL/taru_falls_event.h
+@@ -31 +31 @@
+-    std::vector<int> soundFrames;
++    RelVector<int> soundFrames;

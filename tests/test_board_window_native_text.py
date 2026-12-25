@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def patched_source(decomp, relative):
     """Apply one real compatibility patch without replacing the source fixture."""
     original = (decomp / relative).read_text(encoding="utf-8")
-    patch = ROOT / "compat" / "decomp" / (relative + ".patch")
+    patch = ROOT / "compat" / "decomp" / (relative.replace('/', '__') + ".patch")
     return apply_patches.apply_unified_diff(
         original, patch.read_text(encoding="utf-8"), relative
     )
@@ -36,9 +36,9 @@ def setter_probe(board_source):
 #include <stdint.h>
 #include <string.h>
 
-/* Load the patched board record before mp6_board_window.h includes it again. */
+/* Load the patched board record before mp6_board.h includes it again. */
 #include "game/board/window.h"
-#include "mp6_board_window.h"
+#include "mp6_board.h"
 #include "mp6_window.h"
 
 #if UINTPTR_MAX <= UINT32_MAX
@@ -224,7 +224,9 @@ class BoardWindowNativeTextTests(unittest.TestCase):
         measure_loop = function_body(game, "GetMesMaxSizeSub2")
         get_size = function_body(game, "GetMesMaxSizeSub")
         self.assertRegex(get_size, r"GetMesMaxSizeSub\s*\(\s*uintptr_t\s+messNum")
-        self.assertIn("GetMesMaxSizeSub((uintptr_t)text)", measure)
+        self.assertIn("mp6_window_measure_bytes(text)", measure)
+        self.assertNotIn("GetMesMaxSizeSub(", measure)
+        self.assertNotIn("HuWinMesPtrGet", function_body(game, "mp6_window_measure_bytes"))
         self.assertIn("mp6_window_measure_insert_text", measure_loop)
 
     def test_native_board_text_setters_preserve_pointer_and_bounds(self):

@@ -1,0 +1,5 @@
+--- a/src/REL/m677DLL/coins_get_event.cpp
++++ b/src/REL/m677DLL/coins_get_event.cpp
+@@ -117 +117 @@
+-    if (::updateCountdown(countdown)) {
++    if (advanceFrameCountdown(countdown)) {

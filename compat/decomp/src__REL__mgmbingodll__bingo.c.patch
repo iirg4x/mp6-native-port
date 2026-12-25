@@ -1,0 +1,18 @@
+--- a/src/REL/mgmbingodll/bingo.c
++++ b/src/REL/mgmbingodll/bingo.c
+@@ -1,0 +2,2 @@
++extern void fn_1_C168(void);
++extern void fn_1_EE74(void);
+@@ -57 +59 @@
+-        memset(MgModeScore, 0, 8);
++        memset(MgModeScore, 0, sizeof(MgModeScore));
+@@ -59,2 +61,2 @@
+-        /* Fill the entire shared work buffer with 255. */
+-        memset(MgModeWork, 255, 256);
++        /* Fill the entire shared work buffer. */
++        memset(MgModeWork, 255, sizeof(MgModeWork));
+@@ -66,2 +68,2 @@
+-        memset(MgModeWorkInt, 0, 64);
+-        memset(MgModeWorkFloat, 0, 64);
++        memset(MgModeWorkInt, 0, sizeof(MgModeWorkInt));
++        memset(MgModeWorkFloat, 0, sizeof(MgModeWorkFloat));

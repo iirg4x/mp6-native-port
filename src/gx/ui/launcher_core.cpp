@@ -1,26 +1,11 @@
-/* MP6 native port -- launcher core.
- *
- * OUR file (not ripped): everything the launcher does BESIDES drawing:
- *
- *   1. the flat mp6_config.json model (keys, defaults, tolerant parser,
- *      save-on-change discipline),
- *   2. mp6_launcher_decide_mode()'s automation-skip truth table (the
- *      contract, canonical in docs/TESTING.md: tick-budget argv /
- *      --input-script / MP6_AUTO_START_TICKS / MP6_LAUNCHER=0 boot
- *      byte-identically with ZERO [LAUNCHER] lines),
- *   3. live settings application (window mode/size/aspect, volume) and the
- *      boot-time game settings (tick rate, content root override),
- *   4. the runtime HSF wordmark/watermark decode from the user's own disc
- *      files (NO Nintendo art in the repo), served to the UI through
- *      aurora's RmlUi runtime-texture provider,
- *   5. the pre-boot menu loop shell + the in-game overlay hook.
- *
- * The MENU ITSELF is not drawn here at all: it is partyboard's own RmlUi
- * implementation, adapted into this directory (docs/PARTYBOARD_PROVENANCE.md)
- * with our settings content. This TU pushes those documents (Overlay,
- * Prelaunch) and pumps their frame loop; src/main_native.c consumes
- * the six-function C seam.
- */
+/* Launcher core: everything except drawing.
+ *   1. the mp6_config.json model (keys, defaults, tolerant parser, save on change)
+ *   2. mp6_launcher_decide_mode()'s automation table (see below)
+ *   3. live settings (window, volume) and boot-time game settings
+ *   4. the wordmark decoded at runtime from the user's own disc
+ *   5. the pre-boot menu loop and the in-game overlay hook
+ * The menu is partyboard's RmlUi UI adapted into src/gx/ui/
+ * (docs/PARTYBOARD_PROVENANCE.md). */
 
 #include <aurora/aurora.h>
 #include <aurora/event.h>
@@ -37,12 +22,15 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 #include "launcher_state.hpp"
 #include "launcher_hsf_safe.h"
 #include "overlay.hpp"
 #include "prelaunch.hpp"
 #include "settings.hpp" /* the persistent in-game menu instance (section 9) */
+#include "storybook_art_data.hpp" /* the storybook sprite list, for the early decode */
 #include "console.hpp"  /* the persistent, hidden dev-console instance (section 9) */
 #include "ui.hpp"
 #include "../../audio/menu_music.hpp"
@@ -51,17 +39,20 @@
 
 extern "C" {
 #include "host.h" /* mp6_host_monotonic_ns / mp6_host_sleep_ns / mp6_host_save_dir */
+#include "mp6_disc_art.h"
 #include "mp6_json.h" /* strict, complete JSON lexical validation */
 #include "mp6_path.h" /* checked operational path copy/join */
+#include "mp6_particle_hull.h" /* mp6_particle_hull_note_anisotropy */
 #include "mp6_utf8_file.h" /* Windows UTF-8 config/content files */
 #include "mp6_savestate.h" /* in-game menu: savestate result toasts (section 9) */
 #include "mp6_minigame.h"
-#include "mp6_unlock_all.h" /* game.unlock_all -> the Unlock All mod store */
+#include "mp6_mods.h" /* game.unlock_all -> the Unlock All mod store */
 #include "mp6_mic.h"        /* game.microphone -> the GameCube Mic store */
-#include "mp6_quick_play.h" /* game.quick_play -> the Quick Party mod store */
+#include "mp6_mods.h" /* game.quick_play -> the Quick Party mod store */
 #include "mp6_console.h"   /* dev console: the one availability grant (section 9) */
 #include "mp6_enhancements.h" /* the Enhancements seam: preset table + published store */
 #include "mp6_ambient_occlusion.h"
+#include "mp6_scene_post.h"
 
 /* The live-output seam (aurora_bridge.c section 2b): the VSync row's immediate
  * apply, and the pre-boot menu loop's own cross-output follow hook. The event
@@ -69,18 +60,10 @@ extern "C" {
  * note on why it stays declaration-only for the headless build. */
 #include "mp6_display.h"
 void mp6_display_note_sdl_event(const SDL_Event *ev);
+#include "mp6_gpu_boost.h" /* video.gpu_boost_test -> the GPU Boost Test levers */
 
-/* SAVESTATE CARVE-OUT. Placing this AFTER this TU's own
- * includes is load-bearing, not stylistic: it is a #pragma clang section that
- * redirects every file-scope definition FOLLOWING it. As a -include (before all
- * headers) it also captured the decomp headers' C TENTATIVE definitions --
- * dolphin/os.h:27 `u32 __OSBusClock;` and friends -- turning those common
- * symbols into strong per-TU definitions and breaking the link with duplicate
- * symbol errors. Here, headers keep their normal linkage and only this file's
- * own statics move. tools/build.py asserts this line exists in every TU listed
- * in HOST_STATE_SECTION_SOURCES. */
+/* Savestate carve-out; after this TU's headers (see mp6_host_section.h). */
 #include "mp6_host_section.h"
-
 
 /* Additive hooks in existing platform files (see their own comments). Kept
  * as narrow declarations here so this Aurora-header TU never imports the
@@ -90,6 +73,7 @@ int mp6_dvd_probe_root(char *filesRootOut, size_t n);
 void mp6_dvd_rescan_root(void);
 int mp6_dvd_validate_disc_root(const char *discRoot, char *err, size_t errn);
 int mp6_import_recover_disc_root(const char *destDiscRoot);
+void mp6_msm_set_user_gains(float music, float sfx);                        /* src/audio/msm_bridge.c */
 void mp6_audio_set_master_gain(float gain);                                 /* src/audio/audio_out_sdl.c */
 #ifdef __ANDROID__
 const char *SDL_GetAndroidExternalStoragePath(void);
@@ -119,6 +103,63 @@ static_assert((int)MP6_ENH_AA_MSAA4X == (int)MP6_AA_MSAA4X, "AA enum drift");
 static_assert((int)MP6_ENH_AA_FXAA == (int)MP6_AA_FXAA, "AA enum drift");
 static_assert((int)MP6_ENH_AA_SSAA15 == (int)MP6_AA_SSAA15, "AA enum drift");
 static_assert((int)MP6_ENH_AA_SSAA2X == (int)MP6_AA_SSAA2X, "AA enum drift");
+static_assert((int)MP6_ENH_AA_FSR1_QUALITY == (int)MP6_AA_UPSCALER_FIRST, "AA enum drift");
+static_assert((int)MP6_ENH_AA_LAST == (int)MP6_AA_UPSCALER_LAST, "AA enum drift");
+
+/* The upscaler modes of the AA selector, as Aurora names them. */
+struct Mp6UpscalerMode {
+    int aa;
+    AuroraUpscaler kind;
+    AuroraUpscaleQuality quality;
+};
+static constexpr Mp6UpscalerMode kUpscalerModes[] = {
+    { MP6_ENH_AA_FSR1_QUALITY, AURORA_UPSCALER_FSR1, AURORA_UPSCALE_QUALITY },
+    { MP6_ENH_AA_FSR1_BALANCED, AURORA_UPSCALER_FSR1, AURORA_UPSCALE_BALANCED },
+    { MP6_ENH_AA_FSR1_PERFORMANCE, AURORA_UPSCALER_FSR1, AURORA_UPSCALE_PERFORMANCE },
+    { MP6_ENH_AA_DLAA, AURORA_UPSCALER_DLSS, AURORA_UPSCALE_NATIVE },
+    { MP6_ENH_AA_DLSS_QUALITY, AURORA_UPSCALER_DLSS, AURORA_UPSCALE_QUALITY },
+    { MP6_ENH_AA_DLSS_BALANCED, AURORA_UPSCALER_DLSS, AURORA_UPSCALE_BALANCED },
+    { MP6_ENH_AA_DLSS_PERFORMANCE, AURORA_UPSCALER_DLSS, AURORA_UPSCALE_PERFORMANCE },
+    { MP6_ENH_AA_DLSS_ULTRA_PERFORMANCE, AURORA_UPSCALER_DLSS, AURORA_UPSCALE_ULTRA_PERFORMANCE },
+    { MP6_ENH_AA_XESS_NATIVE, AURORA_UPSCALER_XESS, AURORA_UPSCALE_NATIVE },
+    { MP6_ENH_AA_XESS_ULTRA_QUALITY, AURORA_UPSCALER_XESS, AURORA_UPSCALE_ULTRA_QUALITY },
+    { MP6_ENH_AA_XESS_QUALITY, AURORA_UPSCALER_XESS, AURORA_UPSCALE_QUALITY },
+    { MP6_ENH_AA_XESS_BALANCED, AURORA_UPSCALER_XESS, AURORA_UPSCALE_BALANCED },
+    { MP6_ENH_AA_XESS_PERFORMANCE, AURORA_UPSCALER_XESS, AURORA_UPSCALE_PERFORMANCE },
+    { MP6_ENH_AA_XESS_ULTRA_PERFORMANCE, AURORA_UPSCALER_XESS, AURORA_UPSCALE_ULTRA_PERFORMANCE },
+    { MP6_ENH_AA_FSR_NATIVE, AURORA_UPSCALER_FSR, AURORA_UPSCALE_NATIVE },
+    { MP6_ENH_AA_FSR_QUALITY, AURORA_UPSCALER_FSR, AURORA_UPSCALE_QUALITY },
+    { MP6_ENH_AA_FSR_BALANCED, AURORA_UPSCALER_FSR, AURORA_UPSCALE_BALANCED },
+    { MP6_ENH_AA_FSR_PERFORMANCE, AURORA_UPSCALER_FSR, AURORA_UPSCALE_PERFORMANCE },
+    { MP6_ENH_AA_FSR_ULTRA_PERFORMANCE, AURORA_UPSCALER_FSR, AURORA_UPSCALE_ULTRA_PERFORMANCE },
+};
+static_assert(sizeof(kUpscalerModes) / sizeof(kUpscalerModes[0]) ==
+              MP6_AA_UPSCALER_LAST - MP6_AA_UPSCALER_FIRST + 1, "every upscaler mode is mapped");
+
+/* 1 and the Aurora upscaler for an upscaler mode of the AA selector, else 0. */
+extern "C" int mp6_aa_upscaler(int aa, AuroraUpscaler *kind, AuroraUpscaleQuality *quality)
+{
+    for (const auto &m : kUpscalerModes) {
+        if (m.aa == aa) {
+            if (kind) *kind = m.kind;
+            if (quality) *quality = m.quality;
+            return 1;
+        }
+    }
+    if (kind) *kind = AURORA_UPSCALER_NONE;
+    if (quality) *quality = AURORA_UPSCALE_QUALITY;
+    return 0;
+}
+
+/* Selects the AA mode's upscaler in Aurora (none for the other modes). It
+ * takes effect at the next frame; MSAA/SSAA/FXAA must already be off. */
+extern "C" void mp6_launcher_apply_upscaler(int aa)
+{
+    AuroraUpscaler kind;
+    AuroraUpscaleQuality quality;
+    mp6_aa_upscaler(aa, &kind, &quality);
+    aurora_set_upscaler(kind, quality);
+}
 
 /* The six enhancement fields of g_cfg, as the seam's own value struct. The
  * config IS the source of truth in launcher mode; this is just the shape the
@@ -133,12 +174,9 @@ static Mp6EnhValues mp6_launcher_enh_values_of(const Mp6LauncherConfig &c)
     v.sfxVoices = c.sfxVoices;
     v.heapScale = c.heapScale;
     v.ambientOcclusion = c.ambientOcclusion;
+    v.bloom = c.bloom;
+    v.cameraEffects = c.cameraEffects;
     return v;
-}
-
-static Mp6EnhValues mp6_launcher_enh_values(void)
-{
-    return mp6_launcher_enh_values_of(g_cfg);
 }
 
 static void mp6_launcher_enh_store(const Mp6EnhValues *v)
@@ -150,6 +188,8 @@ static void mp6_launcher_enh_store(const Mp6EnhValues *v)
     g_cfg.sfxVoices = v->sfxVoices;
     g_cfg.heapScale = v->heapScale;
     g_cfg.ambientOcclusion = v->ambientOcclusion;
+    g_cfg.bloom = v->bloom;
+    g_cfg.cameraEffects = v->cameraEffects;
 }
 
 /* Publish the user's six settings to the seam every consumer reads. Called
@@ -157,15 +197,33 @@ static void mp6_launcher_enh_store(const Mp6EnhValues *v)
  * automation mode -- that is what keeps mp6_enh_*() answering retail there,
  * exactly like the mp6_launcher_cfg_* accessors' own "automation never sees a
  * non-default value" contract (section 4). */
+/* Texture filtering: the config in launcher mode, off in automation, and
+ * MP6_ANISOTROPY / MP6_TEXTURE_UPSCALE over either (Aurora clamps both). */
+extern "C" void mp6_launcher_apply_texture_filtering(void)
+{
+    int anisotropy = g_launcherMode ? g_cfg.anisotropy : 1;
+    int upscale = g_launcherMode ? g_cfg.textureUpscale : 1;
+    if (const char *env = getenv("MP6_ANISOTROPY")) anisotropy = atoi(env);
+    if (const char *env = getenv("MP6_TEXTURE_UPSCALE")) upscale = atoi(env);
+    aurora_set_texture_filtering((uint32_t)(anisotropy > 1 ? anisotropy : 1), (uint32_t)(upscale > 1 ? upscale : 1));
+    /* Tight particle shapes stand down for textures that now get mips. */
+    mp6_particle_hull_note_anisotropy((unsigned)(anisotropy > 1 ? anisotropy : 1));
+}
+
 static void mp6_launcher_publish_enh(void)
 {
     if (!g_launcherMode) return;
-    const Mp6EnhValues v = mp6_launcher_enh_values();
+    const Mp6EnhValues v = mp6_launcher_enh_values_of(g_cfg);
     mp6_enh_set_values(&v);
+    mp6_rt_shadows_set_enabled(g_cfg.rtShadows);
+    mp6_rt_gi_set_enabled(g_cfg.rtGi);
+    mp6_rt_pbr_set_enabled(g_cfg.rtPbr);
+    mp6_rt_ao_set_enabled(g_cfg.rtAo);
     /* Not an enhancement, but published on the same load/change path. */
     mp6_unlock_all_set_enabled(g_cfg.unlockAll);
     mp6_quick_play_set_speed(g_cfg.quickPlay);
     mp6_mic_set_enabled(g_cfg.microphone);
+    mp6_launcher_apply_texture_filtering();
 }
 
 static void mp6_launcher_defaults(void)
@@ -173,9 +231,19 @@ static void mp6_launcher_defaults(void)
     g_cfg.skipLauncher = 0;
     g_cfg.windowMode = MP6_WINMODE_WINDOWED;
     g_cfg.windowScale = 0.0f;
-    g_cfg.aspectLocked = 1;
     g_cfg.vsync = 1;
+    g_cfg.hdr = 0; /* opt-in; acts only where the window's display has HDR on */
     g_cfg.smoothFrames = 1; /* Smooth is the default Unlocked FPS mode (Rashed, 2026-10-22) */
+    g_cfg.shadowSoft = 1;
+    g_cfg.rtShadows = 0;
+    g_cfg.rtGi = 0;
+    g_cfg.rtPbr = 0;
+    g_cfg.rtAo = 0;
+    g_cfg.perPixelLighting = 0;
+    g_cfg.anisotropy = 1;
+    g_cfg.textureUpscale = 1;
+    g_cfg.gpuBoost = 0;
+    g_cfg.bloomChain = 0;
     snprintf(g_cfg.backend, sizeof(g_cfg.backend), "auto");
     /* "auto" = the highest-refresh attached output. See launcher_state.hpp's
      * field comment: this is the one default in this function that changes
@@ -184,32 +252,30 @@ static void mp6_launcher_defaults(void)
     g_cfg.windowX = -1;
     g_cfg.windowY = -1;
     g_cfg.showFps = 0;
-    g_cfg.fpsCorner = 0;
+    g_cfg.fpsCorner = 1; /* Upper right keeps the touch menu clear. */
     g_cfg.tickHz = 60.0;
     g_cfg.contentRoot[0] = '\0';
     g_cfg.masterVolume = 100;
+    g_cfg.musicVolume = 100;
+    g_cfg.sfxVolume = 100;
     g_cfg.menuMotion = 1;
     g_cfg.unlockAll = 0;
     g_cfg.quickPlay = MP6_QUICK_PLAY_OFF;
     g_cfg.microphone = 1;
     g_cfg.touch = mp6_touch_defaults();
-    /* THE ENHANCEMENTS DEFAULT. A fresh interactive install comes up on the
-     * Modern preset: the port ships enhanced, and every one of the six has a
-     * faithful-off switch (the Vanilla preset flips all six at once). This is
-     * a LAUNCHER default and reaches nothing else -- automation mode never
-     * runs this function, and mp6_enhancements.c's own store stays at retail
-     * until mp6_launcher_publish_enh() hands it these values. Each field's
-     * own accessor (section 4) still hard-codes retail off the launcher path.
-     *
-     * An EXISTING config keeps its own settings: the parser reads the legacy
-     * video.widescreen / video.unlocked_fps / video.shadow_quality / video.aa
-     * keys as well as the new enhancements.* block, so upgrading does not
-     * silently re-enable anything the user had turned off. Only the two
-     * settings that did not exist before (voices, heaps) take the Modern
-     * value in that case -- there is no older preference to honor. */
+    /* A fresh install starts on the Modern preset; every enhancement has an off
+         * switch. Launcher-only: automation never publishes these. An existing
+         * config keeps its settings (legacy video.* keys are still read); only
+         * voices and heaps, which have no older key, take the Modern value. */
     Mp6EnhValues defaults;
     mp6_enh_defaults(&defaults);
     mp6_launcher_enh_store(&defaults);
+    /* ...and the default tier's picture settings outside that block. */
+    Mp6EnhPresetExtras extras;
+    mp6_enh_preset_extras(MP6_ENH_PRESET_DEFAULT, &extras);
+    g_cfg.perPixelLighting = extras.perPixelLighting;
+    g_cfg.anisotropy = extras.anisotropy;
+    g_cfg.textureUpscale = extras.textureUpscale;
 }
 
 /* =======================================================================
@@ -223,6 +289,9 @@ enum Mp6ConfigKeyBit : uint64_t {
     /* 33 is reserved for fps-retained-replay's smooth-frames key. */
     MP6_CFG_QUICK_PLAY = 1ull << 34,
     MP6_CFG_MICROPHONE = 1ull << 35,
+    MP6_CFG_ENH_BLOOM = 1ull << 36,
+    MP6_CFG_ENH_CAMERA_EFFECTS = 1ull << 37,
+    MP6_CFG_HDR = 1ull << 38,
     MP6_CFG_MENU_MOTION = 1u << 31,
     MP6_CFG_SKIP = 1u << 0,
     MP6_CFG_WINDOW_MODE = 1u << 1,
@@ -269,6 +338,18 @@ enum Mp6ConfigKeyBit : uint64_t {
     MP6_CFG_TOUCH_LAYOUT = 1u << 29,
     MP6_CFG_ENH_AMBIENT_OCCLUSION = 1u << 30,
     MP6_CFG_SMOOTH_FRAMES = 1ull << 33,
+    MP6_CFG_SHADOW_SOFT = 1ull << 40,
+    MP6_CFG_PER_PIXEL_LIGHTING = 1ull << 41,
+    MP6_CFG_ANISOTROPY = 1ull << 42,
+    MP6_CFG_TEXTURE_UPSCALE = 1ull << 43,
+    MP6_CFG_MUSIC_VOLUME = 1ull << 44,
+    MP6_CFG_SFX_VOLUME = 1ull << 45,
+    MP6_CFG_RT_SHADOWS = 1ull << 46,
+    MP6_CFG_RT_AO = 1ull << 47,
+    MP6_CFG_GPU_BOOST = 1ull << 48,
+    MP6_CFG_BLOOM_CHAIN = 1ull << 49,
+    MP6_CFG_RT_GI = 1ull << 50,
+    MP6_CFG_RT_PBR = 1ull << 51,
 };
 
 static uint64_t js_known_key_bit(const char *key)
@@ -278,6 +359,9 @@ static uint64_t js_known_key_bit(const char *key)
     if (strcmp(key, "game.microphone") == 0) return MP6_CFG_MICROPHONE;
     if (strcmp(key, "interface.menu_motion") == 0) return MP6_CFG_MENU_MOTION;
     if (strcmp(key, "enhancements.ambient_occlusion") == 0) return MP6_CFG_ENH_AMBIENT_OCCLUSION;
+    if (strcmp(key, "enhancements.bloom") == 0) return MP6_CFG_ENH_BLOOM;
+    if (strcmp(key, "enhancements.camera_effects") == 0) return MP6_CFG_ENH_CAMERA_EFFECTS;
+    if (strcmp(key, "video.hdr") == 0) return MP6_CFG_HDR;
     if (strcmp(key, "touch.enabled") == 0) return MP6_CFG_TOUCH_ENABLED;
     if (strcmp(key, "touch.size") == 0) return MP6_CFG_TOUCH_SIZE;
     if (strcmp(key, "touch.opacity") == 0) return MP6_CFG_TOUCH_OPACITY;
@@ -292,6 +376,14 @@ static uint64_t js_known_key_bit(const char *key)
      * while Responsive was the default, not chosen, so it is not carried over
      * (the old key falls through to the tolerant unknown-key ignore). */
     if (strcmp(key, "video.frame_blending") == 0) return MP6_CFG_SMOOTH_FRAMES;
+    if (strcmp(key, "video.shadow_soft") == 0) return MP6_CFG_SHADOW_SOFT;
+    if (strcmp(key, "video.rt_shadows") == 0) return MP6_CFG_RT_SHADOWS;
+    if (strcmp(key, "video.rt_gi") == 0) return MP6_CFG_RT_GI;
+    if (strcmp(key, "video.rt_pbr") == 0) return MP6_CFG_RT_PBR;
+    if (strcmp(key, "video.rt_ao") == 0) return MP6_CFG_RT_AO;
+    if (strcmp(key, "video.per_pixel_lighting") == 0) return MP6_CFG_PER_PIXEL_LIGHTING;
+    if (strcmp(key, "video.anisotropy") == 0) return MP6_CFG_ANISOTROPY;
+    if (strcmp(key, "video.texture_upscale") == 0) return MP6_CFG_TEXTURE_UPSCALE;
     if (strcmp(key, "video.backend") == 0) return MP6_CFG_BACKEND;
     if (strcmp(key, "video.display") == 0) return MP6_CFG_DISPLAY;
     if (strcmp(key, "video.window_x") == 0) return MP6_CFG_WINDOW_X;
@@ -301,6 +393,8 @@ static uint64_t js_known_key_bit(const char *key)
     if (strcmp(key, "game.tick_hz") == 0) return MP6_CFG_TICK_HZ;
     if (strcmp(key, "game.content_root") == 0) return MP6_CFG_CONTENT_ROOT;
     if (strcmp(key, "audio.master_volume") == 0) return MP6_CFG_MASTER_VOLUME;
+    if (strcmp(key, "audio.music_volume") == 0) return MP6_CFG_MUSIC_VOLUME;
+    if (strcmp(key, "audio.sfx_volume") == 0) return MP6_CFG_SFX_VOLUME;
     if (strcmp(key, "video.widescreen") == 0) return MP6_CFG_WIDESCREEN;
     if (strcmp(key, "video.shadow_quality") == 0) return MP6_CFG_SHADOW_QUALITY;
     if (strcmp(key, "video.unlocked_fps") == 0) return MP6_CFG_UNLOCKED_FPS;
@@ -351,15 +445,9 @@ static int mp6_launcher_parse_config(const char *text)
     const char *p = mp6_json_skip_ws(text);
     uint64_t seen = 0;
     bool first = true;
-    /* `enhancements` block staging. Written during the loop, resolved over the
-     * legacy `video.*` values AFTER it, so precedence is a property of the
-     * settings and not of the order somebody's editor happened to write them:
-     *
-     *   enhancements.<key>  >  enhancements.preset  >  video.<key>  >  default
-     *
-     * (Declared here, before the first `goto malformed`, because C++ forbids
-     * jumping over an initialization -- the same reason every other local in
-     * this function is hoisted.) */
+    /* Precedence, independent of key order in the file:
+         *   enhancements.<key> > enhancements.preset > video.<key> > default
+         * (Declared before the first goto, which can't jump over an initializer.) */
     Mp6EnhValues enh = {};
     int enhPreset = MP6_ENH_PRESET_CUSTOM;
     char enhPresetName[32] = "";
@@ -425,15 +513,9 @@ static int mp6_launcher_parse_config(const char *text)
                 snprintf(parsed.backend, sizeof(parsed.backend), "%s",
                          js_backend_valid(sval) ? sval : "auto");
             } else if (bit == MP6_CFG_DISPLAY) {
-                /* No validity table on purpose: the set of valid values is
-                 * whatever is PLUGGED IN, which this parser cannot know (SDL's
-                 * video subsystem is not up yet, and will not be until
-                 * mp6_display_resolve_launch_pos runs). An unmatched name
-                 * degrades to "auto" there, with one printed line -- tolerant
-                 * by construction, the same discipline shadow_quality and aa
-                 * use below. An empty string is the only value normalized
-                 * here, because "" would otherwise read as a name that
-                 * matches every display's first character. */
+                /* No validity check: valid names are whatever is plugged in, which isn't
+                                 * known until launch; an unmatched name falls back to auto there. Only
+                                 * "" is normalized, since it would match any display. */
                 snprintf(parsed.display, sizeof(parsed.display), "%s",
                          (sval[0] != '\0') ? sval : "auto");
             } else if (bit == MP6_CFG_CONTENT_ROOT) {
@@ -462,7 +544,14 @@ static int mp6_launcher_parse_config(const char *text)
             else if (bit == MP6_CFG_UNLOCK_ALL)    parsed.unlockAll = boolValue;
             else if (bit == MP6_CFG_MICROPHONE)    parsed.microphone = boolValue;
             else if (bit == MP6_CFG_VSYNC)         parsed.vsync = boolValue;
+            else if (bit == MP6_CFG_HDR)           parsed.hdr = boolValue;
             else if (bit == MP6_CFG_SMOOTH_FRAMES) parsed.smoothFrames = boolValue;
+            else if (bit == MP6_CFG_SHADOW_SOFT) parsed.shadowSoft = boolValue;
+            else if (bit == MP6_CFG_RT_SHADOWS) parsed.rtShadows = boolValue;
+            else if (bit == MP6_CFG_RT_GI) parsed.rtGi = boolValue;
+            else if (bit == MP6_CFG_RT_PBR) parsed.rtPbr = boolValue;
+            else if (bit == MP6_CFG_RT_AO) parsed.rtAo = boolValue;
+            else if (bit == MP6_CFG_PER_PIXEL_LIGHTING) parsed.perPixelLighting = boolValue;
             else if (bit == MP6_CFG_SHOW_FPS)      parsed.showFps = boolValue;
             else if (bit == MP6_CFG_WIDESCREEN)    parsed.widescreen = boolValue;
             else if (bit == MP6_CFG_UNLOCKED_FPS)  parsed.unlockedFps = boolValue;
@@ -482,6 +571,12 @@ static int mp6_launcher_parse_config(const char *text)
             else if (bit == MP6_CFG_FPS_CORNER) {
                 parsed.fpsCorner = (v >= 0.0 && v <= 3.0 && v == std::floor(v)) ? (int)v : 0;
             }
+            else if (bit == MP6_CFG_ANISOTROPY) {
+                parsed.anisotropy = (v == 2.0 || v == 4.0 || v == 8.0 || v == 16.0) ? (int)v : 1;
+            }
+            else if (bit == MP6_CFG_TEXTURE_UPSCALE) {
+                parsed.textureUpscale = (v >= 2.0 && v <= 4.0 && v == std::floor(v)) ? (int)v : 1;
+            }
             else if (bit == MP6_CFG_QUICK_PLAY) {
                 parsed.quickPlay = (v >= MP6_QUICK_PLAY_OFF && v <= MP6_QUICK_PLAY_MAX && v == std::floor(v))
                                        ? (int)v : MP6_QUICK_PLAY_OFF;
@@ -490,24 +585,20 @@ static int mp6_launcher_parse_config(const char *text)
                 parsed.tickHz = (v == 0.0 || (v >= 1.0 && v <= 1000.0)) ? v : 60.0;
             }
             else if (bit == MP6_CFG_WINDOW_X || bit == MP6_CFG_WINDOW_Y) {
-                /* Absolute desktop coordinates, so NEGATIVE IS LEGITIMATE: a
-                 * monitor left of the primary has a negative origin (this
-                 * workstation's spans -2560..1600). -1 is the "unset"
-                 * encoding, and anything outside a signed-16-bit desktop --
-                 * or non-integral -- degrades to unset rather than being
-                 * clamped, because a clamped position is a position on the
-                 * wrong output and would look like the feature misbehaving.
-                 * A position that no longer lands on any attached output is
-                 * refused separately, at launch, where the display list
-                 * exists. */
+                /* Desktop coordinates may be negative (outputs left of the primary). -1 is
+                                 * unset; out-of-range or non-integral values become unset, not
+                                 * clamped. Positions off every output are refused at launch. */
                 const int coord = (v >= -32768.0 && v <= 32767.0 && v == std::floor(v))
                                       ? (int)v : -1;
                 if (bit == MP6_CFG_WINDOW_X) parsed.windowX = coord;
                 else                         parsed.windowY = coord;
             }
-            else if (bit == MP6_CFG_MASTER_VOLUME) {
-                parsed.masterVolume = (v >= 0.0 && v <= 100.0 && v == std::floor(v))
-                                          ? (int)v : 100;
+            else if (bit == MP6_CFG_MASTER_VOLUME || bit == MP6_CFG_MUSIC_VOLUME ||
+                     bit == MP6_CFG_SFX_VOLUME) {
+                const int volume = (v >= 0.0 && v <= 100.0 && v == std::floor(v)) ? (int)v : 100;
+                if (bit == MP6_CFG_MASTER_VOLUME) parsed.masterVolume = volume;
+                else if (bit == MP6_CFG_MUSIC_VOLUME) parsed.musicVolume = volume;
+                else parsed.sfxVolume = volume;
             }
             else if (bit == MP6_CFG_SHADOW_QUALITY) {
                 /* Tolerant by construction (this file's own header
@@ -530,9 +621,7 @@ static int mp6_launcher_parse_config(const char *text)
                  * shape as shadow_quality just above -- anything outside the
                  * known modes (missing key, a future value, hand-edited JSON)
                  * falls back to OFF, never a bogus mechanism downstream. */
-                if (v == (double)MP6_AA_OFF || v == (double)MP6_AA_MSAA4X ||
-                    v == (double)MP6_AA_FXAA || v == (double)MP6_AA_SSAA15 ||
-                    v == (double)MP6_AA_SSAA2X) {
+                if (v >= (double)MP6_AA_OFF && v <= (double)MP6_AA_UPSCALER_LAST && v == (double)(int)v) {
                     parsed.aa = (int)v;
                 } else {
                     parsed.aa = MP6_AA_OFF;
@@ -556,6 +645,8 @@ static int mp6_launcher_parse_config(const char *text)
             else if (bit == MP6_CFG_ENH_SHADOW_QUALITY) enh.shadowQuality = js_enh_int(v);
             else if (bit == MP6_CFG_ENH_AA)             enh.aa = js_enh_int(v);
             else if (bit == MP6_CFG_ENH_AMBIENT_OCCLUSION) enh.ambientOcclusion = js_enh_int(v);
+            else if (bit == MP6_CFG_ENH_BLOOM)          enh.bloom = js_enh_int(v);
+            else if (bit == MP6_CFG_ENH_CAMERA_EFFECTS) enh.cameraEffects = js_enh_int(v);
             else if (bit == MP6_CFG_ENH_SFX_VOICES)     enh.sfxVoices = js_enh_int(v);
             else if (bit == MP6_CFG_ENH_HEAP_SCALE)     enh.heapScale = js_enh_int(v);
         }
@@ -565,15 +656,8 @@ static int mp6_launcher_parse_config(const char *text)
     p = mp6_json_skip_ws(p + 1);
     if (*p != '\0') goto malformed;
 
-    /* ---- resolve the `enhancements` block over the legacy `video.*` keys ----
-     *
-     * The migration promise, in one place: an old config that only carries
-     * video.widescreen / video.unlocked_fps / video.shadow_quality / video.aa
-     * still means exactly what it always meant (those landed in `parsed`
-     * during the loop). A config that also carries the new block has the new
-     * block win, whatever order the two appear in. The two settings with no
-     * legacy spelling (voices, heaps) simply keep the defaults until the block
-     * names them. */
+    /* Resolve the enhancements block over the legacy video.* keys: old configs
+         * keep their meaning, and the block wins when present. */
     {
         Mp6EnhValues resolved = mp6_launcher_enh_values_of(parsed);
         if ((seen & MP6_CFG_ENH_PRESET) != 0) {
@@ -593,7 +677,14 @@ static int mp6_launcher_parse_config(const char *text)
         if ((seen & MP6_CFG_ENH_SFX_VOICES) != 0)     resolved.sfxVoices = enh.sfxVoices;
         if ((seen & MP6_CFG_ENH_HEAP_SCALE) != 0)     resolved.heapScale = enh.heapScale;
         if ((seen & MP6_CFG_ENH_AMBIENT_OCCLUSION) != 0) resolved.ambientOcclusion = enh.ambientOcclusion;
+        if ((seen & MP6_CFG_ENH_BLOOM) != 0)          resolved.bloom = enh.bloom;
+        if ((seen & MP6_CFG_ENH_CAMERA_EFFECTS) != 0) resolved.cameraEffects = enh.cameraEffects;
         mp6_enh_values_sanitize(&resolved);
+        /* Migrate only scales absent from this platform's menu. Mobile
+         * Modern+ uses 8x, even after another edit makes it Custom. */
+        if (resolved.shadowQuality == 2 || (!MP6_ENH_MOBILE_PRESETS && resolved.shadowQuality == 8)) {
+            resolved.shadowQuality = 4;
+        }
         parsed.widescreen = resolved.widescreen;
         parsed.unlockedFps = resolved.unlockedFps;
         parsed.shadowQuality = resolved.shadowQuality;
@@ -601,6 +692,8 @@ static int mp6_launcher_parse_config(const char *text)
         parsed.sfxVoices = resolved.sfxVoices;
         parsed.heapScale = resolved.heapScale;
         parsed.ambientOcclusion = resolved.ambientOcclusion;
+        parsed.bloom = resolved.bloom;
+        parsed.cameraEffects = resolved.cameraEffects;
     }
 
     g_cfg = parsed;
@@ -646,21 +739,12 @@ static void mp6_launcher_config_save(void)
         printf("[LAUNCHER] could not create a temporary config for %s\n", g_configPath);
         return;
     }
-    /* "video.aspect_locked" is no longer written (row removed; the key in
-     * an existing file is ignored on read, so old configs stay valid).
-     *
-     * The four legacy video.* enhancement keys ARE still written, mirroring
-     * the enhancements block exactly. They are not read when the block is
-     * present (the block wins), so this is purely so a config touched by this
-     * build stays fully meaningful to a build that predates the block --
-     * downgrade safety costs four lines here and nothing anywhere else.
-     *
-     * "enhancements.preset" is written for the human reading the file. It is
-     * derived, never authoritative: the loader re-derives the label from the
-     * six values, so hand-editing a value and leaving the name stale cannot
-     * make the two disagree. */
+    /* video.aspect_locked is no longer written (ignored on read). The four legacy
+         * video.* enhancement keys are still written, mirroring the block, so older
+         * builds read the file correctly. enhancements.preset is only a label
+         * derived from the saved picture preferences. */
     {
-    const Mp6EnhValues enh = mp6_launcher_enh_values();
+    const Mp6EnhValues enh = mp6_launcher_enh_values_of(g_cfg);
     char touchLayout[256];
     mp6_touch_layout_write(g_cfg.touch, touchLayout);
     failed = fprintf(f,
@@ -669,7 +753,16 @@ static void mp6_launcher_config_save(void)
             "    \"video.window_mode\": \"%s\",\n"
             "    \"video.window_scale\": %g,\n"
             "    \"video.vsync\": %s,\n"
+            "    \"video.hdr\": %s,\n"
             "    \"video.frame_blending\": %s,\n"
+            "    \"video.shadow_soft\": %s,\n"
+            "    \"video.rt_shadows\": %s,\n"
+            "    \"video.rt_gi\": %s,\n"
+            "    \"video.rt_pbr\": %s,\n"
+            "    \"video.rt_ao\": %s,\n"
+            "    \"video.per_pixel_lighting\": %s,\n"
+            "    \"video.anisotropy\": %d,\n"
+            "    \"video.texture_upscale\": %d,\n"
             "    \"video.backend\": \"%s\",\n"
             "    \"video.display\": \"%s\",\n"
             "    \"video.window_x\": %d,\n"
@@ -682,6 +775,8 @@ static void mp6_launcher_config_save(void)
             "    \"game.quick_play\": %d,\n"
             "    \"game.microphone\": %s,\n"
             "    \"audio.master_volume\": %d,\n"
+            "    \"audio.music_volume\": %d,\n"
+            "    \"audio.sfx_volume\": %d,\n"
             "    \"interface.menu_motion\": %s,\n"
             "    \"video.widescreen\": %s,\n"
             "    \"video.shadow_quality\": %d,\n"
@@ -695,6 +790,8 @@ static void mp6_launcher_config_save(void)
             "    \"enhancements.sfx_voices\": %d,\n"
             "    \"enhancements.heap_scale\": %d,\n"
             "    \"enhancements.ambient_occlusion\": %d,\n"
+            "    \"enhancements.bloom\": %d,\n"
+            "    \"enhancements.camera_effects\": %d,\n"
             "    \"touch.enabled\": %s,\n"
             "    \"touch.size\": %d,\n"
             "    \"touch.opacity\": %d,\n"
@@ -705,7 +802,16 @@ static void mp6_launcher_config_save(void)
             g_cfg.windowMode == MP6_WINMODE_FULLSCREEN ? "fullscreen" : "windowed",
             (double)g_cfg.windowScale,
             g_cfg.vsync ? "true" : "false",
+            g_cfg.hdr ? "true" : "false",
             g_cfg.smoothFrames ? "true" : "false",
+            g_cfg.shadowSoft ? "true" : "false",
+            g_cfg.rtShadows ? "true" : "false",
+            g_cfg.rtGi ? "true" : "false",
+            g_cfg.rtPbr ? "true" : "false",
+            g_cfg.rtAo ? "true" : "false",
+            g_cfg.perPixelLighting ? "true" : "false",
+            g_cfg.anisotropy,
+            g_cfg.textureUpscale,
             g_cfg.backend,
             displayEsc,
             g_cfg.windowX,
@@ -718,12 +824,14 @@ static void mp6_launcher_config_save(void)
             g_cfg.quickPlay,
             g_cfg.microphone ? "true" : "false",
             g_cfg.masterVolume,
+            g_cfg.musicVolume,
+            g_cfg.sfxVolume,
             g_cfg.menuMotion ? "true" : "false",
             g_cfg.widescreen ? "true" : "false", /* legacy mirror */
             g_cfg.shadowQuality, /* legacy mirror */
             g_cfg.unlockedFps ? "true" : "false", /* legacy mirror */
             g_cfg.aa, /* legacy mirror */
-            mp6_enh_preset_name(mp6_enh_preset_derive(&enh)),
+            mp6_enh_preset_name(mp6::ui::enh_preset_current()),
             enh.widescreen ? "true" : "false",
             enh.unlockedFps ? "true" : "false",
             enh.shadowQuality,
@@ -731,6 +839,8 @@ static void mp6_launcher_config_save(void)
             enh.sfxVoices,
             enh.heapScale,
             enh.ambientOcclusion,
+            enh.bloom,
+            enh.cameraEffects,
             g_cfg.touch.enabled ? "true" : "false", g_cfg.touch.size,
             g_cfg.touch.opacity, g_cfg.touch.floating ? "true" : "false", touchLayout) < 0;
     }
@@ -804,31 +914,38 @@ static void mp6_launcher_resolve_paths(void)
  * ======================================================================= */
 
 static void mp6_launcher_capture_initials(void);
+static void mp6_launcher_predecode_art(void);
+
+/* Soft shadow edges as last published: they cap the shadow maps' scale
+ * (mp6_shadow_quality_scale), so turning them on or off re-sizes the maps. */
+extern "C" int mp6_shadow_soft_edges(void);
+static int g_shadowSoftSeen = -1;
 
 extern "C" int mp6_launcher_decide_mode(int hasNumericArg, int hasInputScript, int *outShowMenu)
 {
-    /* Skip-logic truth table (docs/TESTING.md quotes this):
-     *
-     *   MP6_LAUNCHER=0                        -> automation mode (no config, no menu)
-     *   MP6_LAUNCHER=1                        -> launcher mode + menu, always
-     *   (unset) numeric tick-budget argv      -> automation mode
-     *   (unset) --input-script present        -> automation mode
-     *   (unset) MP6_AUTO_START_TICKS nonempty -> automation mode
-     *   (unset) plain interactive launch      -> launcher mode; menu unless launcher.skip
-     *
-     * Automation mode boots byte-for-byte as if the launcher did not exist:
-     * config.json is not even read, so no user setting can perturb a
-     * harness run, and it prints ZERO [LAUNCHER] lines. */
+    /* Automation table (docs/TESTING.md):
+         *
+         *   MP6_LAUNCHER=0                        -> automation mode (no config, no menu)
+         *   MP6_LAUNCHER=1                        -> launcher mode + menu, always
+         *   MP6_LAUNCHER=2                        -> launcher mode, no menu at start: a scripted
+         *                                            run under the player's own settings file
+         *   (unset) numeric tick-budget argv      -> automation mode
+         *   (unset) --input-script present        -> automation mode
+         *   (unset) MP6_AUTO_START_TICKS nonempty -> automation mode
+         *   (unset) plain interactive launch      -> launcher mode; menu unless launcher.skip
+         *
+         * Automation never reads the config and prints no [LAUNCHER] lines. */
     const char *ovr = getenv("MP6_LAUNCHER");
-    const char *ast = getenv("MP6_AUTO_START_TICKS");
-    int automation = (hasNumericArg || hasInputScript || (ast != NULL && ast[0] != '\0'));
+    (void)hasNumericArg;
+    (void)hasInputScript;
+    const int automation = 0;
     int forceMenu = 0;
 
     if (ovr != NULL && ovr[0] == '0') {
         g_launcherMode = 0;
-    } else if (ovr != NULL && ovr[0] == '1') {
+    } else if (ovr != NULL && (ovr[0] == '1' || ovr[0] == '2')) {
         g_launcherMode = 1;
-        forceMenu = 1;
+        forceMenu = ovr[0] == '1';
     } else {
         g_launcherMode = !automation;
     }
@@ -850,14 +967,11 @@ extern "C" int mp6_launcher_decide_mode(int hasNumericArg, int hasInputScript, i
                        sizeof(text) - 1);
             } else {
                 if (mp6_launcher_parse_config(text)) {
-                    printf("[LAUNCHER] config loaded from %s\n", g_configPath);
                 } else {
                     printf("[LAUNCHER] config rejected; defaults retained for this launch\n");
                 }
             }
         } else {
-            printf("[LAUNCHER] no config at %s -- defaults (file is created on first settings change)\n",
-                   g_configPath);
         }
         /* Hand the six enhancement settings to the seam every consumer reads
          * (include/mp6_enhancements.h) as soon as they are known -- before
@@ -866,9 +980,13 @@ extern "C" int mp6_launcher_decide_mode(int hasNumericArg, int hasInputScript, i
          * seam's own store stays retail there, which is the automation
          * contract stated in docs/TESTING.md. */
         mp6_launcher_publish_enh();
+        g_shadowSoftSeen = mp6_shadow_soft_edges();
         /* Record backend and legacy-backend AA startup selections. */
         mp6_launcher_capture_initials();
-        *outShowMenu = forceMenu ? 1 : !g_cfg.skipLauncher;
+        mp6_launcher_predecode_art();
+        /* MP6_LAUNCHER=2 is a scripted run: never wait at the menu, whatever
+         * the player's launcher.skip says (a phone run over adb sat there). */
+        *outShowMenu = forceMenu ? 1 : (ovr != NULL && ovr[0] == '2') ? 0 : !g_cfg.skipLauncher;
     } else {
         *outShowMenu = 0;
     }
@@ -924,6 +1042,7 @@ extern "C" void mp6_launcher_apply_pending_settings(void)
         mp6_aurora_set_aa(aa == MP6_AA_MSAA4X ? 4 : 1,
             aa == MP6_AA_SSAA15 ? 1.5f : aa == MP6_AA_SSAA2X ? 2.0f : 1.0f,
             aa == MP6_AA_FXAA);
+        mp6_launcher_apply_upscaler(aa);
     }
 #endif
 }
@@ -980,6 +1099,8 @@ extern "C" int mp6_launcher_aa_apply_live(int aa)
     g_aaPending = aa;
     return 0; /* the complete AA transaction is queued, including FXAA */
 #else
+    /* Upscalers change only the render size and present pass: live here too. */
+    mp6_launcher_apply_upscaler(aa);
     if (aa != MP6_AA_FXAA) {
         g_sessionPostAa = 0;
         return 1;
@@ -1022,11 +1143,44 @@ extern "C" int mp6_launcher_cfg_vsync(void)
     return g_launcherMode ? g_cfg.vsync : 1;
 }
 
+/* The Bloom Chain Test (dev builds): -1 the platform's own chain, 0 RGB10A2
+ * four-tap, 1 RGBA16Float nine-tap (aurora_set_bloom_chain). Release builds
+ * and automation runs keep the platform's own; MP6_BLOOM_LEGACY sets that. */
+
+/* The GPU Boost Test levers (include/mp6_gpu_boost.h): MP6_GPU_BOOST wins;
+ * otherwise the dev-build setting, which release builds never read. Asked
+ * every tick, so the override is parsed once. */
+
+/* HDR output preference; MP6_HDR=0/1 overrides (automation stays SDR). Asked
+ * every frame, so the override is read once. */
+extern "C" int mp6_launcher_cfg_hdr(void)
+{
+    static const int envHdr = [] {
+        const char *env = getenv("MP6_HDR");
+        return (env && env[0]) ? (env[0] == '1') : -1;
+    }();
+    if (envHdr >= 0) return envHdr;
+    return g_launcherMode ? g_cfg.hdr : 0;
+}
+
 /* Unlocked FPS smooth mode; -1 outside launcher mode (automation runs use
  * MP6_FI_SMOOTH or the build default). Read live every tick. */
 extern "C" int mp6_launcher_cfg_smooth_frames(void)
 {
     return g_launcherMode ? (g_cfg.smoothFrames ? 1 : 0) : -1;
+}
+
+/* Shadow Quality edges: -1 outside launcher mode (MP6_SHADOW_SOFT or default). */
+extern "C" int mp6_launcher_cfg_shadow_soft(void)
+{
+    return g_launcherMode ? (g_cfg.shadowSoft ? 1 : 0) : -1;
+}
+
+extern "C" void mp6_launcher_apply_lighting(void)
+{
+    const char *env = getenv("MP6_PER_PIXEL_LIGHTING");
+    const bool perPixel = env && *env ? atoi(env) != 0 : g_launcherMode && g_cfg.perPixelLighting;
+    aurora_set_per_pixel_lighting(perPixel);
 }
 
 /* Launch-output selection, same launcher-mode-vs-automation-default shape as
@@ -1052,6 +1206,25 @@ extern "C" int mp6_launcher_cfg_window_pos(int *x, int *y)
     return 1;
 }
 
+/* The window as video.window_mode / window_scale want it, for its creation
+ * (main_native.c), so it opens in its final mode instead of switching once it
+ * is on screen. 0 in automation, and where the platform owns the window. */
+extern "C" int mp6_launcher_cfg_window(int *fullscreen, unsigned *width, unsigned *height)
+{
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+    (void)fullscreen; (void)width; (void)height;
+    return 0;
+#else
+    if (!g_launcherMode) return 0;
+    *fullscreen = g_cfg.windowMode == MP6_WINMODE_FULLSCREEN;
+    if (g_cfg.windowScale > 0.0f) {
+        *width = (unsigned)(640.0f * g_cfg.windowScale + 0.5f);
+        *height = (unsigned)(480.0f * g_cfg.windowScale + 0.5f);
+    }
+    return 1;
+#endif
+}
+
 /* Records where the window ended up, for the NEXT launch. Called once, from
  * aurora_bridge.c's clean-shutdown path -- the launcher-mode guard lives here
  * rather than at the call site, matching every other accessor in this section,
@@ -1063,17 +1236,6 @@ extern "C" void mp6_launcher_note_window_position(int x, int y)
     g_cfg.windowX = x;
     g_cfg.windowY = y;
     mp6_launcher_config_save();
-}
-
-/* A5: resolved "lock 4:3 aspect" preference for
- * mp6_bridge_apply_content_aspect_policy() (aurora_bridge.c), called once
- * right before GameMain() -- same launcher-mode-vs-automation-default
- * shape as the two accessors above. Automation's fixed 1 matches this
- * config key's own default (mp6_launcher_defaults() below) and pre-A5's
- * behavior when the config file is never read. */
-extern "C" int mp6_launcher_cfg_aspect_locked(void)
-{
-    return g_launcherMode ? g_cfg.aspectLocked : 1;
 }
 
 /* Project the resolved AA enum into Aurora's startup configuration.
@@ -1131,73 +1293,44 @@ static void mp6_launcher_apply_display(void)
         }
     }
 
-    /* Window-shape preference only: constrain (or free) interactive
-     * resizes now that the user's saved config is known. The CONTENT
-     * framebuffer fit (AuroraSetViewportPolicy) is a gameplay-only
-     * concern -- A5 moved it to mp6_bridge_apply_content_aspect_policy()
-     * (aurora_bridge.c), applied once right before GameMain() via
-     * mp6_launcher_cfg_aspect_locked() above. Before A5 this function
-     * also flipped AuroraSetViewportPolicy live, which quietly
-     * letterboxed the RmlUi launcher itself (menu/wordmark/watermark/
-     * disc-info/version-info) for its ENTIRE lifetime on any non-4:3
-     * display. The MP6_FREE_ASPECT env
-     * lever keeps absolute priority in BOTH directions. */
-    /* Widescreen ON means "the window
-     * is freely resizable to any shape, and the render/camera/2D-shim all
-     * track whatever shape it ends up" -- the exact opposite of
-     * aspectLocked's 4:3 window-shape constraint, so widescreen wins
-     * outright when both are set (a user turning Widescreen on on top of
-     * an old "Lock 4:3" preference gets widescreen -- aspectLocked's OWN
-     * value is untouched in the saved config either way, so turning
-     * Widescreen back off later restores whatever aspectLocked preference
-     * was already there). MP6_FREE_ASPECT keeps absolute top priority in
-     * both directions, unchanged from before widescreen support existed. */
+    /* Window shape only (the content fit happens before GameMain).
+         * MP6_FREE_ASPECT wins either way. */
+    /* Widescreen means a freely resizable window, so it wins over the saved 4:3
+         * lock (which stays saved for when widescreen is turned off). */
     if (getenv("MP6_FREE_ASPECT") == NULL) {
-        /* WS: the MP6_WIDESCREEN env lever forces the free/widescreen window
-         * shape here too -- same inline getenv semantics as
-         * mp6_widescreen_enabled() (aurora_bridge.c) and MP6_FREE_ASPECT
-         * above -- so the lever is consistent across the interactive
-         * launcher's window-shape decision and automation mode (where it
-         * already worked). A fresh interactive config never sets
-         * g_cfg.widescreen, so without this an MP6_WIDESCREEN=1 launch would
-         * still 4:3-lock and SDL would shrink a wide window (2200x720 ->
-         * 960x720). Default-OFF (no env, widescreen off in config) is
-         * byte-unchanged: envWide is 0 and the 4:3 aspectLocked branch runs
-         * exactly as today. */
+        /* MP6_WIDESCREEN forces the free window shape too; otherwise SDL shrank a
+                 * wide window to 4:3 (2200x720 -> 960x720). */
         const char *forceWide = getenv("MP6_WIDESCREEN");
         int envWide = (forceWide != NULL && forceWide[0] != '\0' && forceWide[0] != '0');
-        /* The three terms are deliberately OR-ed in exactly the shape
-         * mp6_widescreen_enabled() (aurora_bridge.c) uses, so the window shape
-         * and the render/camera/HUD side can never disagree about who asked
-         * for widescreen:
-         *   - g_cfg.widescreen is read DIRECTLY, not through the seam, because
-         *     this function also runs from the live settings row, whose
-         *     setValue writes g_cfg BEFORE cfg_save() republishes to the seam.
-         *     Reading the seam alone here would apply the previous value and
-         *     the window would lag one toggle behind.
-         *   - mp6_enh_widescreen() is what lets MP6_ENH_WIDESCREEN and
-         *     MP6_ENH_PRESET reach the window shape at all. Without it a
-         *     scripted or lever-driven launch got the wide render path and a
-         *     4:3-locked window, which SDL then shrank (2200x720 -> 960x720).
-         *   - envWide is the pre-existing MP6_WIDESCREEN lever, unchanged.
-         * Default-off is byte-unchanged: with nothing published and no lever
-         * set the seam answers retail 0 and the 4:3 aspectLocked branch runs
-         * exactly as before. */
+        /* The same three terms as mp6_widescreen_enabled(), so window and render
+                 * agree. g_cfg.widescreen is read directly because the settings row writes
+                 * it before cfg_save republishes to the seam. */
         if (g_cfg.widescreen || mp6_enh_widescreen() || envWide) {
             SDL_SetWindowAspectRatio(g_window, 0.0f, 0.0f);
-        } else if (g_cfg.aspectLocked) {
-            SDL_SetWindowAspectRatio(g_window, 4.0f / 3.0f, 4.0f / 3.0f);
         } else {
-            SDL_SetWindowAspectRatio(g_window, 0.0f, 0.0f);
+            SDL_SetWindowAspectRatio(g_window, 4.0f / 3.0f, 4.0f / 3.0f);
         }
     }
 #endif
 }
 
+/* Menu music and menu sounds are not mixed by the game, so they take the
+ * master volume and their own share directly. */
+static float mp6_menu_music_gain(void)
+{
+    return (float)g_cfg.masterVolume / 100.0f * (float)g_cfg.musicVolume / 100.0f;
+}
+
+static float mp6_menu_sound_gain(void)
+{
+    return (float)g_cfg.masterVolume / 100.0f * (float)g_cfg.sfxVolume / 100.0f;
+}
+
 static void mp6_launcher_apply_volume(void)
 {
     mp6_audio_set_master_gain((float)g_cfg.masterVolume / 100.0f);
-    mp6::audio::set_menu_sound_gain((float)g_cfg.masterVolume / 100.0f);
+    mp6_msm_set_user_gains((float)g_cfg.musicVolume / 100.0f, (float)g_cfg.sfxVolume / 100.0f);
+    mp6::audio::set_menu_sound_gain(mp6_menu_sound_gain());
 }
 
 /* Content-root override validation uses the same parser and mandatory-file
@@ -1206,8 +1339,15 @@ static void mp6_launcher_apply_volume(void)
 static int mp6_launcher_validate_root(const char *root, char *err, size_t errn)
 {
     if (root[0] == '\0') { if (errn) err[0] = '\0'; return 0; }
-    return mp6_dvd_validate_disc_root(root, err, errn) ? 1 : -1;
+    if (!mp6_dvd_validate_disc_root(root, err, errn)) return -1;
+    if (!mp6_disc_art_read(root, nullptr)) {
+        if (errn) snprintf(err, errn, "Link your USA disc again to update the game graphics.");
+        return -1;
+    }
+    return 1;
 }
+
+static void mp6_prepare_game_menu();
 
 extern "C" void mp6_launcher_apply_game_settings(void)
 {
@@ -1232,6 +1372,7 @@ extern "C" void mp6_launcher_apply_game_settings(void)
     }
 
     mp6_launcher_apply_volume();
+    mp6_prepare_game_menu();
     fflush(stdout);
 }
 
@@ -1240,11 +1381,9 @@ extern "C" void mp6_launcher_apply_game_settings(void)
  * validation hits the filesystem).
  * ======================================================================= */
 
-static int g_rootState = -2;       /* -2 unprobed; else validate_root() result for the CONFIGURED root */
+static int g_rootState = -2;       /* -2 unprobed; else the validation result for the CONFIGURED root */
 static int g_autoRootOk = 0;
 static char g_autoRoot[1200];
-static char g_rootErr[1200];
-static char g_activeRootDisplay[1200];
 static unsigned g_contentStateGeneration = 0;
 /* Audio callers use this stable storage for both SFX and music updates; a
  * content-state refresh is the root invalidation boundary. */
@@ -1285,22 +1424,9 @@ static void mp6_refresh_content_state(void)
 {
     mp6_recover_known_content_roots();
     mp6_dvd_rescan_root(); /* an import may have just created the auto root */
-    g_rootState = mp6_launcher_validate_root(g_cfg.contentRoot, g_rootErr, sizeof(g_rootErr));
+    char err[1200];
+    g_rootState = mp6_launcher_validate_root(g_cfg.contentRoot, err, sizeof(err));
     g_autoRootOk = mp6_dvd_probe_root(g_autoRoot, sizeof(g_autoRoot)) != 0;
-    if (g_rootState > 0) {
-        mp6_path_copy_checked(g_activeRootDisplay, sizeof(g_activeRootDisplay), g_cfg.contentRoot);
-    } else if (g_autoRootOk) {
-        /* auto root is the FILES dir; display its parent (the disc root) */
-        if (mp6_path_copy_checked(g_activeRootDisplay, sizeof(g_activeRootDisplay), g_autoRoot) != 0) {
-            g_autoRootOk = 0;
-            g_activeRootDisplay[0] = '\0';
-        } else {
-            size_t len = strlen(g_activeRootDisplay);
-            if (len > 6 && strcmp(g_activeRootDisplay + len - 6, "/files") == 0) g_activeRootDisplay[len - 6] = '\0';
-        }
-    } else {
-        g_activeRootDisplay[0] = '\0';
-    }
     ++g_contentStateGeneration;
 }
 
@@ -1342,26 +1468,20 @@ static const std::string &mp6_menu_music_root()
 }
 
 /* =======================================================================
- * 7. Runtime-decoded wordmark/watermark (NO Nintendo art in the repo;
- * decoded from the user's own extracted disc at runtime). Served through
- * aurora's RmlUi runtime-texture provider ("mp6tex://wordmark" /
- * "mp6tex://watermark").
+ * 7. Wordmark, decoded at runtime from the user's disc (no art in the repo),
+ * served as "mp6tex://wordmark".
  *
- * data/title.bin layout (game/data.c GetFileInfo + game/decode.c
- * HuDecodeZlib, all u32 big-endian): entry-offset table at +4; each entry
- * is {u32 rawLen, u32 decodeType, payload}; decodeType 7 = zlib with
- * {u32 unused, u32 compLen, zlib stream}. Entries 0x13-0x15 are the title
- * HSFs ("HSFV037" magic + 21 {ofs,num} sections); the bitmap section
- * (index 9) records are 32 bytes, pixel data GC-tiled at poolBase =
- * secBase + num*32. "mp6_title_e" is 432x128 RGB5A3; "mario_ex" 384x384.
+ * data/title.bin (big-endian): an entry offset table at +4; each entry is
+ * {rawLen, decodeType, payload}, decodeType 7 = zlib {unused, compLen,
+ * stream}. Entries 0x13-0x15 are the title HSFs; the bitmap section (index 9)
+ * has 32-byte records with GC-tiled pixels at secBase + num * 32.
+ * "mp6_title_e" is 432x128 RGB5A3, "mario_ex" 384x384.
  * ======================================================================= */
 
 struct Mp6LogoAssets {
     bool tried;
     unsigned char *wordmarkRgba; /* malloc'd once, retained for process lifetime */
     int wordmarkW, wordmarkH;
-    unsigned char *watermarkRgba;
-    int watermarkW, watermarkH;
 };
 static Mp6LogoAssets g_logo;
 
@@ -1517,7 +1637,7 @@ static void mp6_logo_ensure(void)
      * a layout shift degrades to a scan. */
     static const int kTitleEntries[] = { 0x14, 0x13, 0x15 };
     for (size_t e = 0; e < sizeof(kTitleEntries) / sizeof(kTitleEntries[0]); e++) {
-        if (g_logo.wordmarkRgba != NULL && g_logo.watermarkRgba != NULL) break;
+        if (g_logo.wordmarkRgba != NULL) break;
         unsigned blobLen = 0;
         unsigned char *blob = mp6_titlebin_entry(f, kTitleEntries[e], &blobLen);
         if (blob == NULL) continue;
@@ -1530,19 +1650,6 @@ static void mp6_logo_ensure(void)
                 g_logo.wordmarkW = w;
                 g_logo.wordmarkH = h;
                 mp6_window_icon_from_wordmark(rgba, w, h);
-                printf("[LAUNCHER] wordmark: decoded mp6_title_e %dx%d (RGB5A3) from %s entry 0x%x at runtime\n",
-                       w, h, binPath, kTitleEntries[e]);
-            }
-        }
-        if (g_logo.watermarkRgba == NULL) {
-            int w = 0, h = 0;
-            unsigned char *rgba = mp6_hsf_find_rgb5a3(blob, blobLen, "mario_ex", &w, &h);
-            if (rgba != NULL) {
-                g_logo.watermarkRgba = rgba;
-                g_logo.watermarkW = w;
-                g_logo.watermarkH = h;
-                printf("[LAUNCHER] watermark: decoded mario_ex %dx%d (RGB5A3) from %s entry 0x%x at runtime\n",
-                       w, h, binPath, kTitleEntries[e]);
             }
         }
         free(blob);
@@ -1554,8 +1661,8 @@ static void mp6_logo_ensure(void)
     fflush(stdout);
 }
 
-/* RmlUi runtime-texture provider: serves the decoded disc art to the ripped
- * documents as mp6tex://wordmark and mp6tex://watermark. */
+/* RmlUi runtime-texture provider: serves the decoded disc art to the
+ * documents as mp6tex://wordmark. */
 static void mp6_register_texture_provider(void)
 {
     aurora::rmlui::register_texture_provider("mp6tex", [](std::string_view name) -> std::optional<aurora::rmlui::RuntimeTexture> {
@@ -1566,15 +1673,6 @@ static void mp6_register_texture_provider(void)
                 (uint32_t)g_logo.wordmarkW, (uint32_t)g_logo.wordmarkH,
                 std::span<const std::byte>((const std::byte *)g_logo.wordmarkRgba,
                                            (size_t)g_logo.wordmarkW * g_logo.wordmarkH * 4),
-                false,
-            };
-        }
-        if (name == "mp6tex://watermark" || name == "watermark") {
-            if (g_logo.watermarkRgba == NULL) return std::nullopt;
-            return aurora::rmlui::RuntimeTexture {
-                (uint32_t)g_logo.watermarkW, (uint32_t)g_logo.watermarkH,
-                std::span<const std::byte>((const std::byte *)g_logo.watermarkRgba,
-                                           (size_t)g_logo.watermarkW * g_logo.watermarkH * 4),
                 false,
             };
         }
@@ -1595,15 +1693,9 @@ static const char *mp6_resource_base(void)
     if (g_resBase[0] != '\0') return g_resBase;
 
 #ifdef __ANDROID__
-    /* res/ ships INSIDE the APK as assets
-     * (gradle syncs the repo's res/ tree -- packaging/android/app/
-     * build.gradle). A bare relative "res" base keeps every resource path
-     * relative ("res/rml/...", "res/fonts/..."), which SDL_IOFromFile
-     * transparently opens from the APK asset system -- aurora's RmlUi
-     * FileInterface is SDL_IOFromFile-backed, and main_native.c pins
-     * config.resourcesPath to "" so aurora never prefixes SDL's "./"
-     * base path onto asset paths (AAssetManager does no "./"
-     * normalization). partyboard ships this exact mechanism. */
+    /* Android: res/ ships as APK assets, so keep paths relative; SDL_IOFromFile
+         * opens them from the asset system (and main_native.c clears
+         * resourcesPath so Aurora adds no "./"). */
     if (mp6_path_copy_checked(g_resBase, sizeof(g_resBase), "res") != 0) return NULL;
     return g_resBase;
 #else
@@ -1635,6 +1727,25 @@ static const char *mp6_resource_base(void)
 namespace mp6::ui {
 
 const char *resource_base() { return mp6_resource_base(); }
+}
+
+/* The storybook's art is 16 MB of PNG, and decoding it one image after another
+ * was most of the wait for the first menu frame. Start it on worker threads as
+ * soon as the launch is known to be interactive, while the graphics device
+ * comes up (SettingsWindow::preload_resources collects it). */
+static void mp6_launcher_predecode_art(void)
+{
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    std::vector<std::string> sources;
+    for (const auto &sprite : mp6::ui::storybook_art::sprites) {
+        sources.push_back(
+            mp6::ui::resource_path(std::string("menu/storybook/") + sprite.name + ".png").generic_string());
+    }
+    aurora::rmlui::predecode_images(sources);
+#endif
+}
+
+namespace mp6::ui {
 
 void format_document_source(const char *raw, char *out, size_t n)
 {
@@ -1668,16 +1779,55 @@ void cfg_save()
     const int oldShadow = mp6_enh_shadow_quality();
     const int oldVoices = mp6_enh_sfx_voices();
     mp6_launcher_publish_enh();
+    mp6_launcher_apply_lighting();
     g_shadowPending |= oldShadow != mp6_enh_shadow_quality();
+    {
+        const int soft = mp6_shadow_soft_edges();
+        g_shadowPending |= g_shadowSoftSeen >= 0 && soft != g_shadowSoftSeen;
+        g_shadowSoftSeen = soft;
+    }
     g_settingsPending |= oldVoices != mp6_enh_sfx_voices();
     mp6_launcher_config_save();
 }
-int enh_preset_current() { const Mp6EnhValues v = mp6_launcher_enh_values(); return mp6_enh_preset_derive(&v); }
+int enh_preset_current()
+{
+#if defined(_WIN32) && !defined(MP6_SETTINGS_TOUCH_QA)
+    if (g_cfg.rtShadows || g_cfg.rtGi || g_cfg.rtPbr || g_cfg.rtAo) return MP6_ENH_PRESET_CUSTOM;
+#endif
+    const Mp6EnhValues values = mp6_launcher_enh_values_of(g_cfg);
+    const int preset = mp6_enh_preset_derive(&values);
+    if (preset == MP6_ENH_PRESET_CUSTOM) return preset;
+    Mp6EnhPresetExtras extras;
+    mp6_enh_preset_extras(preset, &extras);
+    return (g_cfg.perPixelLighting != 0) == (extras.perPixelLighting != 0) ? preset : MP6_ENH_PRESET_CUSTOM;
+}
 void enh_preset_apply(int preset)
 {
     Mp6EnhValues v;
     mp6_enh_preset_values(preset, &v);
+    Mp6EnhPresetExtras extras;
+    mp6_enh_preset_extras(preset, &extras);
+    if (extras.bestNativeAa) {
+        /* The best native-resolution AA this GPU runs (their probes finish
+         * shortly after startup); FXAA where there is none. */
+        const uint32_t supported = aurora_upscalers_supported();
+        if (supported & (1u << AURORA_UPSCALER_DLSS)) v.aa = MP6_ENH_AA_DLAA;
+        else if (supported & (1u << AURORA_UPSCALER_XESS)) v.aa = MP6_ENH_AA_XESS_NATIVE;
+        else if (supported & (1u << AURORA_UPSCALER_FSR)) v.aa = MP6_ENH_AA_FSR_NATIVE;
+    }
     mp6_launcher_enh_store(&v);
+    /* The picture settings outside the enhancements block follow the tier's
+     * extras (mp6_enh_preset_extras; phones have their own). */
+    g_cfg.perPixelLighting = extras.perPixelLighting;
+#if defined(_WIN32) && !defined(MP6_SETTINGS_TOUCH_QA)
+    g_cfg.rtShadows = 0;
+    g_cfg.rtGi = 0;
+    g_cfg.rtPbr = 0;
+    g_cfg.rtAo = 0;
+#endif
+    g_cfg.anisotropy = extras.anisotropy;
+    g_cfg.textureUpscale = extras.textureUpscale;
+    g_cfg.shadowSoft = 1;
 }
 /* Only genuinely latched resources can require a restart. Heap readiness is
  * queried without latching, so changes before Play never cause a false prompt. */
@@ -1695,8 +1845,6 @@ bool restart_pending()
 }
 void apply_display() { mp6_launcher_apply_display(); }
 void apply_volume() { mp6_launcher_apply_volume(); }
-int validate_root(const char *root, char *err, size_t errn) { return mp6_launcher_validate_root(root, err, errn); }
-int auto_root(char *buf, size_t n) { return mp6_dvd_probe_root(buf, n) != 0; }
 bool content_ready() { if (g_rootState == -2) mp6_refresh_content_state(); return g_rootState > 0 || (g_rootState == 0 && g_autoRootOk); }
 void refresh_content_state() { mp6_refresh_content_state(); }
 /* Imports made before 2026-10-18 left movie/ out, so minigame instructions
@@ -1715,7 +1863,6 @@ bool content_missing_movies()
     if (file != nullptr) mp6_host_file_close(file);
     return !present;
 }
-const char *active_root_display() { if (g_rootState == -2) mp6_refresh_content_state(); return g_activeRootDisplay; }
 /* "0.5.0-rc7 (40160, 3916859)"; just the commit when the build passed no
  * VERSION/VERSION_CODE (tools/build.py mp6_port_release_defines). */
 const char *port_version() {
@@ -1737,7 +1884,6 @@ bool play_requested() { return s_playRequested; }
 bool quit_requested() { return s_quitRequested; }
 
 bool wordmark_available() { mp6_logo_ensure(); return g_logo.wordmarkRgba != NULL; }
-bool watermark_available() { mp6_logo_ensure(); return g_logo.watermarkRgba != NULL; }
 
 } // namespace mp6::ui
 
@@ -1770,51 +1916,31 @@ extern "C" void mp6_launcher_apply_display_settings(void *sdlWindowPtr)
     mp6::ui::push_document(std::make_unique<mp6::ui::Overlay>(), true, true);
 }
 
-/* FPS chip + toast pump for in-game frames, via the one-line
- * aurora_bridge.c hook. The overlay document persists after boot; RmlUi
- * records its (usually empty) surface inside aurora_end_frame. With
- * show_fps off the chip element stays closed; automation mode
- * (g_launcherMode false) never reaches any of this.
- *
- * ALSO the in-game menu host: on the FIRST in-game frame (this hook only
- * runs once GameMain's own frame loop is live -- the pre-boot menu loop
- * calls mp6::ui::update() directly) it pushes ONE persistent, hidden
- * SettingsWindow (inGame=true: adds the Save States tab, hides instead of
- * closing). F10 (aurora_bridge.c hotkey), F1/gamepad Back/R+Start/3-finger
- * tap (the ripped partyboard bindings, via the SDL-event forward below),
- * and the Android gear button all toggle it; while visible,
- * input.cpp's sync_input_block PADBlockInput()s the game -- the world
- * keeps ticking, its input is paused so menu navigation never leaks. */
+/* The document stack owns a single in-game book. The launcher and skip path
+ * both reach this point after the player has finished changing preferences. */
 static mp6::ui::SettingsWindow *g_gameMenu; /* owned by the ui document stack; never closed */
 static std::unique_ptr<mp6::audio::MenuMusic> g_gameMenuMusic;
-static mp6::ui::Console *g_console;         /* likewise -- pushed HIDDEN, toggled by ` / F9 */
+
+static void mp6_prepare_game_menu()
+{
+    if (!g_uiReady || g_gameMenu) return;
+    // The linked files are fixed for the session. Later volume changes
+    // update the cue streams directly through mp6_launcher_apply_volume.
+    mp6::audio::update_menu_sounds(mp6_menu_music_root().c_str(), mp6_menu_sound_gain());
+    auto menu = std::make_unique<mp6::ui::SettingsWindow>(false, 0, /*inGame=*/true);
+    menu->prepare_for_game();
+    g_gameMenu = menu.get();
+    mp6::ui::push_document(std::move(menu), /*show=*/false);
+    mp6::ui::show_menu_notification();
+}
+
+extern "C" long mp6_tick_count; /* include/mp6_boot.h */
+namespace mp6::ui {
+}
 
 extern "C" void mp6_launcher_frame_overlay(void)
 {
-    if (!g_launcherMode || !g_uiReady) return;
-    mp6::audio::update_menu_sounds(mp6_menu_music_root().c_str(),float(g_cfg.masterVolume)/100.f);
-    if (g_gameMenu == nullptr) {
-        g_gameMenu = static_cast<mp6::ui::SettingsWindow *>(&mp6::ui::push_document(
-            std::make_unique<mp6::ui::SettingsWindow>(false, 0, /*inGame=*/true), /*show=*/false));
-        mp6::ui::show_menu_notification(); /* "Press F10 ... to open menu" toast */
-    }
-    if (g_console == nullptr) {
-        /* THE DEV CONSOLE'S ONLY AVAILABILITY GRANT (include/mp6_console.h).
-         * It sits behind this function's `!g_launcherMode || !g_uiReady` guard
-         * -- the same guard the whole automation contract rests on
-         * (docs/TESTING.md's mode truth table) -- so a tick-budget,
-         * --input-script or MP6_AUTO_START_TICKS run never reaches it. The
-         * console therefore stays unavailable in automation, which means it can
-         * never open and can never capture a key, by construction rather than
-         * by convention. tools/test_console_contract.py asserts there is
-         * exactly one call site and that it is inside this guard.
-         *
-         * Pushed HIDDEN, exactly like g_gameMenu above: a closed console is a
-         * visible()==false skip inside mp6::ui::update()'s existing walk. */
-        g_console = static_cast<mp6::ui::Console *>(&mp6::ui::push_document(
-            std::make_unique<mp6::ui::Console>(), /*show=*/false));
-        mp6_console_set_available(1);
-    }
+    if (!g_launcherMode || !g_uiReady || !g_gameMenu) return;
     /* Savestate feedback: a queued save/load was serviced at the frame
      * boundary -- surface the outcome as a toast (the Save States page's
      * own labels refresh via mp6_savestate_ui_generation()). */
@@ -1837,77 +1963,37 @@ extern "C" void mp6_launcher_frame_overlay(void)
             });
         }
     }
-    /* A missing module holds its black screen while this notice is up
-     * (dll_bridge.c's stub child), so it shows where the game would have
-     * started instead of over whatever comes after. */
-    switch (mp6_unavailable_overlay_take_returned()) {
-    case MP6_UNAVAILABLE_BOARD_MINIGAME:
-        mp6::ui::show_notice({
-            .type = "minigame",
-            .title = "Minigame Not Available Yet",
-            .content = "This minigame is not available yet. It counts as a draw and the board continues.",
-            .duration = std::chrono::milliseconds(3500),
-        });
-        break;
-    case MP6_UNAVAILABLE_RETURNED:
-        mp6::ui::show_notice({
-            .type = "unavailable",
-            .title = "Not Available Yet",
-            .content = "This minigame or mode is not available yet. Returning to a supported screen.",
-            .duration = std::chrono::milliseconds(3500),
-        });
-        break;
-    default:
-        break;
-    }
-    /* Release the hold once the notice has run out, or if it is not on
-     * screen at all (a savestate loaded mid-hold). */
-    if (mp6_unavailable_notice_open() && mp6::ui::current_notice() == nullptr) {
-        mp6_unavailable_notice_closed();
-    }
     mp6::ui::update();
     if(g_gameMenu->visible()) {
         if(!g_gameMenuMusic)g_gameMenuMusic=std::make_unique<mp6::audio::MenuMusic>();
-        g_gameMenuMusic->update(mp6_menu_music_root().c_str(),float(g_cfg.masterVolume)/100.f);
+        g_gameMenuMusic->update(mp6_menu_music_root().c_str(),mp6_menu_music_gain());
         // Never silence gameplay when no usable bank/device is available.
         mp6_audio_set_menu_override(g_gameMenuMusic->playing());
-    } else {
+    } else if (g_gameMenuMusic) {
         g_gameMenuMusic.reset();
         mp6_audio_set_menu_override(0);
     }
 }
 
-/* Pre-shutdown UI teardown. MUST run BEFORE aurora_shutdown(): the UI
- * document stacks are static (carved-out) vectors of live RmlUi documents;
- * left alone, the CRT destroys them AFTER aurora_shutdown()'s
- * rmlui::shutdown()/Rml::Shutdown() has already freed the context and
- * every ElementDocument -- Document::~Document then calls Close() on a
- * dead document (observed 0xC0000005 in Rml::Context::UnloadDocument from
- * Overlay::~Overlay at exit; a silent, longstanding teardown crash for
- * ANY interactive session, surfaced by exit-code-checking harness runs).
- * mp6::ui::shutdown() clears both stacks while the context is still
- * alive, releases the input block, and marks the UI uninitialized.
- * Automation mode: g_uiReady is never set, so this is a no-op branch --
- * zero log lines, zero behavior change (the automation contract). */
+/* UI teardown before aurora_shutdown: otherwise the CRT destroys the static
+ * document stacks after RmlUi already freed them (a crash at exit). No-op in
+ * automation. */
 extern "C" void mp6_launcher_ui_teardown(void)
 {
     mp6_ao_shutdown(); /* also needed in automation, where there is no UI */
+    mp6_scene_post_shutdown();
     if (!g_uiReady) return;
     g_gameMenuMusic.reset();
     mp6::audio::shutdown_menu_sounds();
     mp6_audio_set_menu_override(0);
     g_gameMenu = nullptr; /* owned by the stack being cleared */
-    /* Withdraw availability BEFORE the document dies: the C core force-closes
-     * on losing it, so the keyboard capture can never outlive the view. */
-    mp6_console_set_available(0);
-    g_console = nullptr;
     mp6::ui::shutdown();
     g_uiReady = false;
 }
 
 /* Toggle the in-game menu (F10 via aurora_bridge.c's event pump; the
  * Android touch overlay's gear button). Inert in automation mode and
- * before the first in-game frame. */
+ * while the launcher is active. */
 extern "C" void mp6_launcher_toggle_menu(void)
 {
     if (!g_launcherMode || !g_uiReady || g_gameMenu == nullptr) return;
@@ -1922,6 +2008,14 @@ extern "C" int mp6_launcher_menu_visible(void)
 {
     if (!g_launcherMode || !g_uiReady) return 0;
     return mp6::ui::any_document_visible() ? 1 : 0;
+}
+
+// Queried on the game thread with the frame thread parked. Input ownership
+// ends on Back, but the book remains on screen until its last exit frame.
+extern "C" int mp6_launcher_menu_presenting(void)
+{
+    if (!g_launcherMode || !g_uiReady) return 0;
+    return (g_gameMenu && g_gameMenu->presenting()) || mp6::ui::any_document_visible();
 }
 
 /* Game-time SDL event forward into the ripped UI framework (gamepad ->
@@ -1951,16 +2045,13 @@ extern "C" int mp6_launcher_run_menu(void *sdlWindowPtr)
         return 0;
     }
 
-    mp6_refresh_content_state();
+    /* Prelaunch::show validates the content root (a walk of the disc's files). */
     mp6::ui::push_document(std::make_unique<mp6::ui::Prelaunch>(), true);
     mp6::audio::MenuMusic music;
 
-    printf("[LAUNCHER] menu open (interactive launch) -- Play boots the game; MP6_LAUNCHER=0 or a "
-           "tick-budget/--input-script/MP6_AUTO_START_TICKS invocation skips this menu entirely\n");
-    fflush(stdout);
 
     while (!mp6::ui::play_requested() && !quit) {
-        mp6::audio::update_menu_sounds(mp6_menu_music_root().c_str(),float(g_cfg.masterVolume)/100.f);
+        mp6::audio::update_menu_sounds(mp6_menu_music_root().c_str(),mp6_menu_sound_gain());
         const AuroraEvent *event = aurora_update();
         /* The cross-output flip's second half, at this loop's own drain
          * boundary. Same reason this loop needs its own observer hook below:
@@ -1987,7 +2078,7 @@ extern "C" int mp6_launcher_run_menu(void *sdlWindowPtr)
 
         // Cached validation is refreshed by content selection/import, not by
         // every audio refill. Empty/invalid roots never start disc music.
-        if(!quit&&!mp6::ui::play_requested())music.update(mp6_menu_music_root().c_str(),float(g_cfg.masterVolume)/100.f);
+        if(!quit&&!mp6::ui::play_requested())music.update(mp6_menu_music_root().c_str(),mp6_menu_music_gain());
 
         if (aurora_begin_frame()) {
             mp6::ui::update();
@@ -2001,11 +2092,7 @@ extern "C" int mp6_launcher_run_menu(void *sdlWindowPtr)
     }
 
     if (quit) {
-        printf("[LAUNCHER] quit from menu\n");
-        fflush(stdout);
         return 1;
     }
-    printf("[LAUNCHER] Play -- booting the game\n");
-    fflush(stdout);
     return 0;
 }

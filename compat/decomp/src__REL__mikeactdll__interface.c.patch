@@ -1,0 +1,7 @@
+--- a/src/REL/mikeactdll/interface.c
++++ b/src/REL/mikeactdll/interface.c
+@@ -6,0 +7 @@
++#include <string.h>
+@@ -646 +647 @@
+-    animDataTbl = HuMemDirectMalloc(0, 400);
++    animDataTbl = HuMemDirectMalloc(0, 100 * sizeof(ANIMDATA *));

@@ -1,0 +1,8 @@
+--- a/src/REL/m676Dll/collision.c
++++ b/src/REL/m676Dll/collision.c
+@@ -50 +50 @@
+-    data = HuMemDirectMallocNum(HEAP_HEAP, 384, 0x10000000);
++    data = HuMemDirectMallocNum(HEAP_HEAP, sizeof(M676CollisionWork), 0x10000000);
+@@ -52 +52 @@
+-    memset(data, 0, 384);
++    memset(data, 0, sizeof(M676CollisionWork));

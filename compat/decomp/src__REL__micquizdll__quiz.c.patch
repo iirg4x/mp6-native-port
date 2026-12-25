@@ -1,0 +1,174 @@
+--- a/src/REL/micquizdll/quiz.c
++++ b/src/REL/micquizdll/quiz.c
+@@ -41,0 +42,2 @@
++#include "mp6_window.h"
++#include "mp6_widescreen.h"
+@@ -90,0 +93,14 @@
++
++/* Native inline-text form of MicQuizWinInsertMesSet. Each window slot owns its text. */
++static char mp6_micquiz_insert_text_storage[4][HUWIN_INSERTMES_MAX][32];
++static void mp6_micquiz_insert_text(s32 windowNo, const char *text, s16 insertNo)
++{
++    char *slot;
++
++    if (windowNo < 0 || windowNo >= 4 || insertNo < 0 || insertNo >= HUWIN_INSERTMES_MAX)
++        return;
++    slot = mp6_micquiz_insert_text_storage[windowNo][insertNo];
++    strncpy(slot, text, sizeof(mp6_micquiz_insert_text_storage[0][0]) - 1);
++    slot[sizeof(mp6_micquiz_insert_text_storage[0][0]) - 1] = 0;
++    mp6_window_insert_text(MicQuizWinGet(windowNo), slot, insertNo);
++}
+@@ -1151,0 +1168,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -1265 +1283 @@
+-    fn_1_407C(0, 0, 640, 480, 5, lbl_1_bss_30->bmp->data);
++    fn_1_407C((s16)((mp6_widescreen_render_width() - 640) / 2), 0, 640, 480, 5, lbl_1_bss_30->bmp->data);
+@@ -1271 +1289 @@
+-    fn_1_407C(0, 0, 640, 480, 5, lbl_1_bss_34->bmp->data);
++    fn_1_407C((s16)((mp6_widescreen_render_width() - 640) / 2), 0, 640, 480, 5, lbl_1_bss_34->bmp->data);
+@@ -2391 +2409 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -2425 +2443 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -2444 +2462 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -2465 +2483 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -2467 +2485 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[1];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[1];
+@@ -2493 +2511 @@
+-            process->property = (void *)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -2582 +2600 @@
+-    playerNo = (s32)process->property;
++    playerNo = (s32)(intptr_t)process->property;
+@@ -2669 +2687 @@
+-    HuPrcVSleep(120);
++    HuPrcVSleep();
+@@ -2677 +2695 @@
+-    process->property = (void *)((playerNo << 16) | (u16)points);
++    process->property = (void *)(uintptr_t)(u32)((playerNo << 16) | (u16)points);
+@@ -2690 +2708 @@
+-    property = (u32)process->property;
++    property = (u32)(uintptr_t)process->property;
+@@ -2718 +2736 @@
+-    process->property = (void *)((playerNo << 16) | (u16)points);
++    process->property = (void *)(uintptr_t)(u32)((playerNo << 16) | (u16)points);
+@@ -2731 +2749 @@
+-    property = (u32)process->property;
++    property = (u32)(uintptr_t)process->property;
+@@ -3222 +3240 @@
+-            process->property = (void *)(s32)micQuizModeWork->answerPlayer[0];
++            process->property = (void *)(intptr_t)micQuizModeWork->answerPlayer[0];
+@@ -3840,0 +3859,2 @@
++    /* Every table ends at or above the largest roll; keep the last answer. */
++    return 3;
+@@ -4219 +4239 @@
+-    MicQuizWinInsertMesSet(0, (u32)playerNumber, 0);
++    mp6_micquiz_insert_text(0, playerNumber, 0);
+@@ -4290 +4310 @@
+-        MicQuizWinInsertMesSet(2, (u32)questionCountText, 0);
++        mp6_micquiz_insert_text(2, questionCountText, 0);
+@@ -4312 +4332 @@
+-        MicQuizWinInsertMesSet(1, (u32)number, 1);
++        mp6_micquiz_insert_text(1, number, 1);
+@@ -4321 +4341 @@
+-        MicQuizWinInsertMesSet(3, (u32)number, 1);
++        mp6_micquiz_insert_text(3, number, 1);
+@@ -4469 +4489 @@
+-        MicQuizWinInsertMesSet(0, (u32)questionCountText, 0);
++        mp6_micquiz_insert_text(0, questionCountText, 0);
+@@ -4491 +4511 @@
+-    MicQuizWinInsertMesSet(3, (u32)questionCountText, 0);
++    mp6_micquiz_insert_text(3, questionCountText, 0);
+@@ -4571,2 +4591,2 @@
+-    MicQuizWinInsertMesSet(0, (u32)firstText, 0);
+-    MicQuizWinInsertMesSet(0, (u32)secondText, 1);
++    mp6_micquiz_insert_text(0, firstText, 0);
++    mp6_micquiz_insert_text(0, secondText, 1);
+@@ -4586,2 +4606,2 @@
+-    MicQuizWinInsertMesSet(0, (u32)firstText, 0);
+-    MicQuizWinInsertMesSet(0, (u32)secondText, 1);
++    mp6_micquiz_insert_text(0, firstText, 0);
++    mp6_micquiz_insert_text(0, secondText, 1);
+@@ -4802 +4822 @@
+-        MicQuizWinInsertMesSet(0, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(0, playerScore, 2);
+@@ -4814 +4834 @@
+-        MicQuizWinInsertMesSet(3, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(3, playerScore, 2);
+@@ -4832 +4852 @@
+-        MicQuizWinInsertMesSet(1, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(1, playerScore, 2);
+@@ -4844 +4864 @@
+-        MicQuizWinInsertMesSet(3, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(3, playerScore, 2);
+@@ -4862 +4882 @@
+-        MicQuizWinInsertMesSet(1, (u32)playerScore, 1);
++        mp6_micquiz_insert_text(1, playerScore, 1);
+@@ -4873 +4893 @@
+-        MicQuizWinInsertMesSet(3, (u32)playerScore, 1);
++        mp6_micquiz_insert_text(3, playerScore, 1);
+@@ -4893 +4913 @@
+-        MicQuizWinInsertMesSet(0, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(0, playerScore, 2);
+@@ -4905 +4925 @@
+-        MicQuizWinInsertMesSet(3, (u32)playerScore, 2);
++        mp6_micquiz_insert_text(3, playerScore, 2);
+@@ -4927 +4947 @@
+-        MicQuizWinInsertMesSet(0, (u32)playerScore, 3);
++        mp6_micquiz_insert_text(0, playerScore, 3);
+@@ -4941 +4961 @@
+-        MicQuizWinInsertMesSet(3, (u32)playerScore, 3);
++        mp6_micquiz_insert_text(3, playerScore, 3);
+@@ -4957 +4977 @@
+-        MicQuizWinInsertMesSet(0, (u32)playerScore, 0);
++        mp6_micquiz_insert_text(0, playerScore, 0);
+@@ -5076 +5096 @@
+-        MicQuizWinInsertMesSet(1, (u32)scoreText, 0);
++        mp6_micquiz_insert_text(1, scoreText, 0);
+@@ -5082 +5102 @@
+-        MicQuizWinInsertMesSet(3, (u32)scoreText, 0);
++        mp6_micquiz_insert_text(3, scoreText, 0);
+@@ -5270,0 +5291,3 @@
++    } else {
++        /* There is no last-place announcement for no players or a full tie. */
++        return;
+@@ -5527,0 +5551,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -5558,0 +5584,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -5776 +5803 @@
+-    if ((u32)lbl_1_bss_28 == 0) {
++    if (lbl_1_bss_28 == NULL) {
+@@ -5824 +5851 @@
+-        alphaFloat = __OSu8tof32(&motion->color.a);
++        OSu8tof32(&motion->color.a, &alphaFloat);
+@@ -5827 +5854 @@
+-        motion->color.a = __OSf32tou8(alphaFloat);
++        OSf32tou8(&alphaFloat, &motion->color.a);
+@@ -5855 +5882 @@
+-        right = 640.0f;
++        right = (f32)mp6_widescreen_render_width();
+@@ -5890,0 +5918 @@
++        GXEnd();
+@@ -6319 +6347 @@
+-        return;
++        return 0;
+@@ -6347,0 +6376,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -6356,0 +6387,2 @@
++    /* No caller reads this result; hardware left r3 unspecified. */
++    return 0;
+@@ -6476 +6508 @@
+-    MicQuizWinInsertMesSet(1, (u32)number, 0);
++    mp6_micquiz_insert_text(1, number, 0);

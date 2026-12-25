@@ -1,0 +1,5 @@
+--- a/include/REL/m665dll/player.h
++++ b/include/REL/m665dll/player.h
+@@ -98 +98 @@
+-s32 fn_1_50D4();
++s32 fn_1_50D4(void);

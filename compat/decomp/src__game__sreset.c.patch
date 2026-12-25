@@ -1,0 +1,58 @@
+--- a/src/game/sreset.c
++++ b/src/game/sreset.c
+@@ -45,6 +45 @@
+-#include "coveropen_en.inc"
+-#include "fatalerror_en.inc"
+-#include "loading_en.inc"
+-#include "nodisc_en.inc"
+-#include "retryerror_en.inc"
+-#include "wrongdisc_en.inc"
++#include "mp6_disc_art.h"
+@@ -78,0 +79,4 @@
++/* Port: OSResetSystem reboots the game by restoring the power-on image, which
++ * src/os/savestate.c takes at the main loop's first retrace. */
++void mp6_power_on_note_main_loop(void);
++
+@@ -80,0 +85,2 @@
++	/* Port: the main loop is running (see mp6_power_on_note_main_loop). */
++	mp6_power_on_note_main_loop();
+@@ -90,0 +97,4 @@
++/* Port: OS threads never run, so this callback runs the monitor thread's loop body
++ * itself, at the retrace where the thread would have woken. */
++static void ToeThreadStep(void);
++
+@@ -93 +103 @@
+-	OSWakeupThread(&ToeMessageQueue.queueSend);
++	ToeThreadStep();
+@@ -117,4 +126,0 @@
+-static OSThread ToeThread;
+-static u8 ToeThreadStack[4096];
+-
+-static void *ToeThreadFunc(void *param);
+@@ -157,3 +163 @@
+-        OSCreateThread(&ToeThread, ToeThreadFunc, NULL, &ToeThreadStack[4096], 4096, 8,
+-                       OS_THREAD_ATTR_DETACH);
+-        OSResumeThread(&ToeThread);
++	/* Port: no monitor thread; HuDvdErrDispIntFunc runs ToeThreadStep each retrace. */
+@@ -165,6 +169,7 @@
+-/* Monitor thread started by HuDvdErrDispInit; each retrace checks reset requests and disc state.
+- * A request remains pending while HuSRDisableF postpones reset preparation. */
+-static void *ToeThreadFunc(void *unusedParam)
+-{
+-    BOOL resetPending = FALSE;
+-	while(1) {
++/* One pass of the monitor thread HuDvdErrDispInit started: each retrace checks reset
++ * requests and disc state. A request remains pending while HuSRDisableF postpones reset
++ * preparation; the thread's resetPending local lives on between passes as a static. */
++static BOOL ToeResetPending = FALSE;
++static void ToeThreadStep(void)
++{
++	{
+@@ -173 +177,0 @@
+-		OSSleepThread(&ToeMessageQueue.queueSend);
+@@ -190 +194 @@
+-                resetPending = TRUE;
++                ToeResetPending = TRUE;
+@@ -195 +199 @@
+-        if(resetPending && HuSRDisableF == FALSE) {
++        if(ToeResetPending && HuSRDisableF == FALSE) {

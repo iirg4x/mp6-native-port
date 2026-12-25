@@ -1,9 +1,22 @@
 """Render native frame dumps into inspectable PNGs and labelled contact sheets."""
 import argparse
+import struct
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw
-from tests.integration.compare_ao_captures import frame
+
+
+def frame(path):
+    """(tick, RGB pixels) of one MP6_FRAME_DUMP .mfd capture."""
+    raw = path.read_bytes()
+    assert raw[:8] == b'MP6FDUMP'
+    width, height, bpp, fmt = struct.unpack_from('<4I', raw, 12)
+    assert bpp == 4
+    pixels = np.frombuffer(raw, np.uint8, offset=96).reshape(height, width, 4).copy()
+    if fmt in (3, 4):
+        pixels = pixels[:, :, [2, 1, 0, 3]]
+    return struct.unpack_from('<Q', raw, 40)[0], pixels[:, :, :3]
 
 
 def render(directory):

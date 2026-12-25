@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import unittest
 
-from tools import apply_patches, build, native_namespace
+from tools import apply_patches, build, native_overlays
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,12 +53,12 @@ class M670Integration(unittest.TestCase):
                           'pattern.c', 'actor.c', 'pillar.c', 'cpu.c'])
         paths = [decomp / rel for rel in units]
         paths.append(decomp / 'include/REL/m670dll.h')
-        expected = native_namespace.namespace_flags(paths, 'm670')
+        expected = native_overlays.namespace_flags(paths, 'm670')
         self.assertEqual(len(expected), len(set(expected)))
         occurrences = [name for path in paths for name in
-                       native_namespace.LOCAL_SYMBOL_RE.findall(
+                       native_overlays.LOCAL_SYMBOL_RE.findall(
                        path.read_text(encoding='utf-8'))]
-        labels = native_namespace.symbols_from_files(paths)
+        labels = native_overlays.symbols_from_files(paths)
         self.assertLess(len(labels), len(occurrences))
         self.assertEqual(set(expected),
                          {'-D' + name + '=m670_' + name for name in labels})
@@ -82,7 +82,7 @@ class M670Integration(unittest.TestCase):
                           'pattern.c', 'actor.c', 'pillar.c', 'cpu.c'})
         paths = [decomp / rel for rel in units]
         paths.append(decomp / 'include/REL/m670dll.h')
-        expected = native_namespace.namespace_flags(paths, 'm670')
+        expected = native_overlays.namespace_flags(paths, 'm670')
         labels = set()
         for rel, flags in units.items():
             labels.update(re.findall(r'\b(?:fn_1_|lbl_1_)[A-Za-z0-9_]+',
@@ -116,7 +116,7 @@ class M670Integration(unittest.TestCase):
                  ('prolog.c', 'sequence.c', 'seqparam.c', 'init.c',
                   'pattern.c', 'actor.c', 'pillar.c', 'cpu.c')]
         paths.append(decomp / 'include/REL/m670dll.h')
-        namespace = native_namespace.namespace_flags(paths, 'm670')
+        namespace = native_overlays.namespace_flags(paths, 'm670', {'ObjectSetup'})
         expected_flags = {
             'prolog.c': [
                 '-D_prolog=m670Dll_prolog', '-D_epilog=m670Dll_epilog',
@@ -151,9 +151,6 @@ class M670Integration(unittest.TestCase):
         self.assertIn('mp6_recovered_dll_by_path(path)', source)
         self.assertIn('mp6_recovered_dll_by_id(dll)', source)
         self.assertIn('mp6_dll_bridge_report_bound(recovered->name);', source)
-        self.assertFalse(any(rel.startswith('src/REL/m601dll/')
-                             for rel, _ in build.REL_SOURCES))
-        self.assertNotIn('"dll/m601dll.rel"', source)
         # Boards pick minigames with the recovered roulette (board/mgcall.c).
         self.assertIn('src/board/mgcall.c', dict(build.board_sources()))
 

@@ -1,0 +1,5 @@
+--- a/include/REL/m673DLL/colliding_particles.h
++++ b/include/REL/m673DLL/colliding_particles.h
+@@ -17 +17 @@
+-    std::vector<CollidingParticle *> particles; // Particles owned and drawn by the group.
++    RelVector<CollidingParticle *> particles; // Particles owned and drawn by the group.

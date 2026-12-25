@@ -1,0 +1,7 @@
+--- a/include/REL/m639DLL/participant_owner.h
++++ b/include/REL/m639DLL/participant_owner.h
+@@ -18 +18 @@
+-    std::vector<ANIMDATA *> gaugeAnimations;
++    RelVector<ANIMDATA *> gaugeAnimations;
+@@ -28,0 +29 @@
++    MP6_REL_ALLOCATORS

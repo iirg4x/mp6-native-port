@@ -31,7 +31,6 @@ import sys
 
 from . import common
 
-DEFAULT_AURORA_URL = "https://github.com/encounter/aurora.git"
 AURORA_PIN_RE = re.compile(r"aurora pin \(`([0-9a-f]{7,40})`\)")
 DEFAULT_AURORA_PIN_FALLBACK = "1dde08f"
 
@@ -362,21 +361,6 @@ def write_stamp(pin, trees, build_module=None, path=None):
     return data
 
 
-def _stale_by_mtime(archives):
-    """Fallback staleness check for a tree with no stamp (hand-built, e.g. per
-    docs/BUILDING.md's manual recipe). An archive older than the newest patch
-    file cannot possibly contain that patch."""
-    newest_src, newest_name = 0.0, None
-    for p in _patch_files():
-        m = os.path.getmtime(p)
-        if m > newest_src:
-            newest_src, newest_name = m, os.path.basename(p)
-    if newest_name is None:
-        return []
-    return [f"{a} predates {newest_name}" for a in archives
-            if os.path.exists(a) and os.path.getmtime(a) < newest_src]
-
-
 def _debug_deps_dirs():
     build = _load_build_module()
     return [d for d in (os.path.join(build.AURORA_BUILD_RMLUI, "_deps"),
@@ -491,12 +475,9 @@ def _print_manual_recipe(missing):
   1. Aurora's source is already here (third_party/aurora); nothing to clone
      or patch.
 
-  2. After each configure below, apply the third-party patches to the
-     fetched sources:  python tools/aurora_deps.py --apply <tree>/_deps
-
-  3. Generate the zig compiler wrapper scripts CMake needs (a bare "zig cc"
+  2. Generate the zig compiler wrapper scripts CMake needs (a bare "zig cc"
      doesn't survive CMake's compiler-detection bootstrap). --build-aurora
-     writes all five itself; by hand they are:
+     writes them itself; by hand they are:
        "{wrappers}/zigcc.bat"      -> zig.exe cc  -target x86_64-windows-gnu
        "{wrappers}/zigcxx.bat"     -> zig.exe c++ -target x86_64-windows-gnu
        "{wrappers}/zigar.bat"      -> zig.exe ar
@@ -505,11 +486,14 @@ def _print_manual_recipe(missing):
        "{wrappers}/zigrc_impl.ps1" -> zig.exe rc, with valued -D defines
                                      pre-expanded into the .rc source
 
-  4. Configure + build BOTH trees (plain, then RmlUi-enabled):
+  3. From the Port root in Command Prompt (cmd.exe), configure, patch and build
+     both trees (plain, then RmlUi-enabled):
        {plain_configure}
+       python tools/aurora_deps.py --apply "{plain_tree}/_deps"
        cmake --build "{plain_tree}" --target {' '.join(BUILD_TARGETS)}
 
        {rmlui_configure}
+       python tools/aurora_deps.py --apply "{rmlui_tree}/_deps"
        cmake --build "{rmlui_tree}" --target {' '.join(BUILD_TARGETS)}
 
   Or re-run this tool with --build-aurora to attempt this automatically
@@ -796,7 +780,7 @@ def _configure_and_build_tree(cmake, build_dir, wrappers, rmlui):
     common.run([_cmake_path(cmake), "--build", _cmake_path(build_dir), "--target"] + BUILD_TARGETS)
 
 
-def _auto_build(url, assume_yes):
+def _auto_build():
     cmake = common.which("cmake")
     if not cmake:
         raise common.SetupError("cmake not found on PATH", hint="see the prerequisite check output above")
@@ -816,8 +800,7 @@ def _auto_build(url, assume_yes):
                                     os.path.basename(build.AURORA_BUILD_RMLUI)])
 
 
-def ensure_aurora(auto_build=False, url=None, assume_yes=False):
-    url = url or os.environ.get("MP6_AURORA_URL") or DEFAULT_AURORA_URL
+def ensure_aurora(auto_build=False):
     ready, missing = is_ready()
     if ready:
         stamp = read_stamp()
@@ -833,10 +816,8 @@ def ensure_aurora(auto_build=False, url=None, assume_yes=False):
         common.ok(f"Aurora already built and ready: {common.AURORA_DIR}")
         return True
 
-    # A tree that exists but is STALE (pin bumped / patch edited since it was
-    # built) needs a rebuild, not a re-clone -- and --build-aurora's clone path
-    # deliberately refuses to touch an existing checkout, so say so plainly
-    # instead of failing later in the middle of the link.
+    # A tree that exists but is stale needs an explicit --build-aurora; say so
+    # now instead of failing later in the middle of the link.
     build = _load_build_module()
     if os.path.isdir(build.AURORA_BUILD_RMLUI) and not auto_build:
         _print_manual_recipe(missing)
@@ -854,7 +835,7 @@ def ensure_aurora(auto_build=False, url=None, assume_yes=False):
     common.warn("--build-aurora: attempting a from-scratch Aurora build. This is a best-effort path "
                 "(20-60+ minutes, network-heavy CMake FetchContent fetches) -- see docs/SETUP_TOOL.md "
                 "for exactly what this does and does not cover.")
-    _auto_build(url, assume_yes)
+    _auto_build()
 
     ready, missing = is_ready()
     if not ready:
